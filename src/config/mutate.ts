@@ -193,6 +193,42 @@ export function buildDefaultModelsForCli(
           optimistic_turn_cost: 0.0005,
         },
       };
+    case "cursor": {
+      // Cursor's first-party pool prices Composer 2.5 at a quarter of Grok
+      // 4.7 per token (and Composer Fast costs more, not less), so medium/low
+      // run Composer and the expensive Grok efforts stay at max/high. All four
+      // tiers draw on the auto-bucket pool (`autoPercentUsed`) plus the overall
+      // billing cycle; named non-auto models (Claude, GPT, Gemini) draw on the
+      // separate `billing-cycle-api` pool — override `--windows` per tier if
+      // you map a tier to one of those.
+      const firstPartyWindows = ["billing-cycle", "billing-cycle-auto"];
+      return {
+        max: {
+          model: "grok-4.7-xhigh",
+          role: "primary",
+          optimistic_turn_cost: 0.006,
+          windows: firstPartyWindows,
+        },
+        high: {
+          model: "grok-4.7-high",
+          role: "primary",
+          optimistic_turn_cost: 0.003,
+          windows: firstPartyWindows,
+        },
+        medium: {
+          model: "composer-2.5",
+          role: "primary",
+          optimistic_turn_cost: 0.0015,
+          windows: firstPartyWindows,
+        },
+        low: {
+          model: "composer-2.5",
+          role: "overflow",
+          optimistic_turn_cost: 0.0006,
+          windows: firstPartyWindows,
+        },
+      };
+    }
     case "opencode": {
       const m = customModelId ?? "omlx/Qwen3.5-122B-A10B-4bit";
       return {
@@ -252,17 +288,28 @@ export function buildDefaultAccountSpec(params: {
         ]
       : params.cli === "grok"
         ? [buildDefaultWindowSpec("7d", 168, hardLimit)]
-        : [
-            buildDefaultWindowSpec("gemini-5h", 5, hardLimit),
-            buildDefaultWindowSpec("gemini-weekly", 168, hardLimit),
-          ];
+        : params.cli === "cursor"
+          ? [
+              // Cursor bills on a ~30-day billing cycle; the collector fills
+              // reset times from `GetCurrentPeriodUsage`. The auto/api pools
+              // split included usage by model bucket.
+              buildDefaultWindowSpec("billing-cycle", 730, hardLimit),
+              buildDefaultWindowSpec("billing-cycle-auto", 730, hardLimit),
+              buildDefaultWindowSpec("billing-cycle-api", 730, hardLimit),
+            ]
+          : [
+              buildDefaultWindowSpec("gemini-5h", 5, hardLimit),
+              buildDefaultWindowSpec("gemini-weekly", 168, hardLimit),
+            ];
 
   const collector =
     params.cli === "claude"
       ? "claude-oauth"
       : params.cli === "grok"
         ? "grok-stdio"
-        : "agy-cli";
+        : params.cli === "cursor"
+          ? "cursor-dashboard"
+          : "agy-cli";
 
   return {
     id,

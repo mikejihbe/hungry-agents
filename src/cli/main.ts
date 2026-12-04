@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { parseArgs } from "node:util";
@@ -34,6 +34,7 @@ import { FsStateStore } from "../state/fs-store.js";
 import {
   CAPABILITY_TIERS,
   CapabilityTier,
+  HARNESS_BINARY_NAMES,
   HARNESS_IDS,
   HarnessId,
   LeaseRecord,
@@ -47,9 +48,14 @@ import { loadOverageLedger } from "../overage/ledger.js";
 import { accountMaxOverageUsd } from "../overage/account.js";
 import { mapCliToOrcaAgentId, runDispatch } from "./dispatch.js";
 import { runDoctor } from "./doctor.js";
-import { runInstall, runUninstall } from "./installer.js";
+import {
+  runInstall,
+  runOrcaInstall,
+  runOrcaUninstall,
+  runUninstall,
+} from "./installer.js";
 
-const HELP_TEXT = `hungry-agents v0.3.0 — Quota-paced multi-account agent scheduler & CLI shim
+const HELP_TEXT = `hungry-agents v0.4.0 — Quota-paced multi-account agent scheduler & CLI shim
 
 Usage:
   hungry-agents <command> [options]
@@ -57,13 +63,16 @@ Usage:
 Account Onboarding & Lifecycle (Zero Manual Config Editing):
   login <cli> [name] [--no-overage | --allow-overage] [--hard-limit <pct>]
                      [--url <http-url>] [--model <id>] [--concurrency <n>] [--register-only]
-        Sign in to an isolated profile (<cli> = claude|grok|agy|opencode), auto-discover
+        Sign in to an isolated profile (<cli> = claude|grok|agy|cursor|opencode), auto-discover
         its quota windows & extra_usage status, and save it to config.toml.
   logout <account> [--purge]             Remove an account from config (and delete auth dir with --purge)
-  install [--no-modify-path] [--no-orca] [--daemon] [--clis a,b]
+  install [--no-modify-path] [--daemon] [--clis a,b]
                                          Install PATH shims, hooks, skill, and optional poller
   uninstall [--purge-state] [--purge-profiles]
                                          Cleanly remove shims, RC PATH block, and hooks
+  orca install                           Optional: hand Orca's account picker (claude, opencode,
+                                         antigravity) to Hungry Agents so it controls rotation
+  orca uninstall                         Restore the Orca account selections from before delegation
 
 CLI Policy & Window Configuration:
   config [show] [--json]                 Print effective defaults, accounts, and XDG paths
@@ -135,6 +144,20 @@ function parseBoolValue(val: string, key: string): boolean {
   throw new Error(`Invalid boolean "${val}" for ${key} (use on/off or true/false)`);
 }
 
+function isCursorAgentAuthenticated(realBin: string): boolean {
+  try {
+    const out = execFileSync(realBin, ["status", "--format", "json"], {
+      encoding: "utf8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const parsed = JSON.parse(out) as { isAuthenticated?: boolean };
+    return parsed.isAuthenticated === true;
+  } catch {
+    return false;
+  }
+}
+
 async function runCli(): Promise<void> {
   const rawArgv = process.argv.slice(2);
   const subcmd = rawArgv[0];
@@ -170,7 +193,6 @@ async function runCli(): Promise<void> {
       args: rawArgv.slice(1),
       options: {
         "no-modify-path": { type: "boolean", default: false },
-        "no-orca": { type: "boolean", default: false },
         daemon: { type: "boolean", default: false },
         clis: { type: "string" },
         json: { type: "boolean", default: false },
@@ -190,7 +212,6 @@ async function runCli(): Promise<void> {
     const manifest = runInstall(paths, {
       clis,
       modifyPath: !values["no-modify-path"],
-      configureOrca: !values["no-orca"],
       installDaemon: Boolean(values.daemon),
     });
     if (values.json) {
@@ -246,6 +267,69 @@ async function runCli(): Promise<void> {
     return;
   }
 
+  if (subcmd === "orca") {
+    const { values, positionals } = parseArgs({
+      args: rawArgv.slice(1),
+      options: { json: { type: "boolean", default: false } },
+      allowPositionals: true,
+    });
+    const action = positionals[0];
+    if (action === "install") {
+      const res = runOrcaInstall(paths);
+      if (values.json) {
+        process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+        return;
+      }
+      process.stdout.write(
+        `Delegated Orca account picker to Hungry Agents:\n` +
+          res.delegated
+            .map(
+              (d) =>
+                `  - ${d.cli} (Orca agent "${d.orca_agent_id}" -> system${
+                  d.previous_account
+                    ? `, previous: ${d.previous_account}`
+                    : ", no prior selection"
+                })`,
+            )
+            .join("\n") +
+          "\n",
+      );
+      for (const s of res.skipped) {
+        process.stdout.write(`  - skipped ${s.cli}: ${s.reason}\n`);
+      }
+      process.stdout.write(
+        `\nRestore with: hungry-agents orca uninstall\n`,
+      );
+      return;
+    }
+    if (action === "uninstall") {
+      const res = runOrcaUninstall(paths);
+      if (values.json) {
+        process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+        return;
+      }
+      if (res.restored.length === 0 && res.warnings.length === 0) {
+        process.stdout.write(
+          `No Orca delegation recorded at ${paths.orcaDelegationFile} — nothing to restore.\n`,
+        );
+        return;
+      }
+      for (const r of res.restored) {
+        process.stdout.write(
+          `Restored Orca agent "${r.orca_agent_id}" to "${r.previous_account}".\n`,
+        );
+      }
+      for (const w of res.warnings) {
+        process.stderr.write(`Warning: ${w}\n`);
+      }
+      return;
+    }
+    throw new Error(
+      `Usage: hungry-agents orca install|uninstall [--json]\n` +
+        `\`orca install\` delegates Orca's account picker for claude, opencode, and antigravity to Hungry Agents.`,
+    );
+  }
+
   if (subcmd === "login") {
     const { values, positionals } = parseArgs({
       args: rawArgv.slice(1),
@@ -271,14 +355,13 @@ async function runCli(): Promise<void> {
       );
       runInstall(paths, {
         modifyPath: !isIsolatedEnv,
-        configureOrca: !isIsolatedEnv,
       });
     }
 
     const firstPos = positionals[0];
     if (!firstPos) {
       throw new Error(
-        `Usage: hungry-agents login <claude|grok|agy|opencode> [name] [options]`,
+        `Usage: hungry-agents login <claude|grok|agy|cursor|opencode> [name] [options]`,
       );
     }
 
@@ -368,15 +451,29 @@ async function runCli(): Promise<void> {
 
     // Run interactive CLI login unless `--register-only` or local HTTP OpenCode endpoint
     if (!values["register-only"] && cli !== "opencode") {
-      const realBin = resolveUpstreamBinary(cli, paths.shimsDir);
+      const realBin = resolveUpstreamBinary(
+        HARNESS_BINARY_NAMES[cli],
+        paths.shimsDir,
+      );
       if (!realBin) {
         throw new Error(
-          `Upstream binary "${cli}" not found on PATH (pass --register-only to add config without running interactive login)`,
+          `Upstream binary "${HARNESS_BINARY_NAMES[cli]}" not found on PATH (pass --register-only to add config without running interactive login)`,
         );
       }
 
-      // Antigravity shares its desktop/CLI session when already signed in; only launch `agy` login if needed
-      if (cli !== "agy") {
+      // Antigravity shares its desktop/CLI session when already signed in; only launch `agy` login if needed.
+      // cursor-agent keeps its sign-in globally (OS keychain) rather than per profile, so reuse an
+      // existing sign-in and only launch `cursor-agent login` when signed out.
+      let needsInteractiveLogin = cli !== "agy";
+      if (cli === "cursor") {
+        needsInteractiveLogin = !isCursorAgentAuthenticated(realBin);
+        if (!needsInteractiveLogin) {
+          process.stderr.write(
+            `cursor-agent already signed in; reusing its existing sign-in for "${account.id}".\n`,
+          );
+        }
+      }
+      if (needsInteractiveLogin) {
         const env: NodeJS.ProcessEnv = {
           ...process.env,
           ...account.env,
@@ -393,6 +490,8 @@ async function runCli(): Promise<void> {
             "--leader-socket",
             join(profileDir, "leader.sock"),
           ];
+        } else if (cli === "cursor") {
+          loginArgs = ["login"];
         }
 
         process.stderr.write(
@@ -1015,7 +1114,7 @@ async function runCli(): Promise<void> {
 
     if (rows.length === 0) {
       process.stdout.write(
-        `No accounts configured yet.\nAdd your first account with: hungry-agents login <claude|grok|agy|opencode> [name]\n`,
+        `No accounts configured yet.\nAdd your first account with: hungry-agents login <claude|grok|agy|cursor|opencode> [name]\n`,
       );
       return;
     }
@@ -1212,7 +1311,7 @@ async function runCli(): Promise<void> {
     const cli = parseCliFlag(positionals[0]);
     if (!cli) {
       throw new Error(
-        `Usage: hungry-agents which <claude|grok|agy|opencode> [--tier <tier>]`,
+        `Usage: hungry-agents which <claude|grok|agy|cursor|opencode> [--tier <tier>]`,
       );
     }
     const config = loadConfig(paths);
@@ -1224,10 +1323,15 @@ async function runCli(): Promise<void> {
       worktreePath: process.cwd(),
     });
 
-    const realBin = resolveUpstreamBinary(cli, paths.shimsDir);
+    const realBin = resolveUpstreamBinary(
+      HARNESS_BINARY_NAMES[cli],
+      paths.shimsDir,
+    );
     const shimFile = join(
       paths.shimsDir,
-      process.platform === "win32" ? `${cli}.cmd` : cli,
+      process.platform === "win32"
+        ? `${HARNESS_BINARY_NAMES[cli]}.cmd`
+        : HARNESS_BINARY_NAMES[cli],
     );
     const shimActiveOnPath = (process.env.PATH ?? "")
       .split(delimiter)

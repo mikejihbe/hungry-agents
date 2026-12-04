@@ -20,7 +20,12 @@ import {
   resolveDistBundlePaths,
 } from "../shims/profile-setup.js";
 import { FsStateStore } from "../state/fs-store.js";
-import { HARNESS_IDS, HarnessId } from "../types.js";
+import {
+  HARNESS_BINARY_NAMES,
+  HARNESS_IDS,
+  HarnessId,
+} from "../types.js";
+import { mapCliToOrcaAgentId } from "./dispatch.js";
 
 const FENCE_START = "# >>> hungry-agents initialize >>>";
 const FENCE_END = "# <<< hungry-agents initialize <<<";
@@ -34,13 +39,11 @@ export interface InstallManifest {
   skill_symlink: string | null;
   launchd_plist: string | null;
   systemd_unit_dir: string | null;
-  previous_orca_accounts: Record<string, string>;
 }
 
 export interface InstallOptions {
   clis?: HarnessId[];
   modifyPath?: boolean;
-  configureOrca?: boolean;
   installDaemon?: boolean;
   homeDir?: string;
   platform?: NodeJS.Platform;
@@ -91,9 +94,10 @@ function writeShimWrappers(
   const created: string[] = [];
 
   for (const cli of clis) {
+    const binaryName = HARNESS_BINARY_NAMES[cli];
     if (platform === "win32") {
-      const cmdPath = join(paths.shimsDir, `${cli}.cmd`);
-      const ps1Path = join(paths.shimsDir, `${cli}.ps1`);
+      const cmdPath = join(paths.shimsDir, `${binaryName}.cmd`);
+      const ps1Path = join(paths.shimsDir, `${binaryName}.ps1`);
       writeFileSync(
         cmdPath,
         `@echo off\r\n"${bundles.nodeExecPath}" "${bundles.shimMjs}" --shim-cli ${cli} -- %*\r\n`,
@@ -106,7 +110,7 @@ function writeShimWrappers(
       );
       created.push(cmdPath, ps1Path);
     } else {
-      const posixPath = join(paths.shimsDir, cli);
+      const posixPath = join(paths.shimsDir, binaryName);
       const script = `#!/bin/sh\nexec "${bundles.nodeExecPath}" "${bundles.shimMjs}" --shim-cli ${cli} -- "$@"\n`;
       writeFileSync(posixPath, script, "utf8");
       chmodSync(posixPath, 0o755);
@@ -202,46 +206,6 @@ export function runInstall(
     }
   }
 
-  const previousOrcaAccounts: Record<string, string> = {};
-  if (opts.configureOrca !== false) {
-    const orcaBin = process.env.ORCA_CLI_COMMAND || "orca";
-    for (const agentId of ["claude", "opencode"] as const) {
-      if (!clis.includes(agentId)) continue;
-      try {
-        const listOut = execFileSync(
-          orcaBin,
-          ["account", "list", "--agent", agentId, "--json"],
-          {
-            encoding: "utf8",
-            timeout: 4000,
-            stdio: ["ignore", "pipe", "ignore"],
-          },
-        );
-        const parsed = JSON.parse(listOut) as {
-          result?: { selectedAccountId?: string };
-        };
-        if (parsed?.result?.selectedAccountId) {
-          previousOrcaAccounts[agentId] = parsed.result.selectedAccountId;
-        }
-        execFileSync(
-          orcaBin,
-          [
-            "account",
-            "select",
-            "--agent",
-            agentId,
-            "--account",
-            "system",
-            "--json",
-          ],
-          { timeout: 4000, stdio: ["ignore", "pipe", "ignore"] },
-        );
-      } catch {
-        // ignore if Orca unavailable
-      }
-    }
-  }
-
   let launchdPlist: string | null = null;
   let systemdUnitDir: string | null = null;
   const bundles = resolveDistBundlePaths();
@@ -323,7 +287,6 @@ export function runInstall(
     skill_symlink: skillSymlink,
     launchd_plist: launchdPlist,
     systemd_unit_dir: systemdUnitDir,
-    previous_orca_accounts: previousOrcaAccounts,
   };
 
   mkdirSync(dirname(paths.installManifestFile), { recursive: true });
@@ -435,31 +398,6 @@ export function runUninstall(
     // ignore
   }
 
-  if (manifest?.previous_orca_accounts) {
-    const orcaBin = process.env.ORCA_CLI_COMMAND || "orca";
-    for (const [agentId, prevAccount] of Object.entries(
-      manifest.previous_orca_accounts,
-    )) {
-      try {
-        execFileSync(
-          orcaBin,
-          [
-            "account",
-            "select",
-            "--agent",
-            agentId,
-            "--account",
-            prevAccount,
-            "--json",
-          ],
-          { timeout: 4000, stdio: ["ignore", "pipe", "ignore"] },
-        );
-      } catch {
-        // ignore
-      }
-    }
-  }
-
   if (existsSync(paths.installManifestFile)) {
     rmSync(paths.installManifestFile, { force: true });
     removed.push(paths.installManifestFile);
@@ -484,4 +422,166 @@ export function runUninstall(
   }
 
   return { removed, preserved };
+}
+
+// --- Orca account delegation (opt-in via `hungry-agents orca install`) ---
+
+/**
+ * Harnesses whose Orca account picker can be delegated to Hungry Agents.
+ * Orca manages accounts for claude, codex, opencode, devin, and antigravity;
+ * grok and cursor are not managed by Orca at all, so there is nothing to
+ * delegate — Orca launches those CLIs with their own sign-in, and the PATH
+ * shims already quota-route them in terminal mode.
+ */
+const ORCA_DELEGATABLE_CLIS: readonly HarnessId[] = [
+  "claude",
+  "opencode",
+  "agy",
+];
+
+export interface OrcaDelegationEntry {
+  cli: HarnessId;
+  orca_agent_id: string;
+  previous_account: string | null;
+}
+
+export interface OrcaDelegationRecord {
+  delegated_at: string;
+  entries: OrcaDelegationEntry[];
+}
+
+export interface OrcaInstallResult {
+  delegated: OrcaDelegationEntry[];
+  skipped: Array<{ cli: HarnessId; reason: string }>;
+}
+
+function runOrcaCli(args: string[]): string {
+  const orcaBin = process.env.ORCA_CLI_COMMAND || "orca";
+  try {
+    return execFileSync(orcaBin, args, {
+      encoding: "utf8",
+      timeout: 4000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (err) {
+    const e = err as { code?: string; stderr?: string; message?: string };
+    if (e.code === "ENOENT") {
+      throw new Error(
+        `Orca CLI not found (looked for "${orcaBin}"). hungry-agents runs standalone without Orca; ` +
+          `install Orca or set ORCA_CLI_COMMAND, or skip "hungry-agents orca install".`,
+      );
+    }
+    const detail = (e.stderr ?? "").trim() || e.message || String(err);
+    throw new Error(`\`${orcaBin} ${args.join(" ")}\` failed: ${detail}`);
+  }
+}
+
+export function runOrcaInstall(
+  paths: HungryPaths = resolveHungryPaths(),
+): OrcaInstallResult {
+  const delegated: OrcaDelegationEntry[] = [];
+  const skipped: Array<{ cli: HarnessId; reason: string }> = [];
+
+  for (const cli of HARNESS_IDS) {
+    if (!ORCA_DELEGATABLE_CLIS.includes(cli)) {
+      skipped.push({
+        cli,
+        reason: `Orca's account picker does not manage "${HARNESS_BINARY_NAMES[cli]}" — nothing to delegate`,
+      });
+      continue;
+    }
+    const orcaAgent = mapCliToOrcaAgentId(cli);
+    try {
+      const listOut = runOrcaCli([
+        "account",
+        "list",
+        "--agent",
+        orcaAgent,
+        "--json",
+      ]);
+      const parsed = JSON.parse(listOut) as {
+        result?: { selectedAccountId?: string | null };
+      };
+      const previousAccount = parsed?.result?.selectedAccountId ?? null;
+      runOrcaCli([
+        "account",
+        "select",
+        "--agent",
+        orcaAgent,
+        "--account",
+        "system",
+        "--json",
+      ]);
+      delegated.push({
+        cli,
+        orca_agent_id: orcaAgent,
+        previous_account: previousAccount,
+      });
+    } catch (err) {
+      // Some providers (e.g. Antigravity) refuse the `system` default —
+      // tolerate and report instead of failing the whole delegation.
+      skipped.push({
+        cli,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  if (delegated.length === 0) {
+    throw new Error(
+      `Orca delegation failed for every harness:\n${skipped
+        .map((s) => `  - ${s.cli}: ${s.reason}`)
+        .join("\n")}`,
+    );
+  }
+
+  const record: OrcaDelegationRecord = {
+    delegated_at: new Date().toISOString(),
+    entries: delegated,
+  };
+  mkdirSync(dirname(paths.orcaDelegationFile), { recursive: true });
+  writeFileSync(
+    paths.orcaDelegationFile,
+    JSON.stringify(record, null, 2) + "\n",
+    "utf8",
+  );
+  return { delegated, skipped };
+}
+
+export function runOrcaUninstall(
+  paths: HungryPaths = resolveHungryPaths(),
+): { restored: OrcaDelegationEntry[]; warnings: string[] } {
+  if (!existsSync(paths.orcaDelegationFile)) {
+    return { restored: [], warnings: [] };
+  }
+  const record = JSON.parse(
+    readFileSync(paths.orcaDelegationFile, "utf8"),
+  ) as OrcaDelegationRecord;
+
+  const restored: OrcaDelegationEntry[] = [];
+  const warnings: string[] = [];
+  for (const entry of record.entries) {
+    if (!entry.previous_account) continue;
+    try {
+      runOrcaCli([
+        "account",
+        "select",
+        "--agent",
+        entry.orca_agent_id,
+        "--account",
+        entry.previous_account,
+        "--json",
+      ]);
+      restored.push(entry);
+    } catch (err) {
+      warnings.push(
+        `Could not restore ${entry.orca_agent_id} to "${entry.previous_account}": ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  rmSync(paths.orcaDelegationFile, { force: true });
+  return { restored, warnings };
 }

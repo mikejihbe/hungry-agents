@@ -9,8 +9,10 @@ import { FsStateStore } from "../state/fs-store.js";
 import {
   CAPABILITY_TIERS,
   CapabilityTier,
+  HARNESS_BINARY_NAMES,
   HARNESS_IDS,
   HarnessId,
+  resolveHarnessIdForBinaryName,
 } from "../types.js";
 import { prepareSessionLaunchConfig } from "./profile-setup.js";
 import {
@@ -79,12 +81,16 @@ function detectInvokedCli(argv: string[]): {
   const invokedName = basename(process.argv[1] ?? "")
     .replace(/\.(cmd|ps1|exe|mjs|js)$/i, "")
     .toLowerCase();
-  if (HARNESS_IDS.includes(invokedName as HarnessId)) {
-    return { cli: invokedName as HarnessId, forwardedArgs: argv };
+  const inferredCli =
+    (HARNESS_IDS.includes(invokedName as HarnessId)
+      ? (invokedName as HarnessId)
+      : resolveHarnessIdForBinaryName(invokedName)) ?? undefined;
+  if (inferredCli) {
+    return { cli: inferredCli, forwardedArgs: argv };
   }
 
   throw new Error(
-    `Cannot infer target CLI from argv0 "${invokedName}". Pass --shim-cli <claude|grok|agy|opencode>.`,
+    `Cannot infer target CLI from argv0 "${invokedName}". Pass --shim-cli <${HARNESS_IDS.join("|")}>.`,
   );
 }
 
@@ -99,7 +105,10 @@ async function runShim(): Promise<void> {
 
   const { cli, forwardedArgs } = detectInvokedCli(process.argv.slice(2));
   const paths = resolveHungryPaths();
-  const realBinary = resolveUpstreamBinary(cli, paths.shimsDir);
+  const realBinary = resolveUpstreamBinary(
+    HARNESS_BINARY_NAMES[cli],
+    paths.shimsDir,
+  );
 
   if (!realBinary) {
     process.stderr.write(

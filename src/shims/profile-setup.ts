@@ -57,7 +57,7 @@ export function ensureHarnessPluginArtifacts(
     JSON.stringify(
       {
         name: "hungry-agents",
-        version: "0.3.0",
+        version: "0.4.0",
         description:
           "Quota-paced 85% drain warning, 90% wrap-up fuse, and budget MCP tools",
       },
@@ -418,6 +418,15 @@ export function prepareSessionLaunchConfig(params: {
       !argvHasFlag(params.userArgv, ["--effort"])
     ) {
       injectedArgs.push("--effort", params.modelSpec.effort);
+    }
+  } else if (cli === "cursor") {
+    // cursor-agent encodes effort in the model id (e.g. `claude-opus-5-thinking-high`);
+    // it has no separate --effort flag. Sign-in is global (OS keychain), not per profile.
+    if (
+      params.modelSpec.model &&
+      !argvHasFlag(params.userArgv, ["--model", "-m"])
+    ) {
+      injectedArgs.push("--model", params.modelSpec.model);
     }
   } else if (cli === "opencode") {
     env.OPENCODE_CONFIG_DIR = env.OPENCODE_CONFIG_DIR ?? profileDir;

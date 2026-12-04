@@ -59,7 +59,6 @@ describe("Zero-TOML CLI Onboarding, Installer/Uninstaller, & Per-Lease Rollover"
         homeDir: home,
         platform: "darwin",
         modifyPath: true,
-        configureOrca: false,
         installDaemon: false,
       });
 
@@ -140,6 +139,10 @@ process.exit(2);
       });
       assert.equal(passRun.status, 0);
       assert.equal(passRun.stdout.trim(), "PASSTHROUGH_OK");
+
+      // The cursor shim wraps the `cursor-agent` CLI and must NOT shadow `cursor` (the IDE launcher)
+      assert.equal(existsSync(join(paths.shimsDir, "cursor-agent")), true);
+      assert.equal(existsSync(join(paths.shimsDir, "cursor")), false);
 
       // 2. Register accounts & customize policy purely via CLI (zero hand-edited config.toml!)
       assert.equal(runCli("login", "claude", "work", "--no-overage").status, 0);

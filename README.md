@@ -2,7 +2,7 @@
 
 AI coding subscriptions reset on rolling 5-hour and 7-day clocks. Unused quota disappears at reset, while pushing a single work account past 100% triggers paid overages.
 
-Hungry Agents routes your sessions across multiple accounts and harnesses (`claude`, `grok`, `agy`, and local `opencode`) to spend your next-to-expire quota first, pace weekly pools across the full week, and wrap up work at 90% before extra-usage billing starts.
+Hungry Agents routes your sessions across multiple accounts and harnesses (`claude`, `grok`, `agy`, `cursor`, and local `opencode`) to spend your next-to-expire quota first, pace weekly pools across the full week, and wrap up work at 90% before extra-usage billing starts.
 
 ![Hungry Agents scheduling logic](assets/scheduling-logic.svg)
 
@@ -14,7 +14,7 @@ Install globally from npm (requires Node.js 20 or newer):
 npm install -g hungry-agents
 ```
 
-Global installation places `hungry-agents` and per-harness wrappers (`~/.local/share/hungry-agents/shims`) onto your `PATH` and links the `quota-dispatch` skill into `~/.agents/skills/`. (If your package manager blocks install scripts, run `hungry-agents install` once.)
+Global installation places `hungry-agents` and per-harness wrappers (`~/.local/share/hungry-agents/shims`) onto your `PATH` and links the `quota-dispatch` skill into `~/.agents/skills/`. (If your package manager blocks install scripts, run `hungry-agents install` once.) If you use [Orca](https://orca.dev) as your workspace host, optionally hand its account picker to Hungry Agents with `hungry-agents orca install` (see [Use with Orca](#use-with-orca)).
 
 Sign in to each account you pay for. Each login runs inside an isolated profile directory, polls your live usage immediately, discovers that account's active quota windows, and turns on strict overage protection automatically when paid extra usage is enabled on the account:
 
@@ -24,6 +24,7 @@ hungry-agents login claude personal
 hungry-agents login grok work --no-overage
 hungry-agents login grok personal
 hungry-agents login agy
+hungry-agents login cursor team
 hungry-agents login opencode studio --url http://mac-studio.local:11435 --model omlx/Qwen3.5-122B-A10B-4bit
 ```
 
@@ -76,18 +77,20 @@ This is **API-list-price attribution for your profile's sessions**, not a guaran
 
 Tasks request one of four capability tiers (`max`, `high`, `medium`, or `low`):
 
-| Tier | Typical Work | Claude (`claude`) | Grok Build (`grok`) | Antigravity (`agy`) | Local Inference (`opencode`) |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `max` | Problem definition, architecture | `claude-fable` (`high`) | `grok-4.7` (`high`) | `gemini-4-neon-high` | Not eligible |
-| `high` | Spec writing, code review, deep bugs | `opus` (`high`) | `grok-4.7` (`medium`) | `gemini-4-carbon-high` | Not eligible |
-| `medium` | Feature implementation, standard fixes | `sonnet` (`medium`) | `composer-2.5` (`medium`) | `gemini-4-carbon-medium` | Overflow when cloud corridors fill |
-| `low` | Repo exploration, test triage, docs, lint | `haiku` (overflow) | `composer-2.5` (`low`, overflow) | `gemini-4-hydrogen-low` (overflow) | Primary target (`Qwen3.5-122B`) |
+| Tier | Typical Work | Claude (`claude`) | Grok Build (`grok`) | Antigravity (`agy`) | Cursor (`cursor-agent`) | Local Inference (`opencode`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `max` | Problem definition, architecture | `claude-fable` (`high`) | `grok-4.7` (`high`) | `gemini-4-neon-high` | `grok-4.7-xhigh` | Not eligible |
+| `high` | Spec writing, code review, deep bugs | `opus` (`high`) | `grok-4.7` (`medium`) | `gemini-4-carbon-high` | `grok-4.7-high` | Not eligible |
+| `medium` | Feature implementation, standard fixes | `sonnet` (`medium`) | `composer-2.5` (`medium`) | `gemini-4-carbon-medium` | `composer-2.5` | Overflow when cloud corridors fill |
+| `low` | Repo exploration, test triage, docs, lint | `haiku` (overflow) | `composer-2.5` (`low`, overflow) | `gemini-4-hydrogen-low` (overflow) | `composer-2.5` (overflow) | Primary target (`Qwen3.5-122B`) |
 
 Model tiers across providers are lossy compression — `opus`, `grok-4.7`, and `gemini-4-carbon-high` have different strengths on a given codebase, and some plans enforce separate weekly sub-caps by model family (Claude's separate Fable limit `7d-fable`, or Antigravity's separate `3p-5h` / `3p-weekly` pool if you map a tier to `claude-opus-5-5-high` or `claude-sonnet-5-5-medium`). Override any tier's model, effort, or window binding per account with `hungry-agents account model`.
 
+Cursor usage is polled live. Hungry Agents reads the access token `cursor-agent` already holds (`~/.config/cursor/auth.json`, the macOS keychain, or the IDE database) and calls Cursor's dashboard usage endpoint — the same read-only call the Cursor dashboard makes. The response splits included usage three ways: the overall billing cycle, a first-party pool (Auto, Composer, and the Cursor Grok models), and an API pool for the remaining named models. Cursor's defaults pace against the first-party pool plus the overall cycle — Grok 4.7 at max/high, Composer 2.5 at medium/low, since Composer costs a quarter of Grok per token. If you override a tier to a named Claude/Gemini model, rebind its windows with `hungry-agents account model cursor:team --tier high --model <id> --windows billing-cycle,billing-cycle-api`.
+
 ## Dispatch and resume work
 
-Your existing commands (`claude`, `grok`, `agy`, `opencode`) work unchanged in any terminal, multiplexer, or editor terminal pane. When you haven't registered an account for a tool yet, its wrapper passes straight through untouched.
+Your existing commands (`claude`, `grok`, `agy`, `cursor-agent`, `opencode`) work unchanged in any terminal, multiplexer, or editor terminal pane. When you haven't registered an account for a tool yet, its wrapper passes straight through untouched.
 
 To route across harnesses automatically or roll long tasks across accounts when one hits `90%`:
 
@@ -107,15 +110,22 @@ Inside a running session, Hungry Agents also exposes three Model Context Protoco
 
 ## Use with Orca
 
-Hungry Agents runs standalone without [Orca](https://orca.dev). If you do use Orca as your workspace host:
+Hungry Agents runs standalone without [Orca](https://orca.dev). The Orca integration is optional and explicit — base `install` never touches Orca:
+
+```bash
+hungry-agents orca install
+hungry-agents orca uninstall
+```
 
 - **Terminal mode:** Configure Orca to open agents as terminal tabs (`--surface terminal`) so launches invoke the `PATH` wrappers in `~/.local/share/hungry-agents/shims`.
-- **Account delegation:** `hungry-agents install` detects a running Orca instance and sets shimmed providers (`claude`, `opencode`) to `--account system` so Hungry Agents controls profile rotation instead of Orca's single-account picker (`hungry-agents uninstall` restores your prior Orca selection, or pass `--no-orca` to skip).
+- **Account delegation:** `hungry-agents orca install` sets the Orca account picker for the harnesses Orca manages (`claude`, `opencode`, and Antigravity's `antigravity`) to `--account system`, so Hungry Agents controls profile rotation instead of Orca's single-account picker. `hungry-agents orca uninstall` restores your prior selections. Two boundaries: Orca's picker does not manage `grok` or Cursor accounts at all (Orca launches those CLIs with their own sign-in, and the PATH shims already quota-route them), and Orca refuses the `system` default for Antigravity — that agent is skipped with a note rather than failing the whole delegation.
 - **Supervised workers:** Dispatch Orca workers directly onto whichever harness has the highest expiring headroom:
 
 ```bash
 hungry-agents dispatch --orca --tier high --task-title "Write auth spec" --spec-file prompt.md
 ```
+
+**Where routing happens:** at process launch — a shimmed CLI, `hungry-agents dispatch`, or an Orca worker. Subagents spawned *inside* a running session inherit the parent's account; there is no per-subagent routing hook, because they run under the parent CLI's own process and sign-in. To land a task on a different harness, dispatch it as a new session or Orca worker — the `quota-dispatch` skill tells agents to do exactly that.
 
 ## Tune policy and windows
 
@@ -156,6 +166,7 @@ Configuration and runtime state live in plain files you can inspect with `cat` o
 - `~/.local/state/hungry-agents/leases/<lease-id>.json` — Active session process IDs, fuse state, remaining wrap-up calls, and turn deltas recorded since the last poll.
 - `~/.local/state/hungry-agents/handoffs/<lease-id>.md` — Per-session rollover handoffs (kept outside git worktrees so `git status` stays untouched).
 - `~/.local/state/hungry-agents/overage/<account>.json` — Month-to-date attributed paid-overflow spend for `--max-overage`.
+- `~/.local/state/hungry-agents/orca-delegation.json` — Orca account selections recorded by `hungry-agents orca install`, restored by `hungry-agents orca uninstall`.
 - `~/.local/state/hungry-agents/pricing-cache.json` — Optional refreshed API price catalog (weekly TTL).
 
 To remove the `PATH` wrappers, shell startup block, and background poller while keeping your saved logins in `profiles/`:
