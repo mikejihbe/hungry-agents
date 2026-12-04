@@ -249,10 +249,23 @@ async function runCli(): Promise<void> {
         model: { type: "string" },
         concurrency: { type: "string" },
         "register-only": { type: "boolean", default: false },
+        "no-install": { type: "boolean", default: false },
         json: { type: "boolean", default: false },
       },
       allowPositionals: true,
     });
+
+    if (!values["no-install"] && !existsSync(paths.shimsDir)) {
+      const isIsolatedEnv = Boolean(
+        process.env.HUNGRY_AGENTS_CONFIG_DIR ||
+          process.env.HUNGRY_AGENTS_DATA_DIR ||
+          process.env.HUNGRY_AGENTS_STATE_DIR,
+      );
+      runInstall(paths, {
+        modifyPath: !isIsolatedEnv,
+        configureOrca: !isIsolatedEnv,
+      });
+    }
 
     const firstPos = positionals[0];
     if (!firstPos) {

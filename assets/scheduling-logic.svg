@@ -1,0 +1,194 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 500" width="1100" height="500" role="img" aria-labelledby="title desc">
+  <title id="title">Hungry Agents Scheduling Logic</title>
+  <desc id="desc">Three-stage scheduling flow: 1. Gate accounts against a 7-day pace corridor and 90% overage cap; 2. Rank eligible accounts by usable quota expiring per hour until reset; 3. Warn at 85%, restrict to git commit and handoff at 90%, and roll over to the next account.</desc>
+
+  <style>
+    .bg { fill: #0f172a; }
+    .card { fill: #1e293b; stroke: #334155; stroke-width: 1.5; }
+    .h-title { font: 700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f8fafc; }
+    .h-sub { font: 500 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #94a3b8; }
+    .card-hdr { font: 700 14.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f1f5f9; }
+    .axis-lbl { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #94a3b8; }
+    .axis-title { font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #cbd5e1; }
+    .mono { font: 600 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e2e8f0; }
+    .mono-sm { font: 500 10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #cbd5e1; }
+    .body-sm { font: 400 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #cbd5e1; }
+    .muted-sm { font: 400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #94a3b8; }
+    .pill-ok { fill: #064e3b; stroke: #10b981; stroke-width: 1; }
+    .pill-hold { fill: #450a0a; stroke: #f87171; stroke-width: 1; }
+    .pill-warn { fill: #451a03; stroke: #f59e0b; stroke-width: 1; }
+    .txt-ok { font: 700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #6ee7b7; }
+    .txt-hold { font: 700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #fca5a5; }
+    .txt-warn { font: 700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #fcd34d; }
+  </style>
+
+  <!-- Outer Canvas -->
+  <rect class="bg" x="0" y="0" width="1100" height="500" rx="12" />
+
+  <!-- Top Header -->
+  <text class="h-title" x="28" y="36">How Hungry Agents Picks an Account and Prevents Overages</text>
+  <text class="h-sub" x="28" y="56">Spend the quota that expires soonest, stay inside your weekly pace corridor, and hand off cleanly at 90% before paid overages start.</text>
+
+  <!-- ======================================================================= -->
+  <!-- PANEL 1: 7-DAY PACE CORRIDOR CHART                                      -->
+  <!-- ======================================================================= -->
+  <rect class="card" x="24" y="74" width="344" height="402" rx="10" />
+  <text class="card-hdr" x="42" y="102">1. Gate on Weekly Pace Corridor</text>
+  <text class="muted-sm" x="42" y="120">Holds back accounts burning too fast early in the week.</text>
+
+  <!-- Chart Plot Area: x=82..344 (width 262), y=144..344 (height 200 -> 2px per 1%) -->
+  <!-- Overage danger zone (90%..100% -> y=144..164) -->
+  <rect x="82" y="144" width="262" height="20" fill="#7f1d1d" fill-opacity="0.40" />
+  <text class="txt-hold" x="88" y="158">90-100%+ Paid Overage Zone</text>
+
+  <!-- Allowed Pace Corridor Polygon:
+       Day 0 (x=82): 0%..15% -> y=344..314
+       Day 7 (x=344): target 90% (y=164), burst capped at 90% at Day 5.83 (x=300, y=164) -->
+  <polygon points="82,344 82,314 300,164 344,164 344,344" fill="#10b981" fill-opacity="0.13" />
+
+  <!-- Gridlines (25%, 50%, 75%, 90%) -->
+  <line x1="82" y1="294" x2="344" y2="294" stroke="#334155" stroke-dasharray="3,3" />
+  <line x1="82" y1="244" x2="344" y2="244" stroke="#334155" stroke-dasharray="3,3" />
+  <line x1="82" y1="194" x2="344" y2="194" stroke="#334155" stroke-dasharray="3,3" />
+
+  <!-- 90% Hard Limit Line (y=164) -->
+  <line x1="82" y1="164" x2="344" y2="164" stroke="#ef4444" stroke-width="1.75" />
+
+  <!-- Burst Corridor Upper Bound (+15% ahead of linear pace, capped at 90%) -->
+  <polyline points="82,314 300,164 344,164" fill="none" stroke="#f59e0b" stroke-width="1.75" stroke-dasharray="5,4" />
+
+  <!-- Linear Target Line (0% at Day 0 -> 90% at Day 7: x=82,y=344 to x=344,y=164) -->
+  <line x1="82" y1="344" x2="344" y2="164" stroke="#34d399" stroke-width="2" />
+
+  <!-- "Now = Day 3.5" vertical marker (x=213; linear=45% y=254, corridor=60% y=224) -->
+  <line x1="213" y1="144" x2="213" y2="344" stroke="#64748b" stroke-width="1.2" stroke-dasharray="2,3" />
+
+  <!-- Plotted Account Dots at Day 3.5 (x=213) -->
+  <!-- grok:work at 68% (y=208) -> ABOVE 60% corridor -> HELD -->
+  <circle cx="213" cy="208" r="5" fill="#f87171" stroke="#0f172a" stroke-width="1.5" />
+  <text class="txt-hold" x="222" y="205">grok:work (68% - HELD)</text>
+
+  <!-- claude:work at 42% (y=260) -> INSIDE corridor -> OK -->
+  <circle cx="213" cy="260" r="5" fill="#34d399" stroke="#0f172a" stroke-width="1.5" />
+  <text class="txt-ok" x="222" y="263">claude:work (42%)</text>
+
+  <!-- claude:personal at 34% (y=276) -> INSIDE corridor -> OK -->
+  <circle cx="213" cy="280" r="5" fill="#34d399" stroke="#0f172a" stroke-width="1.5" />
+  <text class="txt-ok" x="222" y="284">claude:personal (34%)</text>
+
+  <!-- Axes -->
+  <line x1="82" y1="144" x2="82" y2="344" stroke="#94a3b8" stroke-width="1.5" />
+  <line x1="82" y1="344" x2="344" y2="344" stroke="#94a3b8" stroke-width="1.5" />
+
+  <!-- Y-Axis Labels (% Quota Used) -->
+  <text class="axis-lbl" x="76" y="148" text-anchor="end">100%</text>
+  <text class="txt-hold" x="76" y="168" text-anchor="end">90%</text>
+  <text class="axis-lbl" x="76" y="198" text-anchor="end">75%</text>
+  <text class="axis-lbl" x="76" y="248" text-anchor="end">50%</text>
+  <text class="axis-lbl" x="76" y="298" text-anchor="end">25%</text>
+  <text class="axis-lbl" x="76" y="347" text-anchor="end">0%</text>
+  <text class="axis-title" transform="translate(38, 248) rotate(-90)" text-anchor="middle">Weekly Quota Used</text>
+
+  <!-- X-Axis Labels (Elapsed Time in 7-Day Window) -->
+  <text class="axis-lbl" x="82" y="362" text-anchor="middle">Day 0</text>
+  <text class="axis-lbl" x="213" y="362" text-anchor="middle">Day 3.5 (Now)</text>
+  <text class="axis-lbl" x="336" y="362" text-anchor="end">Day 7</text>
+  <text class="axis-title" x="213" y="382" text-anchor="middle">Elapsed Window Time</text>
+
+  <!-- Legend -->
+  <line x1="44" y1="406" x2="66" y2="406" stroke="#34d399" stroke-width="2" />
+  <text class="muted-sm" x="72" y="410">Target pace (90% by reset)</text>
+  <line x1="44" y1="426" x2="66" y2="426" stroke="#f59e0b" stroke-width="1.75" stroke-dasharray="5,4" />
+  <text class="muted-sm" x="72" y="430">Pace ceiling (target + 15% burst)</text>
+  <line x1="44" y1="446" x2="66" y2="446" stroke="#ef4444" stroke-width="1.75" />
+  <text class="muted-sm" x="72" y="450">Hard ceiling (90% overage stop)</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <path d="M 370 275 L 384 275" stroke="#64748b" stroke-width="2" />
+  <polygon points="384,270 392,275 384,280" fill="#64748b" />
+
+  <!-- ======================================================================= -->
+  <!-- PANEL 2: NEXT-TO-EXPIRE RANKING                                         -->
+  <!-- ======================================================================= -->
+  <rect class="card" x="394" y="74" width="344" height="402" rx="10" />
+  <text class="card-hdr" x="412" y="102">2. Spend Expiring Quota First</text>
+  <text class="muted-sm" x="412" y="120">Ranks eligible accounts by usable headroom / hours to reset.</text>
+
+  <!-- Candidate Card A: Winner -->
+  <rect x="412" y="138" width="308" height="106" rx="8" fill="#0f172a" stroke="#10b981" stroke-width="1.75" />
+  <text class="mono" x="424" y="160">claude:personal</text>
+  <rect class="pill-ok" x="626" y="145" width="82" height="20" rx="4" />
+  <text class="txt-ok" x="667" y="159" text-anchor="middle">SELECTED</text>
+
+  <text class="mono-sm" x="424" y="182">5h window: 55% used (35% usable headroom)</text>
+  <text class="mono-sm" x="424" y="200">Resets in: 45 min (0.75 hours)</text>
+  <!-- Bar -->
+  <rect x="424" y="210" width="280" height="8" rx="4" fill="#1e293b" />
+  <rect x="424" y="210" width="154" height="8" rx="4" fill="#10b981" />
+  <text class="txt-ok" x="424" y="234">Expiring rate: 35% / 0.75h = 46.7% per hour</text>
+
+  <!-- Candidate Card B: Runner-up -->
+  <rect x="412" y="256" width="308" height="100" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1.2" />
+  <text class="mono" x="424" y="278">claude:work</text>
+  <text class="axis-lbl" x="708" y="278" text-anchor="end">RUNNER-UP</text>
+
+  <text class="mono-sm" x="424" y="298">5h window: 50% used (40% usable headroom)</text>
+  <text class="mono-sm" x="424" y="316">Resets in: 4.0 hours</text>
+  <rect x="424" y="326" width="280" height="8" rx="4" fill="#1e293b" />
+  <rect x="424" y="326" width="140" height="8" rx="4" fill="#64748b" />
+  <text class="axis-lbl" x="424" y="348">Expiring rate: 40% / 4.0h = 10.0% per hour</text>
+
+  <!-- Warm Cache Callout -->
+  <rect x="412" y="370" width="308" height="90" rx="8" fill="#172554" fill-opacity="0.55" stroke="#3b82f6" stroke-width="1" />
+  <text class="axis-title" x="424" y="390">Warm Prompt-Cache Exception (5-min window)</text>
+  <text class="muted-sm" x="424" y="408">If an active worktree already holds 60k+ cached</text>
+  <text class="muted-sm" x="424" y="424">tokens on claude:work from the last 5 minutes, Hungry</text>
+  <text class="muted-sm" x="424" y="440">Agents stays put (below 90%) to avoid cold-prefill burn.</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <path d="M 740 275 L 754 275" stroke="#64748b" stroke-width="2" />
+  <polygon points="754,270 762,275 754,280" fill="#64748b" />
+
+  <!-- ======================================================================= -->
+  <!-- PANEL 3: IN-SESSION WATERMARKS & ROLLOVER                               -->
+  <!-- ======================================================================= -->
+  <rect class="card" x="764" y="74" width="312" height="402" rx="10" />
+  <text class="card-hdr" x="782" y="102">3. Wrap Up &amp; Roll Over at 90%</text>
+  <text class="muted-sm" x="782" y="120">Session hooks track turn burn between live polls.</text>
+
+  <!-- Meter Bar (x=782..1058, total width = 276px -> 2.76px per 1%) -->
+  <!-- 0..85% = 235px | 85..90% = 14px | 90..93% = 8px | 93..100% = 19px -->
+  <rect x="782" y="142" width="235" height="18" rx="3" fill="#10b981" />
+  <rect x="1017" y="142" width="14" height="18" fill="#f59e0b" />
+  <rect x="1031" y="142" width="10" height="18" fill="#f97316" />
+  <rect x="1041" y="142" width="17" height="18" rx="3" fill="#ef4444" />
+
+  <text class="axis-lbl" x="782" y="174">0%</text>
+  <text class="txt-warn" x="1014" y="174" text-anchor="end">85%</text>
+  <text class="txt-hold" x="1038" y="174" text-anchor="middle">90%</text>
+  <text class="axis-lbl" x="1058" y="174" text-anchor="end">100%</text>
+
+  <!-- Stage 1 -->
+  <rect x="782" y="190" width="276" height="62" rx="6" fill="#0f172a" stroke="#10b981" stroke-width="1" />
+  <text class="txt-ok" x="794" y="209">0% - 85% · ACTIVE</text>
+  <text class="body-sm" x="794" y="227">All tools allowed. Each turn adds a pessimistic</text>
+  <text class="body-sm" x="794" y="242">local burn delta until the next live quota poll.</text>
+
+  <!-- Stage 2 -->
+  <rect x="782" y="262" width="276" height="64" rx="6" fill="#0f172a" stroke="#f59e0b" stroke-width="1" />
+  <text class="txt-warn" x="794" y="281">85% - 90% · DRAINING</text>
+  <text class="body-sm" x="794" y="299">Hook warns the agent: finish current edit,</text>
+  <text class="body-sm" x="794" y="314">commit or stash, write handoff, and stop.</text>
+
+  <!-- Stage 3 -->
+  <rect x="782" y="336" width="276" height="72" rx="6" fill="#0f172a" stroke="#f97316" stroke-width="1.2" />
+  <text class="txt-hold" x="794" y="355">90% · WRAPPING UP (4 calls max)</text>
+  <text class="body-sm" x="794" y="373">Blocks edits, builds, and tests. Allows ONLY</text>
+  <text class="body-sm" x="794" y="388">git status/diff/add/commit/stash + per-lease</text>
+  <text class="body-sm" x="794" y="403">handoff file, then exits for rollover.</text>
+
+  <!-- Stage 4 -->
+  <rect x="782" y="418" width="276" height="44" rx="6" fill="#0f172a" stroke="#38bdf8" stroke-width="1" />
+  <text class="mono-sm" x="794" y="436" fill="#7dd3fc">Next session resumes handoff on claude:work</text>
+  <text class="muted-sm" x="794" y="452">(or overflows medium/low tasks to local opencode)</text>
+</svg>

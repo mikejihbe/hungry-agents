@@ -1,92 +1,126 @@
-# hungry-agents
+# Hungry Agents
 
-Quota-paced multi-account agent scheduler, non-destructive `PATH` shim, and cross-harness wrap-up fuse for **Claude Code (`claude`)**, **Grok Build (`grok`)**, **Antigravity (`agy`)**, and **OpenCode (`opencode` + local `oMLX` / `LM Studio`)**.
+AI coding subscriptions reset on rolling 5-hour and 7-day clocks. Unused quota disappears at reset, while pushing a single work account past 100% triggers paid overages.
 
-Zero manual configuration files, zero SQLite databases — accounts are onboarded and tuned directly via the CLI, and ephemeral runtime state lives in plain, lock-free JSON files (`$XDG_STATE_HOME/hungry-agents/`).
+Hungry Agents routes your sessions across multiple accounts and harnesses (`claude`, `grok`, `agy`, and local `opencode`) to spend your next-to-expire quota first, pace weekly pools across the full week, and wrap up work at 90% before extra-usage billing starts.
 
----
+![Hungry Agents scheduling logic](assets/scheduling-logic.svg)
 
-## Quick Start
+## Install and sign in
+
+Install globally from npm (requires Node.js 20 or newer):
 
 ```bash
-cd ~/code/hungry-agents
-npm install && npm run build
+npm install -g hungry-agents
+```
 
-# 1. Install PATH shims, Orca `system` account alignment, skill, and optional poller:
-./dist/cli.mjs install --daemon
+Global installation places `hungry-agents` and per-harness wrappers (`~/.local/share/hungry-agents/shims`) onto your `PATH`, aligns Orca to delegate account selection to those wrappers, and links the `quota-dispatch` skill into `~/.agents/skills/`. (If your package manager blocks install scripts, run `hungry-agents install` once.)
 
-# 2. Sign in & auto-register your accounts (auto-discovers windows & extra_usage status):
+Sign in to each account you pay for. Each login runs inside an isolated profile directory, polls your live usage immediately, discovers that account's active quota windows, and turns on strict overage protection automatically when paid extra usage is enabled on the account:
+
+```bash
 hungry-agents login claude work --no-overage
 hungry-agents login claude personal
 hungry-agents login grok work --no-overage
 hungry-agents login grok personal
 hungry-agents login agy
 hungry-agents login opencode studio --url http://mac-studio.local:11435 --model omlx/Qwen3.5-122B-A10B-4bit
+```
 
-# 3. Inspect live quotas, corridors, and setup health:
+Check your live meters and setup health:
+
+```bash
 hungry-agents status
 hungry-agents doctor
 ```
 
----
+## Spend expiring quota first
 
-## How It Works
+Every launch runs through three checks:
 
-1. **Auto-Discovered Windows & Staggered Pace Corridors**:
-   * `hungry-agents login` probes each provider immediately, auto-discovering active buckets (`5h`, `7d`, `7d-fable`, `7d-opus`, `gemini-5h`, `gemini-weekly`, etc.) and checking whether paid extra usage (`extra_usage.is_enabled`) is active on OAuth accounts.
-   * Long windows enforce a linear burndown corridor (`target * elapsed_fraction + burst_allowance`) capped at `hard_limit`.
-   * Accounts with `overage_capable = true` **fail closed** if telemetry is missing or stale.
-2. **EDF Expiring-Headroom Scoring + Cache-Warmth TTL Stickiness**:
-   * Ranks eligible accounts by `usable_headroom / hours_until_soonest_reset` ("drain what expires soonest").
-   * Grants a decaying prompt-cache stickiness bonus within the 5-minute provider cache TTL (`cache_ttl_sec = 300`) scaled by estimated cached context tokens (`0..80k+`), dropping to `0` once the cache is cold.
-3. **4-Rung Capability Routing (`max | high | medium | low`)**:
-   * `max`: Apex reasoning (`claude-fable` / `grok-4.7` high / `agy` max)
-   * `high`: Spec writing, PR reviews, deep debugging (`opus` / `grok-4.7` / `agy` high)
-   * `medium`: Standard implementation (`sonnet` / `composer-2.5`) with automatic overflow to local `opencode`
-   * `low`: Repo exploration, test triage, docs, lint cleanup — routed to local `opencode` (`oMLX`) first
-4. **Three-Stage Drain & Per-Lease Rollover Handoffs (`85% -> 90% -> Grace=0`)**:
-   * **85% (`DRAINING`)**: Injects a wrap-up notice via harness hooks while leaving tools open.
-   * **90% (`WRAPPING_UP`, 4 grace calls)**: Blocks edits, builds, test loops, and subagents, while **allowing** `git status/diff/log/add/restore/stash/commit` and per-lease handoff writes (`checkpoint_handoff` MCP tool or `$HUNGRY_AGENTS_HANDOFF_FILE`).
-   * **Collision-Free Per-Lease Handoffs**: Stored at `$XDG_STATE_HOME/hungry-agents/handoffs/<lease-id>.md` so concurrent agents in the same worktree never overwrite each other and `git status` stays completely clean.
+- **Gate on the weekly pace corridor.** Hungry Agents tracks a linear burndown line from `0%` to `90%` across long windows (such as 7-day pools), plus a configurable `+15%` burst allowance for heavy sprint days. An account burning ahead of that corridor rests until its elapsed clock catches up, preserving budget for later in the week. Accounts flagged with `--no-overage` fail closed whenever quota data is missing or older than 10 minutes.
+- **Pick the fastest-expiring headroom.** Among eligible accounts, Hungry Agents divides usable headroom by the hours left until that account's soonest reset. An account with `35%` left resetting in 45 minutes (`46.7%` per hour) runs ahead of an account with `40%` left resetting in 4 hours (`10.0%` per hour). One exception applies: if your current directory already holds a warm prompt cache from the last 5 minutes (up to ~80k tokens), Hungry Agents stays on that account while below `90%` rather than paying full token weight to re-read the codebase on a cold account.
+- **Wrap up at 90% and roll over.** Lifecycle hooks attach to each session at launch and add a pessimistic burn estimate on every tool step between live polls:
+  - **Below 85% (`ACTIVE`):** All tools run normally.
+  - **85% to 90% (`DRAINING`):** A hook warns the agent to finish its current atomic edit, commit or stash, write its handoff note, and stop.
+  - **At 90% (`WRAPPING_UP`, 4 calls max):** Source edits, builds, test runners, and subagents are blocked. Only `git status/diff/log/add/restore/stash/commit` and writing the session's dedicated handoff file (`~/.local/state/hungry-agents/handoffs/<lease-id>.md`) are permitted, preventing uncommitted litter while capping final token burn below `100%`.
 
----
+## Route by task difficulty
 
-## CLI Reference
+Tasks request one of four capability tiers (`max`, `high`, `medium`, or `low`):
+
+| Tier | Typical Work | Claude (`claude`) | Grok Build (`grok`) | Antigravity (`agy`) | Local Inference (`opencode`) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `max` | Problem definition, architecture | `claude-fable` (`high`) | `grok-4.7` (`high`) | `max` effort | Not eligible |
+| `high` | Spec writing, code review, deep bugs | `opus` (`high`) | `grok-4.7` (`medium`) | `high` effort | Not eligible |
+| `medium` | Feature implementation, standard fixes | `sonnet` (`medium`) | `composer-2.5` (`medium`) | `medium` effort | Overflow when cloud corridors fill |
+| `low` | Repo exploration, test triage, docs, lint | `haiku` (overflow) | `composer-2.5` (`low`, overflow) | `low` effort (overflow) | Primary target (`Qwen3.5-122B`) |
+
+Model tiers across providers are lossy compression — `opus` and `grok-4.7` have different strengths on a given codebase, and some plans enforce separate weekly sub-caps on top models (such as Claude's separate Fable limit, discovered automatically as `7d-fable`). Override any tier's model, effort, or window binding per account with `hungry-agents account model`.
+
+## Dispatch and resume work
+
+Your existing commands (`claude`, `grok`, `agy`, `opencode`) work unchanged in any terminal or inside Orca terminal tabs. When you haven't registered an account for a tool yet, its wrapper passes straight through untouched.
+
+To route across harnesses automatically or roll long tasks across accounts when one hits `90%`:
 
 ```bash
-# Onboarding & removal
-hungry-agents login <claude|grok|agy|opencode> [name] [--no-overage] [--hard-limit 90%]
-hungry-agents logout <account> [--purge]
+# Run standalone with automatic cross-account rollover on exit code 75:
+hungry-agents dispatch --tier medium --prompt "Implement the retry backoff and run unit tests"
 
-# CLI policy & window customization (no TOML editing needed)
+# Start a supervised worker in Orca on whichever harness has the highest expiring headroom:
+hungry-agents dispatch --orca --tier high --task-title "Write auth spec" --spec-file prompt.md
+
+# Query the winning account and Orca agent ID as JSON from scripts or skills:
+hungry-agents pick --tier medium --json
+
+# List or resume unclaimed per-session handoffs in the current repository:
+hungry-agents handoffs
+hungry-agents resume <lease-id>
+```
+
+Inside a running session, Hungry Agents also exposes three Model Context Protocol (`MCP`) tools (`budget_status`, `checkpoint_handoff`, and `recommend_next`) for agents that check their own meter directly.
+
+## Tune policy and windows
+
+Every setting is editable from the command line without hand-editing configuration files:
+
+```bash
+# Global watermarks and polling intervals
 hungry-agents config show
 hungry-agents config set warn-at 85%
 hungry-agents config set fuse-at 90%
+hungry-agents config set default-tier medium
+
+# Per-account limits and overage guards
 hungry-agents account set claude:work --no-overage --hard-limit 90% --burst 15%
+
+# Custom rolling or calendar windows (if a provider changes from 5h/7d to 24h or monthly)
 hungry-agents account window grok:work 7d --duration 168h --pacing corridor --target 90%
+
+# Per-tier model overrides
 hungry-agents account model claude:work --tier max --model claude-fable --effort high
 
-# Introspection & task dispatch
-hungry-agents status [--json]
-hungry-agents explain [--tier high] [--cli claude]
+# Debugging and dry-run routing traces
+hungry-agents explain --tier high
 hungry-agents which claude --tier high
-hungry-agents probe [<account>] [--debug]
-hungry-agents dispatch --tier medium --prompt "Implement feature X"
-hungry-agents handoffs [--all]
-hungry-agents resume [<lease-id>]
-hungry-agents doctor
+hungry-agents probe --debug
+```
 
-# Clean uninstall (preserves auth profiles unless --purge-profiles is passed)
+## Inspect state or uninstall
+
+Configuration and runtime state live in plain files you can inspect with `cat` or `jq`:
+
+- `~/.config/hungry-agents/config.toml` — Registered accounts, window rules, and model tiers.
+- `~/.local/share/hungry-agents/profiles/` — Isolated per-account authentication directories (`0700` permissions).
+- `~/.local/state/hungry-agents/quotas/<account>.json` — Latest polled usage percentages and reset timestamps.
+- `~/.local/state/hungry-agents/leases/<lease-id>.json` — Active session process IDs, fuse state, remaining wrap-up calls, and turn deltas recorded since the last poll.
+- `~/.local/state/hungry-agents/handoffs/<lease-id>.md` — Per-session rollover handoffs (kept outside git worktrees so `git status` stays untouched).
+
+To remove the `PATH` wrappers, shell startup block, background poller, and Orca settings while keeping your saved logins in `profiles/`:
+
+```bash
 hungry-agents uninstall
 ```
 
----
-
-## Runtime Filesystem Layout (Plain JSON, Zero Database)
-
-* **Declarative Config:** `$XDG_CONFIG_HOME/hungry-agents/config.toml`
-* **Isolated CLI Profiles & Shims:** `$XDG_DATA_HOME/hungry-agents/{profiles,shims,plugins}/`
-* **Lock-Free Runtime State:** `$XDG_STATE_HOME/hungry-agents/`
-  * `quotas/<account>.json` — Latest probed window readings per account (atomic write-rename).
-  * `leases/<lease-id>.json` — Per-session PID, fuse state, grace counter, and un-reconciled turn deltas.
-  * `handoffs/<lease-id>.md` — Per-lease rollover handoff markdown.
+Pass `--purge-state` and `--purge-profiles` to `hungry-agents uninstall` (or `hungry-agents logout <account> --purge` for a single slot) to delete local state and credentials as well.
