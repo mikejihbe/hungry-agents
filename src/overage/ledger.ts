@@ -1,12 +1,7 @@
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { HungryPaths, toSafeFileSlug } from "../paths.js";
+import { atomicWriteJson } from "../state/fs-store.js";
 
 export interface OverageLedgerFile {
   version: 1;
@@ -26,13 +21,6 @@ function currentPeriodUtc(nowMs: number = Date.now()): string {
 
 function ledgerPath(paths: HungryPaths, accountId: string): string {
   return join(paths.overageDir, `${toSafeFileSlug(accountId)}.json`);
-}
-
-function atomicWriteJson(path: string, data: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp.${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
-  renameSync(tmp, path);
 }
 
 function emptyLedger(accountId: string, nowMs: number): OverageLedgerFile {

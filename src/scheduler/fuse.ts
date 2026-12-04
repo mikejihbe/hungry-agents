@@ -1,15 +1,17 @@
 import { basename, normalize, resolve } from "node:path";
 import { accountMaxOverageUsd } from "../overage/account.js";
 import {
-  isOverageSpendState,
+  attributeOverageTurn,
+  loadAttributedOverageUsd,
+} from "../overage/attribution.js";
+import {
   overageSpendFuseUsd,
   overageSpendWarnUsd,
 } from "../overage/classify.js";
-import { loadOverageLedger, recordOverageTurnUsd } from "../overage/ledger.js";
-import { readLatestUsageFromTranscriptSync } from "../overage/transcript.js";
-import { costUsdForUsage } from "../pricing/catalog.js";
 import { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
+import { evaluateAccountQuota } from "./account-quota-view.js";
+import { StoreEvaluationContext } from "./evaluation-context.js";
 import {
   AccountSpec,
   DefaultsConfig,
@@ -18,7 +20,6 @@ import {
   LeaseState,
   WindowEvaluation,
 } from "../types.js";
-import { evaluateAccountWindows } from "./engine.js";
 
 export type NormalizedToolCategory =
   | "shell"
@@ -342,44 +343,31 @@ export function evaluateHookEvent(
     modelSpec?.windows ?? account.windows.map((w) => w.id);
   const handoffTarget = store.handoffFilePath(lease.lease_id);
   const overageCapUsd = accountMaxOverageUsd(account);
+  const evalCtx = new StoreEvaluationContext(store);
+  const windowFilter = modelSpec?.windows;
 
-  const windowsBeforeTurn = evaluateAccountWindows(
+  const viewBeforeTurn = evaluateAccountQuota(
     account,
     config.defaults,
-    store,
+    evalCtx,
     nowMs,
-    modelSpec?.windows,
+    windowFilter,
   );
-  const overageSpendBeforeTurn = isOverageSpendState(windowsBeforeTurn);
 
   if (
     (input.event === "PostToolUse" || input.event === "Stop") &&
     modelSpec
   ) {
-    if (
-      overageSpendBeforeTurn &&
-      overageCapUsd !== null &&
-      input.transcriptPath
-    ) {
-      const turn = readLatestUsageFromTranscriptSync(input.transcriptPath);
-      if (
-        turn &&
-        !lease.billed_message_ids.includes(turn.message_id)
-      ) {
-        const usd = costUsdForUsage(turn.model, turn.usage, paths);
-        recordOverageTurnUsd({
-          paths,
-          accountId: account.id,
-          messageId: turn.message_id,
-          usd,
-          nowMs,
-        });
-        store.updateLease(lease.lease_id, (l) => {
-          l.billed_message_ids.push(turn.message_id);
-        });
-        lease = store.getLease(lease.lease_id) ?? lease;
-      }
-    }
+    attributeOverageTurn({
+      paths,
+      store,
+      account,
+      lease,
+      quotaView: viewBeforeTurn,
+      transcriptPath: input.transcriptPath,
+      nowMs,
+    });
+    evalCtx.invalidateLeases();
 
     const updated = store.recordOptimisticTurnOnLease({
       lease_id: lease.lease_id,
@@ -389,22 +377,21 @@ export function evaluateHookEvent(
       now_ms: nowMs,
     });
     if (updated) lease = updated;
+    evalCtx.invalidateLeases();
   }
 
-  const windows = evaluateAccountWindows(
+  const viewAfterTurn = evaluateAccountQuota(
     account,
     config.defaults,
-    store,
+    evalCtx,
     nowMs,
-    modelSpec?.windows,
+    windowFilter,
   );
+  const windows = viewAfterTurn.windows;
   let thresholds = computeWindowThresholds(windows, config.defaults);
-  if (overageCapUsd !== null && isOverageSpendState(windows)) {
-    const ledger = loadOverageLedger(paths, account.id, nowMs);
-    thresholds = computeOverageDollarThresholds(
-      ledger.attributed_usd,
-      overageCapUsd,
-    );
+  if (overageCapUsd !== null && viewAfterTurn.inOverageSpendState) {
+    const attributed = loadAttributedOverageUsd(paths, account.id, nowMs);
+    thresholds = computeOverageDollarThresholds(attributed, overageCapUsd);
   }
 
   let nextState: LeaseState = lease.state;

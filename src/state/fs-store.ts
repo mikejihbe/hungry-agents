@@ -131,8 +131,6 @@ export class FsStateStore {
     for (const q of quotes) {
       maxTs = Math.max(maxTs, q.probed_at_ms);
       const prev = existing.windows[q.window_id];
-      // If a probe transiently fails, preserve previous valid utilization/reset alongside new status if desired,
-      // or store the new quote while keeping last_ok metadata via status check.
       existing.windows[q.window_id] = {
         window_id: q.window_id,
         probed_at_ms: q.probed_at_ms,

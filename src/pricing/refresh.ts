@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { HungryPaths } from "../paths.js";
+import { atomicWriteJson } from "../state/fs-store.js";
 import { invalidatePricingCatalogCache } from "./catalog.js";
 import { PricingCacheFile } from "./types.js";
 
@@ -98,8 +98,7 @@ export async function fetchAndWritePricingCache(
       source: "litellm",
       prefixes,
     };
-    mkdirSync(dirname(paths.pricingCacheFile), { recursive: true });
-    writeFileSync(paths.pricingCacheFile, JSON.stringify(cache, null, 2), "utf8");
+    atomicWriteJson(paths.pricingCacheFile, cache);
     invalidatePricingCatalogCache();
     return { ok: true, prefixCount };
   } catch (err) {
