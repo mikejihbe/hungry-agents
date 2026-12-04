@@ -57,7 +57,7 @@ export function ensureHarnessPluginArtifacts(
     JSON.stringify(
       {
         name: "hungry-agents",
-        version: "0.2.0",
+        version: "0.3.0",
         description:
           "Quota-paced 85% drain warning, 90% wrap-up fuse, and budget MCP tools",
       },

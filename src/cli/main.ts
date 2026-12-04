@@ -49,7 +49,7 @@ import { mapCliToOrcaAgentId, runDispatch } from "./dispatch.js";
 import { runDoctor } from "./doctor.js";
 import { runInstall, runUninstall } from "./installer.js";
 
-const HELP_TEXT = `hungry-agents v0.2.0 — Quota-paced multi-account agent scheduler & CLI shim
+const HELP_TEXT = `hungry-agents v0.3.0 — Quota-paced multi-account agent scheduler & CLI shim
 
 Usage:
   hungry-agents <command> [options]
