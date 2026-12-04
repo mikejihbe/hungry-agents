@@ -43,6 +43,17 @@ import {
   WindowKind,
   WindowPacing,
 } from "../types.js";
+import { normalizeOriginUrl } from "../project/origin.js";
+import {
+  REPO_SCOPE_FILENAME,
+  resolveProjectScope,
+  writeRepoScopeTags,
+} from "../project/resolve.js";
+import {
+  emitScopeWarning,
+  isUntaggedProjectPolicy,
+  parseTagList,
+} from "../project/scope.js";
 import { maybeRefreshPricingCatalog } from "../pricing/refresh.js";
 import { loadOverageLedger } from "../overage/ledger.js";
 import { accountMaxOverageUsd } from "../overage/account.js";
@@ -61,7 +72,7 @@ Usage:
   hungry-agents <command> [options]
 
 Account Onboarding & Lifecycle (Zero Manual Config Editing):
-  login <cli> [name] [--no-overage | --allow-overage] [--hard-limit <pct>]
+  login <cli> [name] [--no-overage | --allow-overage] [--tags work,personal] [--hard-limit <pct>]
                      [--url <http-url>] [--model <id>] [--concurrency <n>] [--register-only]
         Sign in to an isolated profile (<cli> = claude|grok|agy|cursor|opencode), auto-discover
         its quota windows & extra_usage status, and save it to config.toml.
@@ -78,10 +89,16 @@ CLI Policy & Window Configuration:
   config [show] [--json]                 Print effective defaults, accounts, and XDG paths
   config set <key> <value>               Set global policy (warn-at, fuse-at, abort-at, grace-calls,
                                          default-tier, probe-interval, max-staleness, cache-ttl,
-                                         cache-bonus, auto-discover-windows, allow-no-verify)
-  account set <account> [--enable|--disable] [--no-overage|--allow-overage]
+                                         cache-bonus, auto-discover-windows, allow-no-verify,
+                                         untagged-project-policy, tagged-projects-require-tagged-accounts)
+  account set <account> [--enable|--disable] [--no-overage|--allow-overage] [--tags work,personal]
                         [--max-overage <usd>] [--hard-limit <pct>] [--target <pct>] [--burst <pct>]
                         [--concurrency <n>] [--url <http-url>]
+  project tags show [--json]             Show scheduling tags for cwd git repo (origin + sources)
+  project tags set <tags>                Write committed .hungry-agents.toml in repo root
+  project origin list [--json]           List global [[projects]] origin tag rules
+  project origin set <origin> --tags <t> Upsert global project tags by normalized git origin
+  project origin rm <origin>             Remove a global project origin rule
   account window <account> <win-id> [--duration <5h|7d|...>] [--pacing none|corridor]
                                     [--target <pct>] [--hard-limit <pct>] [--burst <pct>]
                                     [--kind rolling|calendar] [--anchor <iso>] [--rm]
@@ -169,9 +186,7 @@ async function runCli(): Promise<void> {
 
   const paths = resolveHungryPaths();
 
-  if (subcmd !== "help" && subcmd !== "-h" && subcmd !== "--help") {
-    await maybeRefreshPricingCatalog(paths);
-  }
+  await maybeRefreshPricingCatalog(paths);
 
   if (subcmd === "init") {
     const { values } = parseArgs({
@@ -342,6 +357,7 @@ async function runCli(): Promise<void> {
         concurrency: { type: "string" },
         "register-only": { type: "boolean", default: false },
         "no-install": { type: "boolean", default: false },
+        tags: { type: "string" },
         json: { type: "boolean", default: false },
       },
       allowPositionals: true,
@@ -413,6 +429,8 @@ async function runCli(): Promise<void> {
     const existingIdx = config.accounts.findIndex(
       (a) => a.id === draftAccount.id,
     );
+    const tagsOverride =
+      values.tags !== undefined ? { tags: parseTagList(String(values.tags)) } : {};
     const account =
       existingIdx >= 0
         ? {
@@ -430,8 +448,9 @@ async function runCli(): Promise<void> {
             ...(maxConcurrency !== undefined
               ? { max_concurrency: maxConcurrency }
               : {}),
+            ...tagsOverride,
           }
-        : draftAccount;
+        : { ...draftAccount, ...tagsOverride };
 
     const profileDir =
       account.profile_dir ??
@@ -668,9 +687,22 @@ async function runCli(): Promise<void> {
         case "allow_git_commit_no_verify":
           d.allow_git_commit_no_verify = parseBoolValue(val, key);
           break;
+        case "untagged-project-policy":
+        case "untagged_project_policy":
+          if (!isUntaggedProjectPolicy(val)) {
+            throw new Error(
+              `${key} must be untagged_accounts_only, allow_all, or deny`,
+            );
+          }
+          d.untagged_project_policy = val;
+          break;
+        case "tagged-projects-require-tagged-accounts":
+        case "tagged_projects_require_tagged_accounts":
+          d.tagged_projects_require_tagged_accounts = parseBoolValue(val, key);
+          break;
         default:
           throw new Error(
-            `Unknown config key "${key}". Supported: warn-at, fuse-at, abort-at, grace-calls, default-tier, probe-interval, max-staleness, cache-ttl, cache-bonus, auto-discover-windows, allow-no-verify`,
+            `Unknown config key "${key}". Supported: warn-at, fuse-at, abort-at, grace-calls, default-tier, probe-interval, max-staleness, cache-ttl, cache-bonus, auto-discover-windows, allow-no-verify, untagged-project-policy, tagged-projects-require-tagged-accounts`,
           );
       }
 
@@ -700,12 +732,15 @@ async function runCli(): Promise<void> {
           burst: { type: "string" },
           concurrency: { type: "string" },
           url: { type: "string" },
+          tags: { type: "string" },
         },
         allowPositionals: true,
       });
       const acctQuery = positionals[0];
       if (!acctQuery) {
-        throw new Error(`Usage: hungry-agents account set <account> [options]`);
+        throw new Error(
+          `Usage: hungry-agents account set <account> [--tags work,personal] [options]`,
+        );
       }
       const acct = resolveAccountLookup(config.accounts, acctQuery);
       if (!acct) throw new Error(`Account "${acctQuery}" not found`);
@@ -749,6 +784,9 @@ async function runCli(): Promise<void> {
         for (const w of acct.windows) {
           if (w.pacing === "corridor") w.burst_allowance = b;
         }
+      }
+      if (values.tags !== undefined) {
+        acct.tags = parseTagList(String(values.tags));
       }
 
       saveConfig(config, paths);
@@ -1156,6 +1194,132 @@ async function runCli(): Promise<void> {
     return;
   }
 
+  if (subcmd === "project") {
+    const action = rawArgv[1];
+    const config = loadConfig(paths);
+
+    if (action === "tags") {
+      const tagsAction = rawArgv[2];
+      const { values } = parseArgs({
+        args: rawArgv.slice(3),
+        options: { json: { type: "boolean", default: false } },
+        allowPositionals: true,
+      });
+      const scope = resolveProjectScope(process.cwd(), config);
+
+      if (tagsAction === "show") {
+        if (values.json) {
+          process.stdout.write(JSON.stringify(scope, null, 2) + "\n");
+        } else {
+          process.stdout.write(`Project scope (cwd=${scope.cwd}):\n`);
+          process.stdout.write(
+            `  git: ${scope.is_git_repo ? "yes" : "no"}  origin=${scope.origin_id ?? "(none)"}\n`,
+          );
+          process.stdout.write(
+            `  tags: [${scope.tags.join(", ")}]  sources: [${scope.tag_sources.join(", ")}]\n`,
+          );
+        }
+        return;
+      }
+
+      if (tagsAction === "set") {
+        const rawTags = rawArgv[3];
+        if (rawTags === undefined) {
+          throw new Error(
+            `Usage: hungry-agents project tags set <work,personal,...>`,
+          );
+        }
+        if (!scope.toplevel) {
+          throw new Error(
+            `Not inside a git repository — cannot write ${REPO_SCOPE_FILENAME}`,
+          );
+        }
+        const path = writeRepoScopeTags(scope.toplevel, parseTagList(rawTags));
+        process.stdout.write(`Wrote ${path}\n`);
+        return;
+      }
+
+      throw new Error(`Unknown project tags command "${tagsAction ?? ""}"`);
+    }
+
+    if (action === "origin") {
+      const originAction = rawArgv[2];
+      const { values, positionals } = parseArgs({
+        args: rawArgv.slice(3),
+        options: {
+          tags: { type: "string" },
+          json: { type: "boolean", default: false },
+        },
+        allowPositionals: true,
+      });
+
+      if (originAction === "list") {
+        const payload = config.projects;
+        if (values.json) {
+          process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
+        } else {
+          if (payload.length === 0) {
+            process.stdout.write(`No global project origins configured.\n`);
+          }
+          for (const p of payload) {
+            process.stdout.write(
+              `  ${p.origin}  tags=[${p.tags.join(", ")}]\n`,
+            );
+          }
+        }
+        return;
+      }
+
+      if (originAction === "set") {
+        const rawOrigin = positionals[0] ?? rawArgv[3];
+        if (!rawOrigin) {
+          throw new Error(
+            `Usage: hungry-agents project origin set <origin-url-or-id> --tags work,personal`,
+          );
+        }
+        if (values.tags === undefined) {
+          throw new Error(`project origin set requires --tags`);
+        }
+        const origin = normalizeOriginUrl(rawOrigin);
+        if (!origin) {
+          throw new Error(`Could not normalize origin "${rawOrigin}"`);
+        }
+        const tags = parseTagList(String(values.tags));
+        const idx = config.projects.findIndex((p) => p.origin === origin);
+        const entry = { origin, tags };
+        if (idx >= 0) config.projects[idx] = entry;
+        else config.projects.push(entry);
+        saveConfig(config, paths);
+        process.stdout.write(
+          `Saved project origin ${origin} tags=[${tags.join(", ")}]\n`,
+        );
+        return;
+      }
+
+      if (originAction === "rm") {
+        const rawOrigin = positionals[0] ?? rawArgv[3];
+        if (!rawOrigin) {
+          throw new Error(`Usage: hungry-agents project origin rm <origin>`);
+        }
+        const origin = normalizeOriginUrl(rawOrigin) ?? rawOrigin.toLowerCase();
+        const before = config.projects.length;
+        config.projects = config.projects.filter((p) => p.origin !== origin);
+        if (config.projects.length === before) {
+          throw new Error(`No project origin "${origin}" in config`);
+        }
+        saveConfig(config, paths);
+        process.stdout.write(`Removed project origin ${origin}\n`);
+        return;
+      }
+
+      throw new Error(`Unknown project origin command "${originAction ?? ""}"`);
+    }
+
+    throw new Error(
+      `Usage: hungry-agents project tags <show|set> | project origin <list|set|rm>`,
+    );
+  }
+
   if (subcmd === "explain" || subcmd === "pick") {
     const { values } = parseArgs({
       args: rawArgv.slice(1),
@@ -1174,6 +1338,7 @@ async function runCli(): Promise<void> {
       cli,
       worktreePath: process.cwd(),
     });
+    emitScopeWarning((line) => process.stderr.write(line), res.scope_warning);
 
     if (subcmd === "pick" || values.json) {
       const payload = {
@@ -1190,6 +1355,11 @@ async function runCli(): Promise<void> {
     process.stdout.write(
       `Routing explanation (tier=${res.requested_tier}, cli=${res.requested_cli ?? "any"}):\n`,
     );
+    if (res.project_scope.tags.length > 0) {
+      process.stdout.write(
+        `  Project tags: [${res.project_scope.tags.join(", ")}] (origin=${res.project_scope.origin_id ?? "n/a"})\n`,
+      );
+    }
     process.stdout.write(
       `  Selected: ${res.chosen ? `${res.chosen.account_id} (${res.chosen.cli}, role=${res.chosen.role}, score=${res.chosen.score.toFixed(4)})` : "NONE"}\n\n`,
     );

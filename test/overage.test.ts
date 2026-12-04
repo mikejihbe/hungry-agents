@@ -5,13 +5,15 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { buildDefaultAccountSpec } from "../src/config/mutate.js";
 import { createEmptyConfig } from "../src/config/schema.js";
+import { attributeOverageTurn } from "../src/overage/attribution.js";
 import { isOverageSpendState } from "../src/overage/classify.js";
 import { recordOverageTurnUsd } from "../src/overage/ledger.js";
 import { readLatestUsageFromTranscriptSync } from "../src/overage/transcript.js";
 import { resolveHungryPaths } from "../src/paths.js";
+import { AccountQuotaView } from "../src/scheduler/account-quota-view.js";
 import { selectAccount } from "../src/scheduler/engine.js";
 import { FsStateStore } from "../src/state/fs-store.js";
-import { WindowEvaluation } from "../src/types.js";
+import { LeaseRecord, WindowEvaluation } from "../src/types.js";
 
 describe("Paid overflow budgeting", () => {
   it("detects overage spend when a window is pinned at 100%", () => {
@@ -55,6 +57,94 @@ describe("Paid overflow budgeting", () => {
     assert.equal(dup.recorded, false);
     assert.equal(dup.attributed_usd, 1.25);
     rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  it("prices the latest turn for a legacy lease missing billed_message_ids", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ha-legacy-lease-"));
+    try {
+      const paths = resolveHungryPaths(
+        {
+          HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "cfg"),
+          HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
+          HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
+        },
+        "darwin",
+        tmp,
+      );
+      const cfg = createEmptyConfig();
+      const account = buildDefaultAccountSpec({
+        cli: "claude",
+        name: "work",
+        defaults: cfg.defaults,
+        paths,
+      });
+      account.max_overage_usd = 10;
+
+      const store = new FsStateStore(paths);
+      const now = Date.parse("2026-12-04T12:00:00Z");
+
+      // A lease persisted before `billed_message_ids` existed, the shape
+      // `listAllLeases()` would return for an old on-disk record.
+      const legacyLease = {
+        lease_id: "legacy-1",
+        parent_lease_id: null,
+        account_id: account.id,
+        cli: "claude",
+        tier: "medium",
+        model_id: null,
+        pid: process.pid,
+        host: "test",
+        worktree_path: tmp,
+        orca_handle: null,
+        state: "ACTIVE",
+        grace_remaining: 0,
+        started_at_ms: now,
+        heartbeat_at_ms: now,
+        ended_at_ms: null,
+        exit_code: null,
+        estimated_cached_tokens: 0,
+        handoff_path: null,
+        handoff_claimed_by: null,
+        turns: [],
+      } as unknown as LeaseRecord;
+      store.saveLease(legacyLease);
+
+      const transcript = join(tmp, "sess.jsonl");
+      writeFileSync(
+        transcript,
+        '{"timestamp":"2026-12-04T12:00:00Z","message":{"id":"legacy-msg-1","model":"claude-opus-5-5","usage":{"input_tokens":100,"output_tokens":50}}}',
+      );
+
+      const quotaView = {
+        inOverageSpendState: true,
+      } as unknown as AccountQuotaView;
+      const params = {
+        paths,
+        store,
+        account,
+        lease: legacyLease,
+        quotaView,
+        transcriptPath: transcript,
+        nowMs: now,
+      };
+
+      const result = attributeOverageTurn(params);
+      assert.equal(result.turn_recorded, true);
+      assert.ok(result.attributed_usd > 0);
+
+      // The billed id is now persisted, and re-attributing the same turn
+      // against the refreshed lease does not double-count.
+      const persisted = store.getLease("legacy-1");
+      assert.deepEqual(persisted?.billed_message_ids, ["legacy-msg-1"]);
+      const again = attributeOverageTurn({
+        ...params,
+        lease: persisted as LeaseRecord,
+      });
+      assert.equal(again.turn_recorded, false);
+      assert.equal(again.attributed_usd, result.attributed_usd);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it("selects paid-overflow fallback only after included pools are exhausted", () => {

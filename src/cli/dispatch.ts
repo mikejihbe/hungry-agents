@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../config/schema.js";
 import { HungryPaths, resolveHungryPaths } from "../paths.js";
+import { emitScopeWarning } from "../project/scope.js";
 import { selectAccount } from "../scheduler/engine.js";
 import { resolveDistBundlePaths } from "../shims/profile-setup.js";
 import { EXIT_QUOTA_ROLLOVER } from "../shims/shim-entry.js";
@@ -85,6 +86,7 @@ export function runDispatch(
       cli: opts.cli,
       worktreePath: cwd,
     });
+    emitScopeWarning((line) => process.stderr.write(line), routing.scope_warning);
 
     if (!routing.chosen) {
       throw new Error(
@@ -169,6 +171,12 @@ export function runDispatch(
       cli: opts.cli,
       worktreePath: cwd,
     });
+    if (attempt === 0) {
+      emitScopeWarning(
+        (line) => process.stderr.write(line),
+        routing.scope_warning,
+      );
+    }
 
     const candidate =
       routing.candidates.find(

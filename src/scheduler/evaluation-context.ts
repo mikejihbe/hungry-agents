@@ -23,7 +23,10 @@ export class StoreEvaluationContext {
 
   quotaFile(accountId: string): AccountQuotaFile | null {
     if (!this.quotaByAccount.has(accountId)) {
-      this.quotaByAccount.set(accountId, this.store.getAccountQuotaFile(accountId));
+      this.quotaByAccount.set(
+        accountId,
+        this.store.getAccountQuotaFile(accountId),
+      );
     }
     return this.quotaByAccount.get(accountId) ?? null;
   }

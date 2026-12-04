@@ -46,6 +46,30 @@ Every launch runs through three checks:
   - **85% to 90% (`DRAINING`):** A hook warns the agent to finish its current atomic edit, commit or stash, write its handoff note, and stop.
   - **At 90% (`WRAPPING_UP`, 4 calls max):** Source edits, builds, test runners, and subagents are blocked. Only `git status/diff/log/add/restore/stash/commit` and writing the session's dedicated handoff file (`~/.local/state/hungry-agents/handoffs/<lease-id>.md`) are permitted, preventing uncommitted litter while capping final token burn below `100%`.
 
+## Scheduling tags (work vs personal)
+
+Optional **tags** on accounts and git projects let routing pick the right profile when you mix work and personal CLIs on one machine. Untagged accounts stay universal (eligible everywhere unless you tighten policy).
+
+```bash
+hungry-agents login claude work --tags work
+hungry-agents login claude personal --tags personal
+
+# Committed team policy at repo root (preferred)
+hungry-agents project tags set work
+
+# Or global config by normalized origin (same id on every machine)
+hungry-agents project origin set github.com/acme/product --tags work
+```
+
+**Project identity** is `remote.origin.url` normalized to `github.com/org/repo` (not a hash of `.git`). Tags resolve in order:
+
+1. `<repo>/.hungry-agents.toml` (`tags = ["work"]`)
+2. `[[projects]]` entries in `~/.config/hungry-agents/config.toml` matching that origin
+
+**Matching:** tagged project + tagged account requires overlapping tags. Tagged project + untagged account is allowed unless `tagged_projects_require_tagged_accounts` is true.
+
+When **some accounts have tags** but the **current repo has none**, Hungry Agents warns and defaults to `untagged_project_policy = "untagged_accounts_only"` (only untagged accounts run). Alternatives: `allow_all` or `deny`. Use `hungry-agents explain` / `pick --json` for `project_scope` and `scope_warning`, or `hungry-agents doctor` in the repo.
+
 ## Paid overflow budget (`--max-overage`)
 
 On shared team subscriptions, Hungry Agents does **not** trust provider-reported monthly overage dollars — those meters blend everyone's usage. Instead, `--max-overage <usd>` enforces a **local** monthly cap on API-list-price spend attributed to sessions launched through that account's isolated profile.

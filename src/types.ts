@@ -68,10 +68,23 @@ export interface CollectorOptions {
   auth_file?: string;
 }
 
+export type UntaggedProjectPolicy =
+  | "untagged_accounts_only"
+  | "allow_all"
+  | "deny";
+
+export interface ProjectOriginSpec {
+  /** Normalized origin id, e.g. `github.com/org/repo`. */
+  origin: string;
+  tags: string[];
+}
+
 export interface AccountSpec {
   id: string;
   cli: HarnessId;
   enabled: boolean;
+  /** Scheduling tags; empty = eligible for any project (universal). */
+  tags: string[];
   overage_capable: boolean;
   /**
    * Max attributed API-list-price USD per calendar month (UTC) for paid overflow
@@ -101,12 +114,21 @@ export interface DefaultsConfig {
   max_cache_stickiness_bonus: number;
   auto_discover_windows: boolean;
   allow_git_commit_no_verify: boolean;
+  /**
+   * When some accounts have tags and the project has none.
+   * @default untagged_accounts_only
+   */
+  untagged_project_policy: UntaggedProjectPolicy;
+  /** When true, tagged projects reject untagged accounts. */
+  tagged_projects_require_tagged_accounts: boolean;
 }
 
 export interface HungryConfig {
   version: 1;
   defaults: DefaultsConfig;
   accounts: AccountSpec[];
+  /** Global project tag rules keyed by normalized git origin. */
+  projects: ProjectOriginSpec[];
 }
 
 export type ProbeStatus =
@@ -213,6 +235,15 @@ export interface CandidateEvaluation {
   paid_overage_fallback?: boolean;
 }
 
+export interface RoutingProjectScope {
+  is_git_repo: boolean;
+  origin_id: string | null;
+  origin_url: string | null;
+  tags: string[];
+  tag_sources: string[];
+  path_fallback: boolean;
+}
+
 export interface RoutingResult {
   decided_at_ms: number;
   requested_tier: CapabilityTier;
@@ -221,4 +252,6 @@ export interface RoutingResult {
   used_overflow: boolean;
   used_paid_overage_fallback: boolean;
   candidates: CandidateEvaluation[];
+  project_scope: RoutingProjectScope;
+  scope_warning?: string;
 }
