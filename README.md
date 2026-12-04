@@ -14,7 +14,7 @@ Install globally from npm (requires Node.js 20 or newer):
 npm install -g hungry-agents
 ```
 
-Global installation places `hungry-agents` and per-harness wrappers (`~/.local/share/hungry-agents/shims`) onto your `PATH`, aligns Orca to delegate account selection to those wrappers, and links the `quota-dispatch` skill into `~/.agents/skills/`. (If your package manager blocks install scripts, run `hungry-agents install` once.)
+Global installation places `hungry-agents` and per-harness wrappers (`~/.local/share/hungry-agents/shims`) onto your `PATH` and links the `quota-dispatch` skill into `~/.agents/skills/`. (If your package manager blocks install scripts, run `hungry-agents install` once.)
 
 Sign in to each account you pay for. Each login runs inside an isolated profile directory, polls your live usage immediately, discovers that account's active quota windows, and turns on strict overage protection automatically when paid extra usage is enabled on the account:
 
@@ -51,16 +51,16 @@ Tasks request one of four capability tiers (`max`, `high`, `medium`, or `low`):
 
 | Tier | Typical Work | Claude (`claude`) | Grok Build (`grok`) | Antigravity (`agy`) | Local Inference (`opencode`) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `max` | Problem definition, architecture | `claude-fable` (`high`) | `grok-4.7` (`high`) | `max` effort | Not eligible |
-| `high` | Spec writing, code review, deep bugs | `opus` (`high`) | `grok-4.7` (`medium`) | `high` effort | Not eligible |
-| `medium` | Feature implementation, standard fixes | `sonnet` (`medium`) | `composer-2.5` (`medium`) | `medium` effort | Overflow when cloud corridors fill |
-| `low` | Repo exploration, test triage, docs, lint | `haiku` (overflow) | `composer-2.5` (`low`, overflow) | `low` effort (overflow) | Primary target (`Qwen3.5-122B`) |
+| `max` | Problem definition, architecture | `claude-fable` (`high`) | `grok-4.7` (`high`) | `gemini-4-neon-high` | Not eligible |
+| `high` | Spec writing, code review, deep bugs | `opus` (`high`) | `grok-4.7` (`medium`) | `gemini-4-carbon-high` | Not eligible |
+| `medium` | Feature implementation, standard fixes | `sonnet` (`medium`) | `composer-2.5` (`medium`) | `gemini-4-carbon-medium` | Overflow when cloud corridors fill |
+| `low` | Repo exploration, test triage, docs, lint | `haiku` (overflow) | `composer-2.5` (`low`, overflow) | `gemini-4-hydrogen-low` (overflow) | Primary target (`Qwen3.5-122B`) |
 
-Model tiers across providers are lossy compression — `opus` and `grok-4.7` have different strengths on a given codebase, and some plans enforce separate weekly sub-caps on top models (such as Claude's separate Fable limit, discovered automatically as `7d-fable`). Override any tier's model, effort, or window binding per account with `hungry-agents account model`.
+Model tiers across providers are lossy compression — `opus`, `grok-4.7`, and `gemini-4-carbon-high` have different strengths on a given codebase, and some plans enforce separate weekly sub-caps by model family (Claude's separate Fable limit `7d-fable`, or Antigravity's separate `3p-5h` / `3p-weekly` pool if you map a tier to `claude-opus-5-5-high` or `claude-sonnet-5-5-medium`). Override any tier's model, effort, or window binding per account with `hungry-agents account model`.
 
 ## Dispatch and resume work
 
-Your existing commands (`claude`, `grok`, `agy`, `opencode`) work unchanged in any terminal or inside Orca terminal tabs. When you haven't registered an account for a tool yet, its wrapper passes straight through untouched.
+Your existing commands (`claude`, `grok`, `agy`, `opencode`) work unchanged in any terminal, multiplexer, or editor terminal pane. When you haven't registered an account for a tool yet, its wrapper passes straight through untouched.
 
 To route across harnesses automatically or roll long tasks across accounts when one hits `90%`:
 
@@ -68,10 +68,7 @@ To route across harnesses automatically or roll long tasks across accounts when 
 # Run standalone with automatic cross-account rollover on exit code 75:
 hungry-agents dispatch --tier medium --prompt "Implement the retry backoff and run unit tests"
 
-# Start a supervised worker in Orca on whichever harness has the highest expiring headroom:
-hungry-agents dispatch --orca --tier high --task-title "Write auth spec" --spec-file prompt.md
-
-# Query the winning account and Orca agent ID as JSON from scripts or skills:
+# Query the winning account as JSON from scripts or skills:
 hungry-agents pick --tier medium --json
 
 # List or resume unclaimed per-session handoffs in the current repository:
@@ -80,6 +77,18 @@ hungry-agents resume <lease-id>
 ```
 
 Inside a running session, Hungry Agents also exposes three Model Context Protocol (`MCP`) tools (`budget_status`, `checkpoint_handoff`, and `recommend_next`) for agents that check their own meter directly.
+
+## Use with Orca
+
+Hungry Agents runs standalone without [Orca](https://orca.dev). If you do use Orca as your workspace host:
+
+- **Terminal mode:** Configure Orca to open agents as terminal tabs (`--surface terminal`) so launches invoke the `PATH` wrappers in `~/.local/share/hungry-agents/shims`.
+- **Account delegation:** `hungry-agents install` detects a running Orca instance and sets shimmed providers (`claude`, `opencode`) to `--account system` so Hungry Agents controls profile rotation instead of Orca's single-account picker (`hungry-agents uninstall` restores your prior Orca selection, or pass `--no-orca` to skip).
+- **Supervised workers:** Dispatch Orca workers directly onto whichever harness has the highest expiring headroom:
+
+```bash
+hungry-agents dispatch --orca --tier high --task-title "Write auth spec" --spec-file prompt.md
+```
 
 ## Tune policy and windows
 
@@ -100,6 +109,7 @@ hungry-agents account window grok:work 7d --duration 168h --pacing corridor --ta
 
 # Per-tier model overrides
 hungry-agents account model claude:work --tier max --model claude-fable --effort high
+hungry-agents account model agy:default --tier high --model claude-opus-5-5-high --windows 3p-5h,3p-weekly
 
 # Debugging and dry-run routing traces
 hungry-agents explain --tier high
@@ -117,7 +127,7 @@ Configuration and runtime state live in plain files you can inspect with `cat` o
 - `~/.local/state/hungry-agents/leases/<lease-id>.json` — Active session process IDs, fuse state, remaining wrap-up calls, and turn deltas recorded since the last poll.
 - `~/.local/state/hungry-agents/handoffs/<lease-id>.md` — Per-session rollover handoffs (kept outside git worktrees so `git status` stays untouched).
 
-To remove the `PATH` wrappers, shell startup block, background poller, and Orca settings while keeping your saved logins in `profiles/`:
+To remove the `PATH` wrappers, shell startup block, and background poller while keeping your saved logins in `profiles/`:
 
 ```bash
 hungry-agents uninstall

@@ -172,14 +172,26 @@ export function buildDefaultModelsForCli(
       };
     case "agy":
       return {
-        max: { effort: "max", role: "primary", optimistic_turn_cost: 0.006 },
-        high: { effort: "high", role: "primary", optimistic_turn_cost: 0.003 },
+        max: {
+          model: "gemini-4-neon-high",
+          role: "primary",
+          optimistic_turn_cost: 0.006,
+        },
+        high: {
+          model: "gemini-4-carbon-high",
+          role: "primary",
+          optimistic_turn_cost: 0.003,
+        },
         medium: {
-          effort: "medium",
+          model: "gemini-4-carbon-medium",
           role: "primary",
           optimistic_turn_cost: 0.0015,
         },
-        low: { effort: "low", role: "overflow", optimistic_turn_cost: 0.0005 },
+        low: {
+          model: "gemini-4-hydrogen-low",
+          role: "overflow",
+          optimistic_turn_cost: 0.0005,
+        },
       };
     case "opencode": {
       const m = customModelId ?? "omlx/Qwen3.5-122B-A10B-4bit";
@@ -340,7 +352,11 @@ export function applyAutoDiscoveryToAccount(params: {
     if (geminiIds.length > 0) {
       for (const tier of ["max", "high", "medium", "low"] as const) {
         const spec = account.models[tier];
-        if (spec && !spec.model && !spec.windows) {
+        if (
+          spec &&
+          !spec.windows &&
+          (!spec.model || spec.model.startsWith("gemini-"))
+        ) {
           spec.windows = [...geminiIds];
           changed = true;
         }
