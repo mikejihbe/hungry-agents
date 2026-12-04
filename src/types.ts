@@ -49,6 +49,12 @@ export interface AccountSpec {
   cli: HarnessId;
   enabled: boolean;
   overage_capable: boolean;
+  /**
+   * Max attributed API-list-price USD per calendar month (UTC) for paid overflow
+   * on this account. `null`/unset = included-quota only (fuse at hard_limit).
+   * `0` = same strict cap as unset. `> 0` enables last-resort paid overflow.
+   */
+  max_overage_usd: number | null;
   max_concurrency?: number;
   collector: CollectorKind;
   collector_options: CollectorOptions;
@@ -125,6 +131,8 @@ export interface LeaseRecord {
   lease_id: string;
   parent_lease_id: string | null;
   account_id: string;
+  /** Dedupes transcript turns billed toward max_overage_usd. */
+  billed_message_ids: string[];
   cli: HarnessId;
   tier: CapabilityTier;
   model_id: string | null;
@@ -176,6 +184,9 @@ export interface CandidateEvaluation {
   score: number;
   max_window_ratio: number;
   windows: WindowEvaluation[];
+  overage_attributed_usd?: number;
+  overage_cap_usd?: number;
+  paid_overage_fallback?: boolean;
 }
 
 export interface RoutingResult {
@@ -184,5 +195,6 @@ export interface RoutingResult {
   requested_cli?: HarnessId;
   chosen: CandidateEvaluation | null;
   used_overflow: boolean;
+  used_paid_overage_fallback: boolean;
   candidates: CandidateEvaluation[];
 }

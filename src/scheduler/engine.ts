@@ -1,3 +1,6 @@
+import { accountMaxOverageUsd } from "../overage/account.js";
+import { isOverageSpendState } from "../overage/classify.js";
+import { loadOverageLedger } from "../overage/ledger.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   AccountSpec,
@@ -516,14 +519,97 @@ export function selectAccount(
     .filter((c) => c.eligible && c.role === "overflow")
     .sort((a, b) => b.score - a.score);
 
-  const chosen = eligiblePrimary[0] ?? eligibleOverflow[0] ?? null;
-  const usedOverflow = eligiblePrimary.length === 0 && chosen !== null;
+  let chosen = eligiblePrimary[0] ?? eligibleOverflow[0] ?? null;
+  let usedOverflow = eligiblePrimary.length === 0 && chosen !== null;
+  let usedPaidOverageFallback = false;
 
-  const sortedAll = [
+  if (!chosen) {
+    const overageCandidates: CandidateEvaluation[] = [];
+    for (const account of config.accounts) {
+      if (!account.enabled) continue;
+      if (reqCli && account.cli !== reqCli) continue;
+      const cap = accountMaxOverageUsd(account);
+      if (cap === null) continue;
+      const modelSpec = account.models[tier];
+      if (!modelSpec) continue;
+
+      const activeLeases = store.getActiveLeases(account.id).length;
+      if (
+        account.max_concurrency !== undefined &&
+        activeLeases >= account.max_concurrency
+      ) {
+        continue;
+      }
+
+      const ledger = loadOverageLedger(store.paths, account.id, nowMs);
+      if (ledger.attributed_usd >= cap) continue;
+
+      const windows = evaluateAccountWindows(
+        account,
+        config.defaults,
+        store,
+        nowMs,
+        modelSpec.windows,
+      );
+
+      if (
+        account.overage_capable &&
+        windows.some(
+          (w) =>
+            w.probe_status !== "ok" ||
+            (w.probe_age_sec !== null &&
+              w.probe_age_sec > config.defaults.max_probe_staleness_sec),
+        )
+      ) {
+        continue;
+      }
+
+      if (!isOverageSpendState(windows)) continue;
+
+      const headroomUsd = cap - ledger.attributed_usd;
+      overageCandidates.push({
+        account_id: account.id,
+        cli: account.cli,
+        role: modelSpec.role,
+        tier,
+        model_spec: modelSpec,
+        active_leases: activeLeases,
+        max_concurrency: account.max_concurrency ?? null,
+        warm_cache_tokens: 0,
+        cache_stickiness_bonus: 0,
+        eligible: true,
+        score: headroomUsd,
+        max_window_ratio: windows.reduce(
+          (acc, w) => Math.max(acc, w.effective_utilization / w.hard_limit),
+          0,
+        ),
+        windows,
+        overage_attributed_usd: ledger.attributed_usd,
+        overage_cap_usd: cap,
+        paid_overage_fallback: true,
+      });
+    }
+
+    overageCandidates.sort((a, b) => b.score - a.score);
+    if (overageCandidates[0]) {
+      chosen = overageCandidates[0];
+      usedPaidOverageFallback = true;
+      candidates.push(...overageCandidates);
+    }
+  }
+
+  const deduped: CandidateEvaluation[] = [];
+  const seen = new Set<string>();
+  for (const c of [
     ...eligiblePrimary,
     ...eligibleOverflow,
-    ...candidates.filter((c) => !c.eligible),
-  ];
+    ...candidates.filter((x) => x.paid_overage_fallback),
+    ...candidates.filter((x) => !x.eligible),
+  ]) {
+    if (seen.has(c.account_id)) continue;
+    seen.add(c.account_id);
+    deduped.push(c);
+  }
 
   return {
     decided_at_ms: nowMs,
@@ -531,6 +617,7 @@ export function selectAccount(
     requested_cli: reqCli,
     chosen,
     used_overflow: usedOverflow,
-    candidates: sortedAll,
+    used_paid_overage_fallback: usedPaidOverageFallback,
+    candidates: deduped,
   };
 }

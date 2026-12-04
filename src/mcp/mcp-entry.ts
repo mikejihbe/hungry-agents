@@ -170,7 +170,7 @@ function handleRpcMessage(
         result: {
           protocolVersion: clientProto,
           capabilities: { tools: {} },
-          serverInfo: { name: "hungry-agents", version: "0.2.0" },
+          serverInfo: { name: "hungry-agents", version: "0.3.0" },
         },
       });
       return;

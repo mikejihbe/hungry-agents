@@ -402,6 +402,17 @@ export function validateConfigObject(
         ? expandTilde(obj.profile_dir.trim())
         : join(paths.profilesDir, toSafeFileSlug(obj.id));
 
+    let maxOverageUsd: number | null = null;
+    if (obj.max_overage_usd !== undefined && obj.max_overage_usd !== null) {
+      const raw = Number(obj.max_overage_usd);
+      if (!Number.isFinite(raw) || raw < 0) {
+        throw new ConfigValidationError(
+          `${ctx}.max_overage_usd must be a non-negative number or null`,
+        );
+      }
+      maxOverageUsd = raw;
+    }
+
     const maxConcurrency =
       obj.max_concurrency !== undefined ? Number(obj.max_concurrency) : undefined;
     if (
@@ -427,6 +438,7 @@ export function validateConfigObject(
       cli,
       enabled: obj.enabled === undefined ? true : Boolean(obj.enabled),
       overage_capable: overageCapable,
+      max_overage_usd: maxOverageUsd,
       max_concurrency: maxConcurrency,
       collector,
       collector_options: {

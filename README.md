@@ -45,6 +45,33 @@ Every launch runs through three checks:
   - **85% to 90% (`DRAINING`):** A hook warns the agent to finish its current atomic edit, commit or stash, write its handoff note, and stop.
   - **At 90% (`WRAPPING_UP`, 4 calls max):** Source edits, builds, test runners, and subagents are blocked. Only `git status/diff/log/add/restore/stash/commit` and writing the session's dedicated handoff file (`~/.local/state/hungry-agents/handoffs/<lease-id>.md`) are permitted, preventing uncommitted litter while capping final token burn below `100%`.
 
+## Paid overflow budget (`--max-overage`)
+
+On shared team subscriptions, Hungry Agents does **not** trust provider-reported monthly overage dollars — those meters blend everyone's usage. Instead, `--max-overage <usd>` enforces a **local** monthly cap on API-list-price spend attributed to sessions launched through that account's isolated profile.
+
+```bash
+# Included quota only (fuse at 90%; same as --no-overage strictness)
+hungry-agents account set claude:work --max-overage 0
+
+# Spend included pools on every other account first; use claude:work paid overflow only as last resort
+hungry-agents account set claude:work --max-overage 25
+```
+
+Behavior:
+
+1. **Included stage (primary):** The account competes normally until it hits the configured `hard_limit` (usually 90%). Other accounts with headroom always win scheduling.
+2. **Paid overflow stage (last resort):** Only when no eligible account can serve the requested tier *and* this account's subscription windows are pinned at ~100%, Hungry Agents re-admits it and counts **overage-priced turns** toward the monthly ledger:
+   - Hooks read `transcript_path` from Claude Code hook stdin and price input/output/cache tokens from a catalog.
+   - Turns while windows are still inside included quota count as **$0** toward the ledger, even if API-equivalent cost is high.
+   - **Drain** warns near `min(85% of cap, cap − $2)`; **fuse** trips at the dollar cap (same git-safe wrap-up as the 90% included fuse).
+3. When a 5-hour or 7-day window resets below the fuse watermark, the account drops back to included-only accounting automatically.
+
+**Pricing catalog:** A versioned table ships in the package as fallback. On each CLI run, if the on-disk cache (`~/.local/state/hungry-agents/pricing-cache.json`) is older than one week, Hungry Agents attempts to refresh from LiteLLM's public price list. If refresh fails, a warning is logged and the bundled fallback is used. Set `HUNGRY_AGENTS_SKIP_PRICING_REFRESH=1` to disable background refresh.
+
+`hungry-agents status` shows `paid-overflow=$<attributed>/<cap> (<YYYY-MM>)` per account. Attributed spend is also stored in `~/.local/state/hungry-agents/overage/<account>.json`.
+
+This is **API-list-price attribution for your profile's sessions**, not a guarantee of matching Anthropic's or xAI's invoice line items.
+
 ## Route by task difficulty
 
 Tasks request one of four capability tiers (`max`, `high`, `medium`, or `low`):
@@ -103,6 +130,8 @@ hungry-agents config set default-tier medium
 
 # Per-account limits and overage guards
 hungry-agents account set claude:work --no-overage --hard-limit 90% --burst 15%
+# Allow up to $25/month of paid API-priced overflow on this profile (last resort)
+hungry-agents account set claude:work --max-overage 25
 
 # Custom rolling or calendar windows (if a provider changes from 5h/7d to 24h or monthly)
 hungry-agents account window grok:work 7d --duration 168h --pacing corridor --target 90%
@@ -126,6 +155,8 @@ Configuration and runtime state live in plain files you can inspect with `cat` o
 - `~/.local/state/hungry-agents/quotas/<account>.json` — Latest polled usage percentages and reset timestamps.
 - `~/.local/state/hungry-agents/leases/<lease-id>.json` — Active session process IDs, fuse state, remaining wrap-up calls, and turn deltas recorded since the last poll.
 - `~/.local/state/hungry-agents/handoffs/<lease-id>.md` — Per-session rollover handoffs (kept outside git worktrees so `git status` stays untouched).
+- `~/.local/state/hungry-agents/overage/<account>.json` — Month-to-date attributed paid-overflow spend for `--max-overage`.
+- `~/.local/state/hungry-agents/pricing-cache.json` — Optional refreshed API price catalog (weekly TTL).
 
 To remove the `PATH` wrappers, shell startup block, and background poller while keeping your saved logins in `profiles/`:
 

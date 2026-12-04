@@ -152,6 +152,7 @@ describe("Three-Stage Fuse, Per-Lease Handoff Isolation, & Cross-Harness Hooks",
           category: "shell",
           shellCommand: "pytest",
         },
+        paths,
         now + 50,
       );
       assert.equal(blocked.allow, false);
@@ -169,6 +170,7 @@ describe("Three-Stage Fuse, Per-Lease Handoff Isolation, & Cross-Harness Hooks",
           category: "write",
           targetPath: store.handoffFilePath(lease.lease_id),
         },
+        paths,
         now + 100,
       );
       assert.equal(handoffWrite.allow, true);
