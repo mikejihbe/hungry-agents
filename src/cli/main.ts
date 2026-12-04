@@ -931,12 +931,22 @@ async function runCli(): Promise<void> {
       args: rawArgv.slice(1),
       options: { once: { type: "boolean", default: false } },
     });
-    const tick = async () => {
-      const config = loadConfig(paths);
-      const store = new FsStateStore(paths);
-      store.reapDeadLeases();
-      await probeAndRecordAccounts(config, store, paths);
-      return config.defaults.probe_interval_sec;
+    let probeInFlight = false;
+    const tick = async (): Promise<number> => {
+      if (probeInFlight) {
+        const config = loadConfig(paths);
+        return config.defaults.probe_interval_sec;
+      }
+      probeInFlight = true;
+      try {
+        const config = loadConfig(paths);
+        const store = new FsStateStore(paths);
+        store.reapDeadLeases();
+        await probeAndRecordAccounts(config, store, paths);
+        return config.defaults.probe_interval_sec;
+      } finally {
+        probeInFlight = false;
+      }
     };
 
     const intervalSec = await tick();

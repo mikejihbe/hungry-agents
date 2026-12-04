@@ -1,14 +1,16 @@
 import { existsSync, readFileSync } from "node:fs";
 import { HungryPaths } from "../paths.js";
+import { ModelPriceRates, PricingCacheFile, TokenUsageSlice } from "./types.js";
 import fallbackJson from "./fallback.json" with { type: "json" };
 
-const fallbackTable = fallbackJson as unknown as {
+type Row = [string, number, number, number, number];
+
+interface PricingFallbackFile {
   prefixes: Row[];
   unknown_default: [number, number, number, number];
-};
-import { ModelPriceRates, PricingCacheFile, TokenUsageSlice } from "./types.js";
+}
 
-type Row = [string, number, number, number, number];
+const fallbackTable = fallbackJson as unknown as PricingFallbackFile;
 
 function rowToRates(
   row: [number, number, number, number],
@@ -51,6 +53,7 @@ function buildPrefixMap(
 interface LoadedCatalog {
   prefixes: Map<string, [number, number, number, number]>;
   cacheOnlyPrefixes: Set<string>;
+  sortedPrefixes: string[];
 }
 
 let cachedRuntime: LoadedCatalog | null = null;
@@ -82,7 +85,10 @@ function loadCatalog(paths: HungryPaths): LoadedCatalog {
     }
   }
 
-  cachedRuntime = { prefixes, cacheOnlyPrefixes };
+  const sortedPrefixes = [...prefixes.keys()].sort(
+    (a, b) => b.length - a.length,
+  );
+  cachedRuntime = { prefixes, cacheOnlyPrefixes, sortedPrefixes };
   cachedRuntimeLoadedAt = now;
   return cachedRuntime;
 }
@@ -97,9 +103,8 @@ export function priceForModel(
   paths: HungryPaths,
 ): ModelPriceRates {
   const id = normalizeModelId(modelId);
-  const { prefixes, cacheOnlyPrefixes } = loadCatalog(paths);
-  const sorted = [...prefixes.keys()].sort((a, b) => b.length - a.length);
-  for (const prefix of sorted) {
+  const { prefixes, cacheOnlyPrefixes, sortedPrefixes } = loadCatalog(paths);
+  for (const prefix of sortedPrefixes) {
     if (id.startsWith(prefix)) {
       const row = prefixes.get(prefix)!;
       const source: ModelPriceRates["source"] = cacheOnlyPrefixes.has(prefix)

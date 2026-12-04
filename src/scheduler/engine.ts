@@ -1,7 +1,8 @@
 import { accountMaxOverageUsd } from "../overage/account.js";
-import { isOverageSpendState } from "../overage/classify.js";
 import { loadOverageLedger } from "../overage/ledger.js";
 import { FsStateStore } from "../state/fs-store.js";
+import { evaluateAccountQuota } from "./account-quota-view.js";
+import { StoreEvaluationContext } from "./evaluation-context.js";
 import {
   AccountSpec,
   CandidateEvaluation,
@@ -11,7 +12,6 @@ import {
   HungryConfig,
   RoutingResult,
   WindowEvaluation,
-  WindowSpec,
 } from "../types.js";
 
 const HOUR_MS = 3600 * 1000;
@@ -19,90 +19,8 @@ const MIN_REMAINING_HOURS = 0.25;
 const MIN_CACHE_STICKY_HEADROOM = 0.03;
 const FULL_WARM_CACHE_TOKENS = 80_000;
 
-export interface ComputedTiming {
-  windowStartMs: number;
-  resetsAtMs: number;
-  remainingHours: number;
-  elapsedFraction: number;
-  rolledOverSinceProbe: boolean;
-}
-
-export function computeWindowTiming(
-  spec: WindowSpec,
-  nowMs: number,
-  probedAtMs: number | null,
-  probedResetsAtMs: number | null,
-): ComputedTiming {
-  const durationMs = spec.duration_hours * HOUR_MS;
-
-  if (spec.kind === "calendar") {
-    const anchorMs = Date.parse(spec.anchor_iso!);
-    const periodIndex = Math.floor((nowMs - anchorMs) / durationMs);
-    const windowStartMs = anchorMs + periodIndex * durationMs;
-    const resetsAtMs = windowStartMs + durationMs;
-    const remainingMs = Math.max(0, resetsAtMs - nowMs);
-    const elapsedFraction = Math.min(
-      1,
-      Math.max(0, (nowMs - windowStartMs) / durationMs),
-    );
-    const rolledOverSinceProbe =
-      probedAtMs !== null && probedAtMs < windowStartMs;
-    return {
-      windowStartMs,
-      resetsAtMs,
-      remainingHours: remainingMs / HOUR_MS,
-      elapsedFraction,
-      rolledOverSinceProbe,
-    };
-  }
-
-  if (probedResetsAtMs === null || probedResetsAtMs <= 0) {
-    const resetsAtMs = nowMs + durationMs;
-    return {
-      windowStartMs: nowMs,
-      resetsAtMs,
-      remainingHours: spec.duration_hours,
-      elapsedFraction: 0,
-      rolledOverSinceProbe: false,
-    };
-  }
-
-  if (probedResetsAtMs <= nowMs) {
-    const resetsAtMs = nowMs + durationMs;
-    return {
-      windowStartMs: probedResetsAtMs,
-      resetsAtMs,
-      remainingHours: spec.duration_hours,
-      elapsedFraction: 0,
-      rolledOverSinceProbe: true,
-    };
-  }
-
-  const boundedRemainingMs = Math.min(durationMs, probedResetsAtMs - nowMs);
-  const windowStartMs = probedResetsAtMs - durationMs;
-  const elapsedFraction = Math.min(
-    1,
-    Math.max(0, 1 - boundedRemainingMs / durationMs),
-  );
-  return {
-    windowStartMs,
-    resetsAtMs: probedResetsAtMs,
-    remainingHours: boundedRemainingMs / HOUR_MS,
-    elapsedFraction,
-    rolledOverSinceProbe: false,
-  };
-}
-
-export function computeCorridorCeiling(
-  spec: WindowSpec,
-  elapsedFraction: number,
-): number {
-  if (spec.pacing === "none") {
-    return spec.hard_limit;
-  }
-  const linearPlusBurst = spec.target * elapsedFraction + spec.burst_allowance;
-  return Math.min(spec.hard_limit, linearPlusBurst);
-}
+export type { ComputedTiming } from "./window-math.js";
+export { computeCorridorCeiling, computeWindowTiming } from "./window-math.js";
 
 /**
  * Feature #3 (inspired by QuotaMax): Computes prompt-cache stickiness bonus scaled by
@@ -134,193 +52,16 @@ export function evaluateAccountWindows(
   store: FsStateStore,
   nowMs: number,
   filterWindowIds?: string[],
+  ctx?: StoreEvaluationContext,
 ): WindowEvaluation[] {
-  const activeSpecs = filterWindowIds
-    ? account.windows.filter((w) => filterWindowIds.includes(w.id))
-    : account.windows;
-
-  return activeSpecs.map((spec) => {
-    const quote = store.getWindowQuote(account.id, spec.id);
-    const probedAtForDelta = quote && quote.status === "ok" ? quote.probed_at_ms : 0;
-    const optimisticDelta = store.getOptimisticDelta(
-      account.id,
-      spec.id,
-      probedAtForDelta,
-    );
-
-    if (!quote || quote.status !== "ok") {
-      const timing = computeWindowTiming(spec, nowMs, null, null);
-      const corridorCeiling = computeCorridorCeiling(
-        spec,
-        timing.elapsedFraction,
-      );
-
-      if (account.overage_capable) {
-        const statusReason = quote
-          ? `probe error (${quote.status}: ${quote.error_msg ?? "no detail"})`
-          : "missing authoritative probe";
-        return {
-          window_id: spec.id,
-          probed_utilization: 0,
-          optimistic_delta: optimisticDelta,
-          effective_utilization: optimisticDelta,
-          corridor_ceiling: corridorCeiling,
-          hard_limit: spec.hard_limit,
-          target: spec.target,
-          resets_at_ms: timing.resetsAtMs,
-          remaining_hours: timing.remainingHours,
-          elapsed_fraction: timing.elapsedFraction,
-          probe_age_sec: quote ? Math.max(0, (nowMs - quote.probed_at_ms) / 1000) : null,
-          probe_status: quote ? quote.status : "missing",
-          eligible: false,
-          disqualify_reason: `fail-closed on overage_capable account: ${statusReason}`,
-        };
-      }
-
-      if (quote && quote.status !== "ok") {
-        return {
-          window_id: spec.id,
-          probed_utilization: 0,
-          optimistic_delta: optimisticDelta,
-          effective_utilization: optimisticDelta,
-          corridor_ceiling: corridorCeiling,
-          hard_limit: spec.hard_limit,
-          target: spec.target,
-          resets_at_ms: timing.resetsAtMs,
-          remaining_hours: timing.remainingHours,
-          elapsed_fraction: timing.elapsedFraction,
-          probe_age_sec: Math.max(0, (nowMs - quote.probed_at_ms) / 1000),
-          probe_status: quote.status,
-          eligible: false,
-          disqualify_reason: `latest probe failed (${quote.status})`,
-        };
-      }
-
-      if (account.collector !== "manual") {
-        return {
-          window_id: spec.id,
-          probed_utilization: 0,
-          optimistic_delta: optimisticDelta,
-          effective_utilization: optimisticDelta,
-          corridor_ceiling: corridorCeiling,
-          hard_limit: spec.hard_limit,
-          target: spec.target,
-          resets_at_ms: timing.resetsAtMs,
-          remaining_hours: timing.remainingHours,
-          elapsed_fraction: timing.elapsedFraction,
-          probe_age_sec: null,
-          probe_status: "missing",
-          eligible: false,
-          disqualify_reason: `no quota snapshot recorded yet (run "hungry-agents probe")`,
-        };
-      }
-
-      const eff = optimisticDelta;
-      const eligible = eff < corridorCeiling && eff < spec.hard_limit;
-      return {
-        window_id: spec.id,
-        probed_utilization: 0,
-        optimistic_delta: optimisticDelta,
-        effective_utilization: eff,
-        corridor_ceiling: corridorCeiling,
-        hard_limit: spec.hard_limit,
-        target: spec.target,
-        resets_at_ms: timing.resetsAtMs,
-        remaining_hours: timing.remainingHours,
-        elapsed_fraction: timing.elapsedFraction,
-        probe_age_sec: null,
-        probe_status: "missing",
-        eligible,
-        disqualify_reason: eligible
-          ? undefined
-          : `effective ${(eff * 100).toFixed(1)}% >= ceiling ${(corridorCeiling * 100).toFixed(1)}%`,
-      };
-    }
-
-    const probeAgeSec = Math.max(0, (nowMs - quote.probed_at_ms) / 1000);
-    const timing = computeWindowTiming(
-      spec,
-      nowMs,
-      quote.probed_at_ms,
-      quote.resets_at_ms,
-    );
-    const corridorCeiling = computeCorridorCeiling(spec, timing.elapsedFraction);
-    const probedUtil = timing.rolledOverSinceProbe ? 0 : quote.utilization;
-    const effectiveUtil = probedUtil + optimisticDelta;
-
-    if (account.overage_capable && probeAgeSec > defaults.max_probe_staleness_sec) {
-      return {
-        window_id: spec.id,
-        probed_utilization: probedUtil,
-        optimistic_delta: optimisticDelta,
-        effective_utilization: effectiveUtil,
-        corridor_ceiling: corridorCeiling,
-        hard_limit: spec.hard_limit,
-        target: spec.target,
-        resets_at_ms: timing.resetsAtMs,
-        remaining_hours: timing.remainingHours,
-        elapsed_fraction: timing.elapsedFraction,
-        probe_age_sec: probeAgeSec,
-        probe_status: quote.status,
-        eligible: false,
-        disqualify_reason: `stale probe (${Math.round(probeAgeSec)}s > ${defaults.max_probe_staleness_sec}s) on overage_capable account`,
-      };
-    }
-
-    if (effectiveUtil >= spec.hard_limit) {
-      return {
-        window_id: spec.id,
-        probed_utilization: probedUtil,
-        optimistic_delta: optimisticDelta,
-        effective_utilization: effectiveUtil,
-        corridor_ceiling: corridorCeiling,
-        hard_limit: spec.hard_limit,
-        target: spec.target,
-        resets_at_ms: timing.resetsAtMs,
-        remaining_hours: timing.remainingHours,
-        elapsed_fraction: timing.elapsedFraction,
-        probe_age_sec: probeAgeSec,
-        probe_status: quote.status,
-        eligible: false,
-        disqualify_reason: `window "${spec.id}" at ${(effectiveUtil * 100).toFixed(1)}% >= hard_limit ${(spec.hard_limit * 100).toFixed(1)}%`,
-      };
-    }
-
-    if (effectiveUtil >= corridorCeiling) {
-      return {
-        window_id: spec.id,
-        probed_utilization: probedUtil,
-        optimistic_delta: optimisticDelta,
-        effective_utilization: effectiveUtil,
-        corridor_ceiling: corridorCeiling,
-        hard_limit: spec.hard_limit,
-        target: spec.target,
-        resets_at_ms: timing.resetsAtMs,
-        remaining_hours: timing.remainingHours,
-        elapsed_fraction: timing.elapsedFraction,
-        probe_age_sec: probeAgeSec,
-        probe_status: quote.status,
-        eligible: false,
-        disqualify_reason: `window "${spec.id}" at ${(effectiveUtil * 100).toFixed(1)}% >= pace corridor ${(corridorCeiling * 100).toFixed(1)}% (elapsed ${(timing.elapsedFraction * 100).toFixed(0)}%)`,
-      };
-    }
-
-    return {
-      window_id: spec.id,
-      probed_utilization: probedUtil,
-      optimistic_delta: optimisticDelta,
-      effective_utilization: effectiveUtil,
-      corridor_ceiling: corridorCeiling,
-      hard_limit: spec.hard_limit,
-      target: spec.target,
-      resets_at_ms: timing.resetsAtMs,
-      remaining_hours: timing.remainingHours,
-      elapsed_fraction: timing.elapsedFraction,
-      probe_age_sec: probeAgeSec,
-      probe_status: quote.status,
-      eligible: true,
-    };
-  });
+  const evaluationCtx = ctx ?? new StoreEvaluationContext(store);
+  return evaluateAccountQuota(
+    account,
+    defaults,
+    evaluationCtx,
+    nowMs,
+    filterWindowIds,
+  ).windows;
 }
 
 export interface SelectAccountOptions {
@@ -341,6 +82,7 @@ export function selectAccount(
   const cacheTtlMs = config.defaults.cache_ttl_sec * 1000;
 
   store.reapDeadLeases(nowMs);
+  const evalCtx = new StoreEvaluationContext(store);
 
   const warmCache = options.worktreePath
     ? store.getWarmCacheContextForWorktree({
@@ -382,6 +124,7 @@ export function selectAccount(
         store,
         nowMs,
         modelSpec.windows,
+        evalCtx,
       );
       candidates.push({
         account_id: account.id,
@@ -455,6 +198,7 @@ export function selectAccount(
       store,
       nowMs,
       modelSpec.windows,
+      evalCtx,
     );
     const failedWin = windows.find((w) => !w.eligible);
     const maxWindowRatio = windows.reduce(
@@ -544,27 +288,17 @@ export function selectAccount(
       const ledger = loadOverageLedger(store.paths, account.id, nowMs);
       if (ledger.attributed_usd >= cap) continue;
 
-      const windows = evaluateAccountWindows(
+      const quotaView = evaluateAccountQuota(
         account,
         config.defaults,
-        store,
+        evalCtx,
         nowMs,
         modelSpec.windows,
       );
+      const windows = quotaView.windows;
 
-      if (
-        account.overage_capable &&
-        windows.some(
-          (w) =>
-            w.probe_status !== "ok" ||
-            (w.probe_age_sec !== null &&
-              w.probe_age_sec > config.defaults.max_probe_staleness_sec),
-        )
-      ) {
-        continue;
-      }
-
-      if (!isOverageSpendState(windows)) continue;
+      if (quotaView.probeFailClosed) continue;
+      if (!quotaView.inOverageSpendState) continue;
 
       const headroomUsd = cap - ledger.attributed_usd;
       overageCandidates.push({

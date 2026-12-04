@@ -1,4 +1,10 @@
-import { createReadStream, readFileSync, statSync } from "node:fs";
+import {
+  createReadStream,
+  openSync,
+  readSync,
+  closeSync,
+  statSync,
+} from "node:fs";
 import { createInterface } from "node:readline";
 import { TokenUsageSlice } from "../pricing/types.js";
 
@@ -71,9 +77,17 @@ export function readLatestUsageFromTranscriptSync(
 ): ParsedTranscriptTurn | null {
   try {
     const st = statSync(transcriptPath);
+    if (st.size === 0) return null;
     const start = Math.max(0, st.size - tailBytes);
-    const buf = readFileSync(transcriptPath);
-    const chunk = buf.subarray(start).toString("utf8");
+    const len = st.size - start;
+    const buf = Buffer.alloc(len);
+    const fd = openSync(transcriptPath, "r");
+    try {
+      readSync(fd, buf, 0, len, start);
+    } finally {
+      closeSync(fd);
+    }
+    const chunk = buf.toString("utf8");
     const byId = new Map<string, ParsedTranscriptTurn>();
     for (const line of chunk.split("\n")) {
       ingestUsageLine(line, byId);

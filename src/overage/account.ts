@@ -8,7 +8,3 @@ export function accountMaxOverageUsd(account: AccountSpec): number | null {
   }
   return v;
 }
-
-export function accountAllowsPaidOverage(account: AccountSpec): boolean {
-  return accountMaxOverageUsd(account) !== null;
-}
