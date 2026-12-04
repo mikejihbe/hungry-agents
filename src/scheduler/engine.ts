@@ -4,12 +4,19 @@ import { FsStateStore } from "../state/fs-store.js";
 import { evaluateAccountQuota } from "./account-quota-view.js";
 import { StoreEvaluationContext } from "./evaluation-context.js";
 import {
+  anyAccountTagged,
+  evaluateAccountScope,
+  formatScopeWarning,
+} from "../project/scope.js";
+import { resolveProjectScope } from "../project/resolve.js";
+import {
   AccountSpec,
   CandidateEvaluation,
   CapabilityTier,
   DefaultsConfig,
   HarnessId,
   HungryConfig,
+  RoutingProjectScope,
   RoutingResult,
   WindowEvaluation,
 } from "../types.js";
@@ -84,6 +91,23 @@ export function selectAccount(
   store.reapDeadLeases(nowMs);
   const evalCtx = new StoreEvaluationContext(store);
 
+  const scopeCwd = options.worktreePath ?? ".";
+  const projectScope = resolveProjectScope(scopeCwd, config);
+  const taggedAccountsExist = anyAccountTagged(config.accounts);
+  const scopeWarning = formatScopeWarning(
+    projectScope,
+    config.defaults,
+    taggedAccountsExist,
+  );
+  const routingProjectScope: RoutingProjectScope = {
+    is_git_repo: projectScope.is_git_repo,
+    origin_id: projectScope.origin_id,
+    origin_url: projectScope.origin_url,
+    tags: projectScope.tags,
+    tag_sources: projectScope.tag_sources,
+    path_fallback: projectScope.path_fallback,
+  };
+
   const warmCache = options.worktreePath
     ? store.getWarmCacheContextForWorktree({
         worktreePath: options.worktreePath,
@@ -101,6 +125,32 @@ export function selectAccount(
 
     const modelSpec = account.models[tier];
     if (!modelSpec) continue;
+
+    const scopeGate = evaluateAccountScope(
+      account,
+      projectScope,
+      config.defaults,
+      taggedAccountsExist,
+    );
+    if (!scopeGate.eligible) {
+      candidates.push({
+        account_id: account.id,
+        cli: account.cli,
+        role: modelSpec.role,
+        tier,
+        model_spec: modelSpec,
+        active_leases: store.getActiveLeases(account.id).length,
+        max_concurrency: account.max_concurrency ?? null,
+        warm_cache_tokens: 0,
+        cache_stickiness_bonus: 0,
+        eligible: false,
+        disqualify_reason: scopeGate.reason ?? "project scope",
+        score: -1,
+        max_window_ratio: 1,
+        windows: [],
+      });
+      continue;
+    }
 
     const activeLeases = store.getActiveLeases(account.id).length;
     const isWarmAccount = warmCache?.accountId === account.id;
@@ -277,6 +327,14 @@ export function selectAccount(
       const modelSpec = account.models[tier];
       if (!modelSpec) continue;
 
+      const scopeGate = evaluateAccountScope(
+        account,
+        projectScope,
+        config.defaults,
+        taggedAccountsExist,
+      );
+      if (!scopeGate.eligible) continue;
+
       const activeLeases = store.getActiveLeases(account.id).length;
       if (
         account.max_concurrency !== undefined &&
@@ -353,5 +411,7 @@ export function selectAccount(
     used_overflow: usedOverflow,
     used_paid_overage_fallback: usedPaidOverageFallback,
     candidates: deduped,
+    project_scope: routingProjectScope,
+    scope_warning: scopeWarning,
   };
 }

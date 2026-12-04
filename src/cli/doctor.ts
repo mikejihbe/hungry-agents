@@ -9,6 +9,8 @@ import {
 } from "../paths.js";
 import { resolveUpstreamBinary } from "../shims/resolve-binary.js";
 import { FsStateStore } from "../state/fs-store.js";
+import { anyAccountTagged, formatScopeWarning } from "../project/scope.js";
+import { resolveProjectScope } from "../project/resolve.js";
 import { HARNESS_IDS } from "../types.js";
 
 export interface DoctorCheck {
@@ -46,6 +48,23 @@ export function runDoctor(paths: HungryPaths = resolveHungryPaths()): {
       name: "config_file",
       status: "fail",
       detail: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  if (configLoaded) {
+    const scope = resolveProjectScope(process.cwd(), configLoaded);
+    const tagged = anyAccountTagged(configLoaded.accounts);
+    const warn = formatScopeWarning(scope, configLoaded.defaults, tagged);
+    checks.push({
+      name: "project_scheduling_scope",
+      status: warn ? "warn" : "pass",
+      detail: warn
+        ? warn
+        : scope.tags.length > 0
+          ? `origin=${scope.origin_id ?? "n/a"} tags=[${scope.tags.join(", ")}]`
+          : tagged
+            ? "Tagged accounts configured; cwd project untagged (default policy applies)"
+            : "No project tag filtering active",
     });
   }
 

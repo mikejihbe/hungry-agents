@@ -24,11 +24,15 @@ import {
   HarnessId,
   HungryConfig,
   ModelTierSpec,
+  ProjectOriginSpec,
   TierRole,
+  UntaggedProjectPolicy,
   WindowKind,
   WindowPacing,
   WindowSpec,
 } from "../types.js";
+import { isUntaggedProjectPolicy, normalizeTagArray } from "../project/scope.js";
+import { normalizeOriginUrl } from "../project/origin.js";
 
 export class ConfigValidationError extends Error {
   constructor(message: string) {
@@ -49,6 +53,8 @@ export const DEFAULT_CONFIG_VALUES: DefaultsConfig = {
   max_cache_stickiness_bonus: 0.25,
   auto_discover_windows: true,
   allow_git_commit_no_verify: false,
+  untagged_project_policy: "untagged_accounts_only",
+  tagged_projects_require_tagged_accounts: false,
 };
 
 function expectRecord(val: unknown, ctx: string): Record<string, unknown> {
@@ -173,7 +179,56 @@ function parseDefaults(raw: unknown): DefaultsConfig {
       obj.allow_git_commit_no_verify ??
         DEFAULT_CONFIG_VALUES.allow_git_commit_no_verify,
     ),
+    untagged_project_policy: parseUntaggedProjectPolicy(
+      obj.untagged_project_policy,
+    ),
+    tagged_projects_require_tagged_accounts:
+      obj.tagged_projects_require_tagged_accounts === undefined
+        ? DEFAULT_CONFIG_VALUES.tagged_projects_require_tagged_accounts
+        : Boolean(obj.tagged_projects_require_tagged_accounts),
   };
+}
+
+function parseUntaggedProjectPolicy(raw: unknown): UntaggedProjectPolicy {
+  if (raw === undefined) {
+    return DEFAULT_CONFIG_VALUES.untagged_project_policy;
+  }
+  const val = String(raw).trim();
+  if (!isUntaggedProjectPolicy(val)) {
+    throw new ConfigValidationError(
+      `defaults.untagged_project_policy must be one of untagged_accounts_only, allow_all, deny`,
+    );
+  }
+  return val;
+}
+
+function parseProjects(raw: unknown): ProjectOriginSpec[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    throw new ConfigValidationError(`config.projects must be an array`);
+  }
+  const seen = new Set<string>();
+  return raw.map((item, idx) => {
+    const ctx = `projects[${idx}]`;
+    const obj = expectRecord(item, ctx);
+    if (typeof obj.origin !== "string" || obj.origin.trim() === "") {
+      throw new ConfigValidationError(`${ctx}.origin must be a non-empty string`);
+    }
+    const origin = normalizeOriginUrl(obj.origin);
+    if (!origin) {
+      throw new ConfigValidationError(
+        `${ctx}.origin could not be normalized (got "${obj.origin}")`,
+      );
+    }
+    if (seen.has(origin)) {
+      throw new ConfigValidationError(`Duplicate project origin "${origin}"`);
+    }
+    seen.add(origin);
+    const tags = normalizeTagArray(
+      Array.isArray(obj.tags) ? obj.tags.map((t) => String(t)) : [],
+    );
+    return { origin, tags };
+  });
 }
 
 function parseWindow(raw: unknown, ctx: string): WindowSpec {
@@ -433,10 +488,15 @@ export function validateConfigObject(
       ? obj.extra_args.map((a) => String(a))
       : [];
 
+    const tags = normalizeTagArray(
+      Array.isArray(obj.tags) ? obj.tags.map((t) => String(t)) : [],
+    );
+
     return {
       id: obj.id,
       cli,
       enabled: obj.enabled === undefined ? true : Boolean(obj.enabled),
+      tags,
       overage_capable: overageCapable,
       max_overage_usd: maxOverageUsd,
       max_concurrency: maxConcurrency,
@@ -467,10 +527,13 @@ export function validateConfigObject(
     };
   });
 
+  const projects = parseProjects(root.projects);
+
   return {
     version: 1,
     defaults,
     accounts,
+    projects,
   };
 }
 
@@ -479,6 +542,7 @@ export function createEmptyConfig(): HungryConfig {
     version: 1,
     defaults: { ...DEFAULT_CONFIG_VALUES },
     accounts: [],
+    projects: [],
   };
 }
 
