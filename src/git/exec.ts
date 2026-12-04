@@ -19,8 +19,8 @@ export function gitOutput(
 }
 
 export function gitConfigGet(cwd: string, key: string): string | null {
-  const val = gitOutput(cwd, ["config", "--get", key]);
-  return val && val.length > 0 ? val : null;
+  // gitOutput already trims, so a successful empty result is "" (falsy).
+  return gitOutput(cwd, ["config", "--get", key]) || null;
 }
 
 export function resolveGitCommonDir(cwd: string): string | null {

@@ -163,9 +163,7 @@ async function runCli(): Promise<void> {
 
   const paths = resolveHungryPaths();
 
-  if (subcmd !== "help" && subcmd !== "-h" && subcmd !== "--help") {
-    await maybeRefreshPricingCatalog(paths);
-  }
+  await maybeRefreshPricingCatalog(paths);
 
   if (subcmd === "init") {
     const { values } = parseArgs({
@@ -348,6 +346,8 @@ async function runCli(): Promise<void> {
     const existingIdx = config.accounts.findIndex(
       (a) => a.id === draftAccount.id,
     );
+    const tagsOverride =
+      values.tags !== undefined ? { tags: parseTagList(String(values.tags)) } : {};
     const account =
       existingIdx >= 0
         ? {
@@ -365,16 +365,9 @@ async function runCli(): Promise<void> {
             ...(maxConcurrency !== undefined
               ? { max_concurrency: maxConcurrency }
               : {}),
-            ...(values.tags !== undefined
-              ? { tags: parseTagList(String(values.tags)) }
-              : {}),
+            ...tagsOverride,
           }
-        : {
-            ...draftAccount,
-            ...(values.tags !== undefined
-              ? { tags: parseTagList(String(values.tags)) }
-              : {}),
-          };
+        : { ...draftAccount, ...tagsOverride };
 
     const profileDir =
       account.profile_dir ??
@@ -1116,9 +1109,8 @@ async function runCli(): Promise<void> {
       const scope = resolveProjectScope(process.cwd(), config);
 
       if (tagsAction === "show") {
-        const payload = { ...scope };
         if (values.json) {
-          process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
+          process.stdout.write(JSON.stringify(scope, null, 2) + "\n");
         } else {
           process.stdout.write(`Project scope (cwd=${scope.cwd}):\n`);
           process.stdout.write(
@@ -1247,10 +1239,7 @@ async function runCli(): Promise<void> {
       cli,
       worktreePath: process.cwd(),
     });
-    emitScopeWarning(
-      (line) => process.stderr.write(line),
-      res.scope_warning,
-    );
+    emitScopeWarning((line) => process.stderr.write(line), res.scope_warning);
 
     if (subcmd === "pick" || values.json) {
       const payload = {

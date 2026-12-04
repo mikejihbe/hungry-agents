@@ -2,9 +2,14 @@ import { AccountSpec } from "../types.js";
 
 /** Monthly paid-overflow budget in USD; null when included-quota-only. */
 export function accountMaxOverageUsd(account: AccountSpec): number | null {
-  const v = account.max_overage_usd;
-  if (v === null || v === undefined || !Number.isFinite(v) || v <= 0) {
+  const maxOverage = account.max_overage_usd;
+  if (
+    maxOverage === null ||
+    maxOverage === undefined ||
+    !Number.isFinite(maxOverage) ||
+    maxOverage <= 0
+  ) {
     return null;
   }
-  return v;
+  return maxOverage;
 }

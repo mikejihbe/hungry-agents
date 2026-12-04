@@ -55,16 +55,21 @@ export function runDoctor(paths: HungryPaths = resolveHungryPaths()): {
     const scope = resolveProjectScope(process.cwd(), configLoaded);
     const tagged = anyAccountTagged(configLoaded.accounts);
     const warn = formatScopeWarning(scope, configLoaded.defaults, tagged);
+    let detail: string;
+    if (warn) {
+      detail = warn;
+    } else if (scope.tags.length > 0) {
+      detail = `origin=${scope.origin_id ?? "n/a"} tags=[${scope.tags.join(", ")}]`;
+    } else if (tagged) {
+      detail =
+        "Tagged accounts configured; cwd project untagged (default policy applies)";
+    } else {
+      detail = "No project tag filtering active";
+    }
     checks.push({
       name: "project_scheduling_scope",
       status: warn ? "warn" : "pass",
-      detail: warn
-        ? warn
-        : scope.tags.length > 0
-          ? `origin=${scope.origin_id ?? "n/a"} tags=[${scope.tags.join(", ")}]`
-          : tagged
-            ? "Tagged accounts configured; cwd project untagged (default policy applies)"
-            : "No project tag filtering active",
+      detail,
     });
   }
 

@@ -42,6 +42,17 @@ function ingestUsageLine(
   });
 }
 
+/** Map iterates in insertion order, so this is the most recently keyed turn. */
+function latestParsedTurn(
+  byId: Map<string, ParsedTranscriptTurn>,
+): ParsedTranscriptTurn | null {
+  let last: ParsedTranscriptTurn | null = null;
+  for (const turn of byId.values()) {
+    last = turn;
+  }
+  return last;
+}
+
 /**
  * Reads the newest assistant usage line from a Claude Code session jsonl.
  * Streaming rewrites may repeat ids; last occurrence wins.
@@ -65,9 +76,7 @@ export async function readLatestUsageFromTranscript(
     ingestUsageLine(line, byId);
   }
 
-  if (byId.size === 0) return null;
-  const keys = [...byId.keys()];
-  return byId.get(keys[keys.length - 1]!) ?? null;
+  return latestParsedTurn(byId);
 }
 
 /** Tail scan for hook hot paths — only inspect trailing window of the file. */
@@ -87,14 +96,11 @@ export function readLatestUsageFromTranscriptSync(
     } finally {
       closeSync(fd);
     }
-    const chunk = buf.toString("utf8");
     const byId = new Map<string, ParsedTranscriptTurn>();
-    for (const line of chunk.split("\n")) {
+    for (const line of buf.toString("utf8").split("\n")) {
       ingestUsageLine(line, byId);
     }
-    if (byId.size === 0) return null;
-    const keys = [...byId.keys()];
-    return byId.get(keys[keys.length - 1]!) ?? null;
+    return latestParsedTurn(byId);
   } catch {
     return null;
   }

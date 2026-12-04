@@ -16,18 +16,18 @@ import {
   DefaultsConfig,
   HarnessId,
   HungryConfig,
+  ModelTierSpec,
   RoutingProjectScope,
   RoutingResult,
   WindowEvaluation,
 } from "../types.js";
 
-const HOUR_MS = 3600 * 1000;
+export type { ComputedTiming } from "./window-math.js";
+export { computeCorridorCeiling, computeWindowTiming } from "./window-math.js";
+
 const MIN_REMAINING_HOURS = 0.25;
 const MIN_CACHE_STICKY_HEADROOM = 0.03;
 const FULL_WARM_CACHE_TOKENS = 80_000;
-
-export type { ComputedTiming } from "./window-math.js";
-export { computeCorridorCeiling, computeWindowTiming } from "./window-math.js";
 
 /**
  * Feature #3 (inspired by QuotaMax): Computes prompt-cache stickiness bonus scaled by
@@ -69,6 +69,51 @@ export function evaluateAccountWindows(
     nowMs,
     filterWindowIds,
   ).windows;
+}
+
+function maxWindowRatio(windows: WindowEvaluation[]): number {
+  return windows.reduce(
+    (acc, w) => Math.max(acc, w.effective_utilization / w.hard_limit),
+    0,
+  );
+}
+
+interface CandidateVerdict {
+  activeLeases: number;
+  warmCacheTokens: number;
+  cacheStickinessBonus: number;
+  eligible: boolean;
+  disqualifyReason?: string;
+  score: number;
+  maxWindowRatio: number;
+  windows: WindowEvaluation[];
+}
+
+function buildCandidate(
+  account: AccountSpec,
+  modelSpec: ModelTierSpec,
+  tier: CapabilityTier,
+  verdict: CandidateVerdict,
+): CandidateEvaluation {
+  const candidate: CandidateEvaluation = {
+    account_id: account.id,
+    cli: account.cli,
+    role: modelSpec.role,
+    tier,
+    model_spec: modelSpec,
+    active_leases: verdict.activeLeases,
+    max_concurrency: account.max_concurrency ?? null,
+    warm_cache_tokens: verdict.warmCacheTokens,
+    cache_stickiness_bonus: verdict.cacheStickinessBonus,
+    eligible: verdict.eligible,
+    score: verdict.score,
+    max_window_ratio: verdict.maxWindowRatio,
+    windows: verdict.windows,
+  };
+  if (verdict.disqualifyReason !== undefined) {
+    candidate.disqualify_reason = verdict.disqualifyReason;
+  }
+  return candidate;
 }
 
 export interface SelectAccountOptions {
@@ -126,6 +171,8 @@ export function selectAccount(
     const modelSpec = account.models[tier];
     if (!modelSpec) continue;
 
+    const activeLeases = store.getActiveLeases(account.id).length;
+
     const scopeGate = evaluateAccountScope(
       account,
       projectScope,
@@ -133,32 +180,28 @@ export function selectAccount(
       taggedAccountsExist,
     );
     if (!scopeGate.eligible) {
-      candidates.push({
-        account_id: account.id,
-        cli: account.cli,
-        role: modelSpec.role,
-        tier,
-        model_spec: modelSpec,
-        active_leases: store.getActiveLeases(account.id).length,
-        max_concurrency: account.max_concurrency ?? null,
-        warm_cache_tokens: 0,
-        cache_stickiness_bonus: 0,
-        eligible: false,
-        disqualify_reason: scopeGate.reason ?? "project scope",
-        score: -1,
-        max_window_ratio: 1,
-        windows: [],
-      });
+      candidates.push(
+        buildCandidate(account, modelSpec, tier, {
+          activeLeases,
+          warmCacheTokens: 0,
+          cacheStickinessBonus: 0,
+          eligible: false,
+          disqualifyReason: scopeGate.reason ?? "project scope",
+          score: -1,
+          maxWindowRatio: 1,
+          windows: [],
+        }),
+      );
       continue;
     }
 
-    const activeLeases = store.getActiveLeases(account.id).length;
-    const isWarmAccount = warmCache?.accountId === account.id;
-    const warmTokens = isWarmAccount ? warmCache!.cachedTokens : 0;
-    const rawCacheBonus = isWarmAccount
+    const warmContext =
+      warmCache && warmCache.accountId === account.id ? warmCache : null;
+    const warmTokens = warmContext ? warmContext.cachedTokens : 0;
+    const rawCacheBonus = warmContext
       ? computeCacheStickinessBonus({
           cachedTokens: warmTokens,
-          idleMs: warmCache!.idleMs,
+          idleMs: warmContext.idleMs,
           cacheTtlMs,
           maxBonus: config.defaults.max_cache_stickiness_bonus,
         })
@@ -176,22 +219,18 @@ export function selectAccount(
         modelSpec.windows,
         evalCtx,
       );
-      candidates.push({
-        account_id: account.id,
-        cli: account.cli,
-        role: modelSpec.role,
-        tier,
-        model_spec: modelSpec,
-        active_leases: activeLeases,
-        max_concurrency: account.max_concurrency,
-        warm_cache_tokens: warmTokens,
-        cache_stickiness_bonus: 0,
-        eligible: false,
-        disqualify_reason: `active leases (${activeLeases}) >= max_concurrency (${account.max_concurrency})`,
-        score: -1,
-        max_window_ratio: 1,
-        windows,
-      });
+      candidates.push(
+        buildCandidate(account, modelSpec, tier, {
+          activeLeases,
+          warmCacheTokens: warmTokens,
+          cacheStickinessBonus: 0,
+          eligible: false,
+          disqualifyReason: `active leases (${activeLeases}) >= max_concurrency (${account.max_concurrency})`,
+          score: -1,
+          maxWindowRatio: 1,
+          windows,
+        }),
+      );
       continue;
     }
 
@@ -199,24 +238,20 @@ export function selectAccount(
       if (account.collector === "local-http") {
         const healthSnap = store.getWindowQuote(account.id, "__health__");
         if (!healthSnap || healthSnap.status !== "ok") {
-          candidates.push({
-            account_id: account.id,
-            cli: account.cli,
-            role: modelSpec.role,
-            tier,
-            model_spec: modelSpec,
-            active_leases: activeLeases,
-            max_concurrency: account.max_concurrency ?? null,
-            warm_cache_tokens: warmTokens,
-            cache_stickiness_bonus: 0,
-            eligible: false,
-            disqualify_reason: healthSnap
-              ? `local server unhealthy (${healthSnap.status}: ${healthSnap.error_msg ?? "unreachable"})`
-              : `local server unprobed (run "hungry-agents probe")`,
-            score: -1,
-            max_window_ratio: 0,
-            windows: [],
-          });
+          candidates.push(
+            buildCandidate(account, modelSpec, tier, {
+              activeLeases,
+              warmCacheTokens: warmTokens,
+              cacheStickinessBonus: 0,
+              eligible: false,
+              disqualifyReason: healthSnap
+                ? `local server unhealthy (${healthSnap.status}: ${healthSnap.error_msg ?? "unreachable"})`
+                : `local server unprobed (run "hungry-agents probe")`,
+              score: -1,
+              maxWindowRatio: 0,
+              windows: [],
+            }),
+          );
           continue;
         }
       }
@@ -224,21 +259,17 @@ export function selectAccount(
       const freeRatio = account.max_concurrency
         ? (account.max_concurrency - activeLeases) / account.max_concurrency
         : 1.0;
-      candidates.push({
-        account_id: account.id,
-        cli: account.cli,
-        role: modelSpec.role,
-        tier,
-        model_spec: modelSpec,
-        active_leases: activeLeases,
-        max_concurrency: account.max_concurrency ?? null,
-        warm_cache_tokens: warmTokens,
-        cache_stickiness_bonus: rawCacheBonus,
-        eligible: true,
-        score: freeRatio + rawCacheBonus,
-        max_window_ratio: 0,
-        windows: [],
-      });
+      candidates.push(
+        buildCandidate(account, modelSpec, tier, {
+          activeLeases,
+          warmCacheTokens: warmTokens,
+          cacheStickinessBonus: rawCacheBonus,
+          eligible: true,
+          score: freeRatio + rawCacheBonus,
+          maxWindowRatio: 0,
+          windows: [],
+        }),
+      );
       continue;
     }
 
@@ -251,28 +282,20 @@ export function selectAccount(
       evalCtx,
     );
     const failedWin = windows.find((w) => !w.eligible);
-    const maxWindowRatio = windows.reduce(
-      (acc, w) => Math.max(acc, w.effective_utilization / w.hard_limit),
-      0,
-    );
 
     if (failedWin) {
-      candidates.push({
-        account_id: account.id,
-        cli: account.cli,
-        role: modelSpec.role,
-        tier,
-        model_spec: modelSpec,
-        active_leases: activeLeases,
-        max_concurrency: account.max_concurrency ?? null,
-        warm_cache_tokens: warmTokens,
-        cache_stickiness_bonus: 0,
-        eligible: false,
-        disqualify_reason: failedWin.disqualify_reason,
-        score: -1,
-        max_window_ratio: maxWindowRatio,
-        windows,
-      });
+      candidates.push(
+        buildCandidate(account, modelSpec, tier, {
+          activeLeases,
+          warmCacheTokens: warmTokens,
+          cacheStickinessBonus: 0,
+          eligible: false,
+          disqualifyReason: failedWin.disqualify_reason,
+          score: -1,
+          maxWindowRatio: maxWindowRatio(windows),
+          windows,
+        }),
+      );
       continue;
     }
 
@@ -289,21 +312,17 @@ export function selectAccount(
     const appliedCacheBonus =
       usableHeadroom >= MIN_CACHE_STICKY_HEADROOM ? rawCacheBonus : 0;
 
-    candidates.push({
-      account_id: account.id,
-      cli: account.cli,
-      role: modelSpec.role,
-      tier,
-      model_spec: modelSpec,
-      active_leases: activeLeases,
-      max_concurrency: account.max_concurrency ?? null,
-      warm_cache_tokens: warmTokens,
-      cache_stickiness_bonus: appliedCacheBonus,
-      eligible: true,
-      score: expiringVelocity + appliedCacheBonus,
-      max_window_ratio: maxWindowRatio,
-      windows,
-    });
+    candidates.push(
+      buildCandidate(account, modelSpec, tier, {
+        activeLeases,
+        warmCacheTokens: warmTokens,
+        cacheStickinessBonus: appliedCacheBonus,
+        eligible: true,
+        score: expiringVelocity + appliedCacheBonus,
+        maxWindowRatio: maxWindowRatio(windows),
+        windows,
+      }),
+    );
   }
 
   const eligiblePrimary = candidates
@@ -314,7 +333,7 @@ export function selectAccount(
     .sort((a, b) => b.score - a.score);
 
   let chosen = eligiblePrimary[0] ?? eligibleOverflow[0] ?? null;
-  let usedOverflow = eligiblePrimary.length === 0 && chosen !== null;
+  const usedOverflow = eligiblePrimary.length === 0 && chosen !== null;
   let usedPaidOverageFallback = false;
 
   if (!chosen) {
@@ -353,33 +372,23 @@ export function selectAccount(
         nowMs,
         modelSpec.windows,
       );
-      const windows = quotaView.windows;
-
       if (quotaView.probeFailClosed) continue;
       if (!quotaView.inOverageSpendState) continue;
 
       const headroomUsd = cap - ledger.attributed_usd;
-      overageCandidates.push({
-        account_id: account.id,
-        cli: account.cli,
-        role: modelSpec.role,
-        tier,
-        model_spec: modelSpec,
-        active_leases: activeLeases,
-        max_concurrency: account.max_concurrency ?? null,
-        warm_cache_tokens: 0,
-        cache_stickiness_bonus: 0,
+      const candidate = buildCandidate(account, modelSpec, tier, {
+        activeLeases,
+        warmCacheTokens: 0,
+        cacheStickinessBonus: 0,
         eligible: true,
         score: headroomUsd,
-        max_window_ratio: windows.reduce(
-          (acc, w) => Math.max(acc, w.effective_utilization / w.hard_limit),
-          0,
-        ),
-        windows,
-        overage_attributed_usd: ledger.attributed_usd,
-        overage_cap_usd: cap,
-        paid_overage_fallback: true,
+        maxWindowRatio: maxWindowRatio(quotaView.windows),
+        windows: quotaView.windows,
       });
+      candidate.overage_attributed_usd = ledger.attributed_usd;
+      candidate.overage_cap_usd = cap;
+      candidate.paid_overage_fallback = true;
+      overageCandidates.push(candidate);
     }
 
     overageCandidates.sort((a, b) => b.score - a.score);

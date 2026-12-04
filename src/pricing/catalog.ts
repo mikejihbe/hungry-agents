@@ -1,27 +1,33 @@
 import { existsSync, readFileSync } from "node:fs";
 import { HungryPaths } from "../paths.js";
-import { ModelPriceRates, PricingCacheFile, TokenUsageSlice } from "./types.js";
+import {
+  ModelPriceRates,
+  MtokRates,
+  PricingCacheFile,
+  TokenUsageSlice,
+} from "./types.js";
 import fallbackJson from "./fallback.json" with { type: "json" };
 
-type Row = [string, number, number, number, number];
+type FallbackRow = [string, ...MtokRates];
 
 interface PricingFallbackFile {
-  prefixes: Row[];
-  unknown_default: [number, number, number, number];
+  prefixes: FallbackRow[];
+  unknown_default: MtokRates;
 }
 
 const fallbackTable = fallbackJson as unknown as PricingFallbackFile;
 
 function rowToRates(
-  row: [number, number, number, number],
+  rates: MtokRates,
   prefix: string | null,
   source: ModelPriceRates["source"],
 ): ModelPriceRates {
+  const [input_mtok, output_mtok, cache_write_mtok, cache_read_mtok] = rates;
   return {
-    input_mtok: row[0],
-    output_mtok: row[1],
-    cache_write_mtok: row[2],
-    cache_read_mtok: row[3],
+    input_mtok,
+    output_mtok,
+    cache_write_mtok,
+    cache_read_mtok,
     matched_prefix: prefix,
     source,
   };
@@ -34,24 +40,25 @@ function normalizeModelId(modelId: string): string {
     .toLowerCase();
 }
 
+/** Accepts either the fallback table's rows or the cache file's record form. */
 function buildPrefixMap(
-  rows: Row[] | Record<string, [number, number, number, number]>,
-): Map<string, [number, number, number, number]> {
-  const map = new Map<string, [number, number, number, number]>();
+  rows: FallbackRow[] | Record<string, MtokRates>,
+): Map<string, MtokRates> {
+  const map = new Map<string, MtokRates>();
   if (Array.isArray(rows)) {
-    for (const [prefix, inP, outP, cwP, crP] of rows) {
-      map.set(prefix.toLowerCase(), [inP, outP, cwP, crP]);
+    for (const [prefix, input, output, cacheWrite, cacheRead] of rows) {
+      map.set(prefix.toLowerCase(), [input, output, cacheWrite, cacheRead]);
     }
   } else {
-    for (const [prefix, tuple] of Object.entries(rows)) {
-      map.set(prefix.toLowerCase(), tuple);
+    for (const [prefix, rates] of Object.entries(rows)) {
+      map.set(prefix.toLowerCase(), rates);
     }
   }
   return map;
 }
 
 interface LoadedCatalog {
-  prefixes: Map<string, [number, number, number, number]>;
+  prefixes: Map<string, MtokRates>;
   cacheOnlyPrefixes: Set<string>;
   sortedPrefixes: string[];
 }
@@ -106,15 +113,13 @@ export function priceForModel(
   const { prefixes, cacheOnlyPrefixes, sortedPrefixes } = loadCatalog(paths);
   for (const prefix of sortedPrefixes) {
     if (id.startsWith(prefix)) {
-      const row = prefixes.get(prefix)!;
       const source: ModelPriceRates["source"] = cacheOnlyPrefixes.has(prefix)
         ? "cache"
         : "fallback";
-      return rowToRates(row, prefix, source);
+      return rowToRates(prefixes.get(prefix)!, prefix, source);
     }
   }
-  const unk = fallbackTable.unknown_default;
-  return rowToRates(unk, null, "unknown_default");
+  return rowToRates(fallbackTable.unknown_default, null, "unknown_default");
 }
 
 export function costUsdForUsage(

@@ -1,4 +1,10 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { HungryConfig } from "../types.js";
@@ -41,13 +47,11 @@ function globalTagsForOrigin(
   config: HungryConfig,
   originId: string | null,
 ): { tags: string[]; source: string | null } {
-  if (!originId) return { tags: [], source: null };
-  for (const proj of config.projects) {
-    if (proj.origin === originId) {
-      return { tags: [...proj.tags], source: "config.projects" };
-    }
-  }
-  return { tags: [], source: null };
+  const proj = originId
+    ? config.projects.find((p) => p.origin === originId)
+    : undefined;
+  if (!proj) return { tags: [], source: null };
+  return { tags: [...proj.tags], source: "config.projects" };
 }
 
 export function resolveProjectScope(
@@ -55,9 +59,8 @@ export function resolveProjectScope(
   config: HungryConfig,
 ): ProjectScope {
   const toplevel = gitOutput(cwd, ["rev-parse", "--show-toplevel"]);
-  const isGit = toplevel !== null;
 
-  if (!isGit || !toplevel) {
+  if (!toplevel) {
     return {
       cwd,
       is_git_repo: false,
@@ -112,7 +115,12 @@ export function writeRepoScopeTags(toplevel: string, tags: string[]): string {
     "",
   ];
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, lines.join("\n"), "utf8");
-  renameSync(tmp, path);
+  try {
+    writeFileSync(tmp, lines.join("\n"), "utf8");
+    renameSync(tmp, path);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
   return path;
 }

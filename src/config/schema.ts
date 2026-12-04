@@ -202,6 +202,10 @@ function parseUntaggedProjectPolicy(raw: unknown): UntaggedProjectPolicy {
   return val;
 }
 
+function parseTagField(raw: unknown): string[] {
+  return normalizeTagArray(Array.isArray(raw) ? raw.map((t) => String(t)) : []);
+}
+
 function parseProjects(raw: unknown): ProjectOriginSpec[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) {
@@ -224,10 +228,7 @@ function parseProjects(raw: unknown): ProjectOriginSpec[] {
       throw new ConfigValidationError(`Duplicate project origin "${origin}"`);
     }
     seen.add(origin);
-    const tags = normalizeTagArray(
-      Array.isArray(obj.tags) ? obj.tags.map((t) => String(t)) : [],
-    );
-    return { origin, tags };
+    return { origin, tags: parseTagField(obj.tags) };
   });
 }
 
@@ -488,9 +489,7 @@ export function validateConfigObject(
       ? obj.extra_args.map((a) => String(a))
       : [];
 
-    const tags = normalizeTagArray(
-      Array.isArray(obj.tags) ? obj.tags.map((t) => String(t)) : [],
-    );
+    const tags = parseTagField(obj.tags);
 
     return {
       id: obj.id,

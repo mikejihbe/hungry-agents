@@ -1,3 +1,6 @@
+/** Per-million-token rates as [input, output, cache_write, cache_read]. */
+export type MtokRates = [number, number, number, number];
+
 /** Per-million-token USD rates (API list price). */
 export interface ModelPriceRates {
   input_mtok: number;
@@ -20,8 +23,5 @@ export interface PricingCacheFile {
   fetched_at_ms: number;
   source: string;
   /** Longest-prefix wins; keys are normalized model id prefixes (e.g. claude-opus-5-5). */
-  prefixes: Record<
-    string,
-    [number, number, number, number]
-  >;
+  prefixes: Record<string, MtokRates>;
 }

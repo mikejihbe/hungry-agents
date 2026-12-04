@@ -2,15 +2,7 @@ import { AccountSpec, DefaultsConfig, UntaggedProjectPolicy } from "../types.js"
 import type { ProjectScope } from "./resolve.js";
 
 export function parseTagList(input: string): string[] {
-  if (input.trim() === "") return [];
-  return [
-    ...new Set(
-      input
-        .split(/[,;\s]+/)
-        .map((t) => t.trim().toLowerCase())
-        .filter(Boolean),
-    ),
-  ];
+  return normalizeTagArray(input.split(/[,;\s]+/));
 }
 
 export function normalizeTagArray(tags: string[] | undefined): string[] {

@@ -1,5 +1,56 @@
 import { NormalizedHookInput, NormalizedToolCategory } from "../scheduler/fuse.js";
 
+const SHELL_TOOLS = new Set([
+  "bash",
+  "run_command",
+  "shell",
+  "execute_command",
+]);
+
+const WRITE_TOOLS = new Set([
+  "write",
+  "edit",
+  "multiedit",
+  "notebookedit",
+  "write_file",
+  "edit_file",
+  "replace_file_content",
+  "str_replace_editor",
+]);
+
+const SUBAGENT_TOOLS = new Set([
+  "task",
+  "invoke_subagent",
+  "agent",
+  "spawn_agent",
+]);
+
+const READ_TOOLS = new Set([
+  "read",
+  "glob",
+  "grep",
+  "ls",
+  "read_file",
+  "view_file",
+  "find_by_name",
+  "grep_search",
+]);
+
+function classifyEvent(rawEvent: string): NormalizedHookInput["event"] {
+  switch (rawEvent) {
+    case "PostToolUse":
+    case "PostInvocation":
+      return "PostToolUse";
+    case "Stop":
+      return "Stop";
+    case "SessionStart":
+    case "PreInvocation":
+      return "SessionStart";
+    default:
+      return "PreToolUse";
+  }
+}
+
 export function classifyTool(
   toolName: string | undefined,
   args: Record<string, unknown>,
@@ -8,8 +59,7 @@ export function classifyTool(
   shellCommand?: string;
   targetPath?: string;
 } {
-  const name = (toolName ?? "").trim();
-  const lower = name.toLowerCase();
+  const lower = (toolName ?? "").trim().toLowerCase();
 
   if (
     lower.includes("hungry-agents") ||
@@ -20,12 +70,7 @@ export function classifyTool(
     return { category: "self_mcp" };
   }
 
-  if (
-    lower === "bash" ||
-    lower === "run_command" ||
-    lower === "shell" ||
-    lower === "execute_command"
-  ) {
+  if (SHELL_TOOLS.has(lower)) {
     const cmd =
       (args.command as string | undefined) ??
       (args.CommandLine as string | undefined) ??
@@ -33,16 +78,7 @@ export function classifyTool(
     return { category: "shell", shellCommand: cmd };
   }
 
-  if (
-    lower === "write" ||
-    lower === "edit" ||
-    lower === "multiedit" ||
-    lower === "notebookedit" ||
-    lower === "write_file" ||
-    lower === "edit_file" ||
-    lower === "replace_file_content" ||
-    lower === "str_replace_editor"
-  ) {
+  if (WRITE_TOOLS.has(lower)) {
     const targetPath =
       (args.file_path as string | undefined) ??
       (args.filePath as string | undefined) ??
@@ -52,25 +88,11 @@ export function classifyTool(
     return { category: "write", targetPath };
   }
 
-  if (
-    lower === "task" ||
-    lower === "invoke_subagent" ||
-    lower === "agent" ||
-    lower === "spawn_agent"
-  ) {
+  if (SUBAGENT_TOOLS.has(lower)) {
     return { category: "subagent" };
   }
 
-  if (
-    lower === "read" ||
-    lower === "glob" ||
-    lower === "grep" ||
-    lower === "ls" ||
-    lower === "read_file" ||
-    lower === "view_file" ||
-    lower === "find_by_name" ||
-    lower === "grep_search"
-  ) {
+  if (READ_TOOLS.has(lower)) {
     return { category: "read" };
   }
 
@@ -97,15 +119,6 @@ export function parseStdinHookPayload(
     (obj.hook_event_name as string | undefined) ??
     "PreToolUse";
 
-  let event: NormalizedHookInput["event"] = "PreToolUse";
-  if (rawEvent === "PostToolUse" || rawEvent === "PostInvocation") {
-    event = "PostToolUse";
-  } else if (rawEvent === "Stop") {
-    event = "Stop";
-  } else if (rawEvent === "SessionStart" || rawEvent === "PreInvocation") {
-    event = "SessionStart";
-  }
-
   const agyToolCall = obj.toolCall as
     | { name?: string; args?: Record<string, unknown> }
     | undefined;
@@ -120,25 +133,21 @@ export function parseStdinHookPayload(
       | undefined) ?? {};
 
   const classified = classifyTool(toolName, toolArgs);
-  const cwd = (obj.cwd as string | undefined) ?? process.cwd();
-  const leaseId = env.HUNGRY_AGENTS_LEASE_ID ?? null;
-
   const transcriptPath =
     (obj.transcript_path as string | undefined) ??
     (obj.transcriptPath as string | undefined);
+  const trimmedTranscript =
+    typeof transcriptPath === "string" ? transcriptPath.trim() : "";
 
   return {
-    event,
-    leaseId,
-    cwd,
+    event: classifyEvent(rawEvent),
+    leaseId: env.HUNGRY_AGENTS_LEASE_ID ?? null,
+    cwd: (obj.cwd as string | undefined) ?? process.cwd(),
     toolName,
     category: classified.category,
     shellCommand: classified.shellCommand,
     targetPath: classified.targetPath,
-    transcriptPath:
-      typeof transcriptPath === "string" && transcriptPath.trim() !== ""
-        ? transcriptPath.trim()
-        : undefined,
+    transcriptPath: trimmedTranscript !== "" ? trimmedTranscript : undefined,
   };
 }
 
@@ -148,8 +157,7 @@ export function normalizeOpenCodeHookInput(params: {
   env?: NodeJS.ProcessEnv;
 }): NormalizedHookInput {
   const tool = String(params.tool ?? "").toLowerCase();
-  const args = params.args ?? {};
-  const classified = classifyTool(tool, args);
+  const classified = classifyTool(tool, params.args ?? {});
   return {
     event: "PreToolUse",
     leaseId: (params.env ?? process.env).HUNGRY_AGENTS_LEASE_ID ?? null,

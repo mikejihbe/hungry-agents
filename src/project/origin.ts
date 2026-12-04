@@ -14,17 +14,7 @@ export function normalizeOriginUrl(raw: string): string | null {
     return `${host}/${path}`.toLowerCase();
   }
 
-  if (url.startsWith("ssh://")) {
-    try {
-      const parsed = new URL(url);
-      const path = parsed.pathname.replace(/^\/+/, "");
-      return `${parsed.hostname.toLowerCase()}/${path}`.toLowerCase();
-    } catch {
-      return null;
-    }
-  }
-
-  if (url.includes("://")) {
+  if (url.startsWith("ssh://") || url.includes("://")) {
     try {
       const parsed = new URL(url);
       const path = parsed.pathname.replace(/^\/+/, "");
