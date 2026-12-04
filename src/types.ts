@@ -1,5 +1,26 @@
-export const HARNESS_IDS = ["claude", "grok", "agy", "opencode"] as const;
+export const HARNESS_IDS = ["claude", "grok", "agy", "cursor", "opencode"] as const;
 export type HarnessId = (typeof HARNESS_IDS)[number];
+
+/**
+ * Upstream binary each harness shim resolves and wraps. Most harness CLIs are
+ * named after their harness id; `cursor` is the exception (`cursor` opens the
+ * IDE, `cursor-agent` is the CLI we route).
+ */
+export const HARNESS_BINARY_NAMES: Record<HarnessId, string> = {
+  claude: "claude",
+  grok: "grok",
+  agy: "agy",
+  cursor: "cursor-agent",
+  opencode: "opencode",
+};
+
+export function resolveHarnessIdForBinaryName(
+  binaryName: string,
+): HarnessId | undefined {
+  return HARNESS_IDS.find(
+    (cli) => HARNESS_BINARY_NAMES[cli] === binaryName.toLowerCase(),
+  );
+}
 
 export const CAPABILITY_TIERS = ["max", "high", "medium", "low"] as const;
 export type CapabilityTier = (typeof CAPABILITY_TIERS)[number];
@@ -8,6 +29,7 @@ export const COLLECTOR_KINDS = [
   "claude-oauth",
   "grok-stdio",
   "agy-cli",
+  "cursor-dashboard",
   "local-http",
   "manual",
 ] as const;
@@ -42,6 +64,8 @@ export interface CollectorOptions {
   bucket_group?: string;
   timeout_ms?: number;
   binary?: string;
+  /** Explicit JSON file with an `accessToken` field (cursor accounts). */
+  auth_file?: string;
 }
 
 export type UntaggedProjectPolicy =

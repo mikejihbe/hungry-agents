@@ -274,6 +274,8 @@ function buildHeadlessOrPromptArgs(
       return ["-p", prompt];
     case "agy":
       return ["-p", prompt];
+    case "cursor":
+      return ["-p", prompt];
     case "opencode":
       return ["run", prompt];
   }

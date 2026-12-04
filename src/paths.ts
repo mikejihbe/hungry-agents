@@ -15,6 +15,7 @@ export interface HungryPaths {
   overageDir: string;
   pricingCacheFile: string;
   installManifestFile: string;
+  orcaDelegationFile: string;
   daemonLogFile: string;
 }
 
@@ -103,6 +104,7 @@ export function resolveHungryPaths(
     overageDir: join(stateDir, "overage"),
     pricingCacheFile: join(stateDir, "pricing-cache.json"),
     installManifestFile: join(stateDir, "install-manifest.json"),
+    orcaDelegationFile: join(stateDir, "orca-delegation.json"),
     daemonLogFile: join(stateDir, "poller.log"),
   };
 }

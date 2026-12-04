@@ -11,7 +11,7 @@ import { resolveUpstreamBinary } from "../shims/resolve-binary.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { anyAccountTagged, formatScopeWarning } from "../project/scope.js";
 import { resolveProjectScope } from "../project/resolve.js";
-import { HARNESS_IDS } from "../types.js";
+import { HARNESS_BINARY_NAMES, HARNESS_IDS } from "../types.js";
 
 export interface DoctorCheck {
   name: string;
@@ -122,7 +122,10 @@ export function runDoctor(paths: HungryPaths = resolveHungryPaths()): {
     configLoaded?.accounts.filter((a) => a.enabled).map((a) => a.cli) ?? [],
   );
   for (const cli of HARNESS_IDS) {
-    const realBin = resolveUpstreamBinary(cli, paths.shimsDir);
+    const realBin = resolveUpstreamBinary(
+      HARNESS_BINARY_NAMES[cli],
+      paths.shimsDir,
+    );
     if (realBin) {
       checks.push({
         name: `upstream_cli:${cli}`,
