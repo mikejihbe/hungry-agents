@@ -10,6 +10,10 @@ export interface ComputedTiming {
   rolledOverSinceProbe: boolean;
 }
 
+function clampFraction(value: number): number {
+  return Math.min(1, Math.max(0, value));
+}
+
 export function computeWindowTiming(
   spec: WindowSpec,
   nowMs: number,
@@ -24,26 +28,19 @@ export function computeWindowTiming(
     const windowStartMs = anchorMs + periodIndex * durationMs;
     const resetsAtMs = windowStartMs + durationMs;
     const remainingMs = Math.max(0, resetsAtMs - nowMs);
-    const elapsedFraction = Math.min(
-      1,
-      Math.max(0, (nowMs - windowStartMs) / durationMs),
-    );
-    const rolledOverSinceProbe =
-      probedAtMs !== null && probedAtMs < windowStartMs;
     return {
       windowStartMs,
       resetsAtMs,
       remainingHours: remainingMs / HOUR_MS,
-      elapsedFraction,
-      rolledOverSinceProbe,
+      elapsedFraction: clampFraction((nowMs - windowStartMs) / durationMs),
+      rolledOverSinceProbe: probedAtMs !== null && probedAtMs < windowStartMs,
     };
   }
 
   if (probedResetsAtMs === null || probedResetsAtMs <= 0) {
-    const resetsAtMs = nowMs + durationMs;
     return {
       windowStartMs: nowMs,
-      resetsAtMs,
+      resetsAtMs: nowMs + durationMs,
       remainingHours: spec.duration_hours,
       elapsedFraction: 0,
       rolledOverSinceProbe: false,
@@ -51,10 +48,9 @@ export function computeWindowTiming(
   }
 
   if (probedResetsAtMs <= nowMs) {
-    const resetsAtMs = nowMs + durationMs;
     return {
       windowStartMs: probedResetsAtMs,
-      resetsAtMs,
+      resetsAtMs: nowMs + durationMs,
       remainingHours: spec.duration_hours,
       elapsedFraction: 0,
       rolledOverSinceProbe: true,
@@ -62,16 +58,11 @@ export function computeWindowTiming(
   }
 
   const boundedRemainingMs = Math.min(durationMs, probedResetsAtMs - nowMs);
-  const windowStartMs = probedResetsAtMs - durationMs;
-  const elapsedFraction = Math.min(
-    1,
-    Math.max(0, 1 - boundedRemainingMs / durationMs),
-  );
   return {
-    windowStartMs,
+    windowStartMs: probedResetsAtMs - durationMs,
     resetsAtMs: probedResetsAtMs,
     remainingHours: boundedRemainingMs / HOUR_MS,
-    elapsedFraction,
+    elapsedFraction: clampFraction(1 - boundedRemainingMs / durationMs),
     rolledOverSinceProbe: false,
   };
 }

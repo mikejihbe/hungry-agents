@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { HungryPaths } from "../paths.js";
 import { atomicWriteJson } from "../state/fs-store.js";
 import { invalidatePricingCatalogCache } from "./catalog.js";
-import { PricingCacheFile } from "./types.js";
+import { MtokRates, PricingCacheFile } from "./types.js";
 
 export const PRICING_REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const LITELLM_URL =
@@ -37,10 +37,7 @@ function perTokenToMtok(perToken: unknown): number | null {
 }
 
 export function parseLiteLlmPriceBody(body: Record<string, unknown>): PricingCacheFile["prefixes"] {
-  const best = new Map<
-    string,
-    { score: number; row: [number, number, number, number] }
-  >();
+  const best = new Map<string, { score: number; rates: MtokRates }>();
 
   for (const [rawKey, val] of Object.entries(body)) {
     if (typeof val !== "object" || val === null) continue;
@@ -52,22 +49,24 @@ export function parseLiteLlmPriceBody(body: Record<string, unknown>): PricingCac
     const output = perTokenToMtok(obj.output_cost_per_token);
     if (input === null || output === null) continue;
 
-    const cw =
+    // LiteLLM omits cache pricing for some models; Anthropic's standard
+    // cache multipliers are 1.25x input for writes and 0.1x for reads.
+    const cacheWrite =
       perTokenToMtok(obj.cache_creation_input_token_cost) ?? input * 1.25;
-    const cr =
+    const cacheRead =
       perTokenToMtok(obj.cache_read_input_token_cost) ?? input * 0.1;
 
-    const row: [number, number, number, number] = [input, output, cw, cr];
+    const rates: MtokRates = [input, output, cacheWrite, cacheRead];
     const score = canonicalKeyScore(rawKey);
     const prev = best.get(prefix);
     if (!prev || score > prev.score) {
-      best.set(prefix, { score, row });
+      best.set(prefix, { score, rates });
     }
   }
 
   const prefixes: PricingCacheFile["prefixes"] = {};
-  for (const [prefix, { row }] of best) {
-    prefixes[prefix] = row;
+  for (const [prefix, { rates }] of best) {
+    prefixes[prefix] = rates;
   }
   return prefixes;
 }
@@ -102,12 +101,12 @@ export async function fetchAndWritePricingCache(
     invalidatePricingCatalogCache();
     return { ok: true, prefixCount };
   } catch (err) {
-    const msg =
-      err instanceof Error
-        ? err.name === "AbortError"
-          ? "pricing fetch timed out"
-          : err.message
-        : String(err);
+    let msg: string;
+    if (err instanceof Error) {
+      msg = err.name === "AbortError" ? "pricing fetch timed out" : err.message;
+    } else {
+      msg = String(err);
+    }
     return { ok: false, error: msg };
   } finally {
     clearTimeout(timer);

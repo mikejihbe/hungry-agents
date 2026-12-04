@@ -4,6 +4,7 @@ import { basename } from "node:path";
 import { loadConfig } from "../config/schema.js";
 import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { resolveHungryPaths } from "../paths.js";
+import { emitScopeWarning } from "../project/scope.js";
 import { selectAccount } from "../scheduler/engine.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
@@ -154,6 +155,8 @@ async function runShim(): Promise<void> {
       tier,
       worktreePath: process.cwd(),
     });
+
+    emitScopeWarning((line) => process.stderr.write(line), routing.scope_warning);
 
     if (!routing.chosen) {
       const reasons = routing.candidates

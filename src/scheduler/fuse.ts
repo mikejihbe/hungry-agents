@@ -13,7 +13,6 @@ import { FsStateStore } from "../state/fs-store.js";
 import { evaluateAccountQuota } from "./account-quota-view.js";
 import { StoreEvaluationContext } from "./evaluation-context.js";
 import {
-  AccountSpec,
   DefaultsConfig,
   HungryConfig,
   LeaseRecord,
@@ -223,16 +222,18 @@ function tokenizeShellWords(seg: string): string[] {
   return tokens;
 }
 
-function computeWindowThresholds(
-  windows: WindowEvaluation[],
-  defaults: DefaultsConfig,
-): {
+interface ThresholdVerdict {
   maxUtil: number;
   triggeredHardAbort: boolean;
   triggeredFuse: boolean;
   triggeredWarn: boolean;
   summary: string;
-} {
+}
+
+function computeWindowThresholds(
+  windows: WindowEvaluation[],
+  defaults: DefaultsConfig,
+): ThresholdVerdict {
   if (windows.length === 0) {
     return {
       maxUtil: 0,
@@ -281,13 +282,7 @@ function computeWindowThresholds(
 function computeOverageDollarThresholds(
   attributedUsd: number,
   capUsd: number,
-): {
-  maxUtil: number;
-  triggeredHardAbort: boolean;
-  triggeredFuse: boolean;
-  triggeredWarn: boolean;
-  summary: string;
-} {
+): ThresholdVerdict {
   const warnAt = overageSpendWarnUsd(capUsd);
   const fuseAt = overageSpendFuseUsd(capUsd);
   const ratio = capUsd > 0 ? attributedUsd / capUsd : 0;
@@ -316,19 +311,18 @@ export function evaluateHookEvent(
     };
   }
 
-  let lease: LeaseRecord | null = store.getLease(input.leaseId);
-  if (!lease || lease.state === "EXITED") {
+  const foundLease = store.getLease(input.leaseId);
+  if (!foundLease || foundLease.state === "EXITED") {
     return {
       allow: true,
-      leaseState: lease?.state ?? "ACTIVE",
+      leaseState: foundLease?.state ?? "ACTIVE",
       graceRemaining: 0,
       maxUtilization: 0,
     };
   }
 
-  const account: AccountSpec | undefined = config.accounts.find(
-    (a) => a.id === lease!.account_id,
-  );
+  let lease: LeaseRecord = foundLease;
+  const account = config.accounts.find((a) => a.id === lease.account_id);
   if (!account) {
     return {
       allow: true,
@@ -346,13 +340,18 @@ export function evaluateHookEvent(
   const evalCtx = new StoreEvaluationContext(store);
   const windowFilter = modelSpec?.windows;
 
-  const viewBeforeTurn = evaluateAccountQuota(
-    account,
-    config.defaults,
-    evalCtx,
-    nowMs,
-    windowFilter,
-  );
+  const setLeaseState = (
+    state: LeaseState,
+    graceRemaining: number | null = null,
+  ): void => {
+    store.updateLease(lease.lease_id, (l) => {
+      l.state = state;
+      if (graceRemaining !== null) {
+        l.grace_remaining = graceRemaining;
+      }
+      l.heartbeat_at_ms = nowMs;
+    });
+  };
 
   if (
     (input.event === "PostToolUse" || input.event === "Stop") &&
@@ -363,7 +362,13 @@ export function evaluateHookEvent(
       store,
       account,
       lease,
-      quotaView: viewBeforeTurn,
+      quotaView: evaluateAccountQuota(
+        account,
+        config.defaults,
+        evalCtx,
+        nowMs,
+        windowFilter,
+      ),
       transcriptPath: input.transcriptPath,
       nowMs,
     });
@@ -408,11 +413,7 @@ export function evaluateHookEvent(
 
   if (input.event === "PreToolUse") {
     if (nextState === "FUSED") {
-      store.updateLease(lease.lease_id, (l) => {
-        l.state = "FUSED";
-        l.grace_remaining = 0;
-        l.heartbeat_at_ms = nowMs;
-      });
+      setLeaseState("FUSED", 0);
       return {
         allow: false,
         leaseState: "FUSED",
@@ -424,10 +425,7 @@ export function evaluateHookEvent(
 
     if (nextState === "WRAPPING_UP") {
       if (input.category === "self_mcp") {
-        store.updateLease(lease.lease_id, (l) => {
-          l.state = "WRAPPING_UP";
-          l.heartbeat_at_ms = nowMs;
-        });
+        setLeaseState("WRAPPING_UP");
         return {
           allow: true,
           leaseState: "WRAPPING_UP",
@@ -451,10 +449,7 @@ export function evaluateHookEvent(
             };
 
       if (!isHandoffWrite && !gitCheck.ok) {
-        store.updateLease(lease.lease_id, (l) => {
-          l.state = "WRAPPING_UP";
-          l.heartbeat_at_ms = nowMs;
-        });
+        setLeaseState("WRAPPING_UP");
         return {
           allow: false,
           leaseState: "WRAPPING_UP",
@@ -467,11 +462,7 @@ export function evaluateHookEvent(
       const newGrace = Math.max(0, graceRemaining - 1);
       const stateAfterCall: LeaseState =
         newGrace === 0 ? "FUSED" : "WRAPPING_UP";
-      store.updateLease(lease.lease_id, (l) => {
-        l.state = stateAfterCall;
-        l.grace_remaining = newGrace;
-        l.heartbeat_at_ms = nowMs;
-      });
+      setLeaseState(stateAfterCall, newGrace);
       return {
         allow: true,
         leaseState: stateAfterCall,
@@ -482,10 +473,7 @@ export function evaluateHookEvent(
     }
 
     if (nextState === "DRAINING") {
-      store.updateLease(lease.lease_id, (l) => {
-        l.state = "DRAINING";
-        l.heartbeat_at_ms = nowMs;
-      });
+      setLeaseState("DRAINING");
       return {
         allow: true,
         leaseState: "DRAINING",
@@ -495,10 +483,7 @@ export function evaluateHookEvent(
       };
     }
 
-    store.updateLease(lease.lease_id, (l) => {
-      l.state = "ACTIVE";
-      l.heartbeat_at_ms = nowMs;
-    });
+    setLeaseState("ACTIVE");
     return {
       allow: true,
       leaseState: "ACTIVE",
@@ -507,11 +492,7 @@ export function evaluateHookEvent(
     };
   }
 
-  store.updateLease(lease.lease_id, (l) => {
-    l.state = nextState;
-    l.grace_remaining = graceRemaining;
-    l.heartbeat_at_ms = nowMs;
-  });
+  setLeaseState(nextState, graceRemaining);
 
   let notice: string | undefined;
   if (nextState === "DRAINING") {

@@ -47,10 +47,8 @@ function main(): void {
     const input = parseStdinHookPayload(stdinText, explicitEvent);
     const verdict = evaluateHookEvent(config, store, input, paths);
 
-    if (harness === "claude" || harness === "grok" || harness === "agy") {
-      applyHookIo(renderHookOutcome(harness, input, verdict));
-    }
-    process.exit(0);
+    // applyHookIo always exits; unknown harnesses get an empty outcome.
+    applyHookIo(renderHookOutcome(harness, input, verdict));
   } catch (err) {
     applyHookIo(renderHookError(harness, explicitEvent, err));
   }

@@ -26,21 +26,32 @@ export function attributeOverageTurn(params: {
   nowMs?: number;
 }): OverageAttributionResult {
   const now = params.nowMs ?? Date.now();
-  const cap = accountMaxOverageUsd(params.account);
-  if (cap === null || !params.quotaView.inOverageSpendState) {
-    const ledger = loadOverageLedger(params.paths, params.account.id, now);
-    return { attributed_usd: ledger.attributed_usd, turn_recorded: false };
-  }
+  const noTurnRecorded = (): OverageAttributionResult => ({
+    attributed_usd: loadOverageLedger(
+      params.paths,
+      params.account.id,
+      now,
+    ).attributed_usd,
+    turn_recorded: false,
+  });
 
-  if (!params.transcriptPath) {
-    const ledger = loadOverageLedger(params.paths, params.account.id, now);
-    return { attributed_usd: ledger.attributed_usd, turn_recorded: false };
+  const cap = accountMaxOverageUsd(params.account);
+  if (
+    cap === null ||
+    !params.quotaView.inOverageSpendState ||
+    !params.transcriptPath
+  ) {
+    return noTurnRecorded();
   }
 
   const turn = readLatestUsageFromTranscriptSync(params.transcriptPath);
-  if (!turn || params.lease.billed_message_ids.includes(turn.message_id)) {
-    const ledger = loadOverageLedger(params.paths, params.account.id, now);
-    return { attributed_usd: ledger.attributed_usd, turn_recorded: false };
+  // Leases persisted before `billed_message_ids` existed (e.g. read via
+  // `listAllLeases`, which does not backfill) must not throw here.
+  const billedIds = Array.isArray(params.lease.billed_message_ids)
+    ? params.lease.billed_message_ids
+    : [];
+  if (!turn || billedIds.includes(turn.message_id)) {
+    return noTurnRecorded();
   }
 
   const usd = costUsdForUsage(turn.model, turn.usage, params.paths);
@@ -53,6 +64,9 @@ export function attributeOverageTurn(params: {
   });
 
   params.store.updateLease(params.lease.lease_id, (l) => {
+    if (!Array.isArray(l.billed_message_ids)) {
+      l.billed_message_ids = [];
+    }
     l.billed_message_ids.push(turn.message_id);
   });
 
