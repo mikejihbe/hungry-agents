@@ -1,0 +1,179 @@
+export const HARNESS_IDS = ["claude", "grok", "agy", "opencode"] as const;
+export type HarnessId = (typeof HARNESS_IDS)[number];
+
+export const CAPABILITY_TIERS = ["max", "high", "medium", "low"] as const;
+export type CapabilityTier = (typeof CAPABILITY_TIERS)[number];
+
+export const COLLECTOR_KINDS = [
+  "claude-oauth",
+  "grok-stdio",
+  "agy-cli",
+  "local-http",
+  "manual",
+] as const;
+export type CollectorKind = (typeof COLLECTOR_KINDS)[number];
+
+export type WindowKind = "rolling" | "calendar";
+export type WindowPacing = "none" | "corridor";
+
+export interface WindowSpec {
+  id: string;
+  kind: WindowKind;
+  duration_hours: number;
+  anchor_iso?: string;
+  target: number;
+  hard_limit: number;
+  pacing: WindowPacing;
+  burst_allowance: number;
+}
+
+export type TierRole = "primary" | "overflow";
+
+export interface ModelTierSpec {
+  model?: string;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  role: TierRole;
+  windows?: string[];
+  optimistic_turn_cost: number;
+}
+
+export interface CollectorOptions {
+  base_url?: string;
+  bucket_group?: string;
+  timeout_ms?: number;
+  binary?: string;
+}
+
+export interface AccountSpec {
+  id: string;
+  cli: HarnessId;
+  enabled: boolean;
+  overage_capable: boolean;
+  max_concurrency?: number;
+  collector: CollectorKind;
+  collector_options: CollectorOptions;
+  profile_dir?: string;
+  env: Record<string, string>;
+  extra_args: string[];
+  windows: WindowSpec[];
+  models: Partial<Record<CapabilityTier, ModelTierSpec>>;
+}
+
+export interface DefaultsConfig {
+  default_tier: CapabilityTier;
+  warn_watermark: number;
+  fuse_watermark: number;
+  hard_abort_watermark: number;
+  wrap_up_grace_calls: number;
+  probe_interval_sec: number;
+  max_probe_staleness_sec: number;
+  sticky_bonus: number;
+  allow_git_commit_no_verify: boolean;
+}
+
+export interface HungryConfig {
+  version: 1;
+  defaults: DefaultsConfig;
+  accounts: AccountSpec[];
+}
+
+export type ProbeStatus =
+  | "ok"
+  | "auth_err"
+  | "rate_limited"
+  | "unreachable"
+  | "parse_err"
+  | "unsupported";
+
+export interface ProbeSnapshot {
+  id: number;
+  account_id: string;
+  window_id: string;
+  probed_at_ms: number;
+  utilization: number;
+  resets_at_ms: number | null;
+  raw_used: number | null;
+  raw_limit: number | null;
+  status: ProbeStatus;
+  latency_ms: number;
+  error_msg: string | null;
+}
+
+export type LeaseState =
+  | "ACTIVE"
+  | "DRAINING"
+  | "WRAPPING_UP"
+  | "FUSED"
+  | "EXITED";
+
+export interface LeaseRecord {
+  lease_id: string;
+  account_id: string;
+  cli: HarnessId;
+  tier: CapabilityTier;
+  model_id: string | null;
+  pid: number;
+  host: string;
+  worktree_path: string;
+  orca_handle: string | null;
+  state: LeaseState;
+  grace_remaining: number;
+  started_at_ms: number;
+  heartbeat_at_ms: number;
+  ended_at_ms: number | null;
+  exit_code: number | null;
+}
+
+export interface HandoffRecord {
+  handoff_id: string;
+  from_lease_id: string;
+  claimed_by_lease_id: string | null;
+  worktree_path: string;
+  git_head_sha: string | null;
+  handoff_path: string;
+  tier: CapabilityTier;
+  created_at_ms: number;
+  claimed_at_ms: number | null;
+}
+
+export interface WindowEvaluation {
+  window_id: string;
+  probed_utilization: number;
+  optimistic_delta: number;
+  effective_utilization: number;
+  corridor_ceiling: number;
+  hard_limit: number;
+  target: number;
+  resets_at_ms: number;
+  remaining_hours: number;
+  elapsed_fraction: number;
+  probe_age_sec: number | null;
+  probe_status: ProbeStatus | "missing";
+  eligible: boolean;
+  disqualify_reason?: string;
+}
+
+export interface CandidateEvaluation {
+  account_id: string;
+  cli: HarnessId;
+  role: TierRole;
+  tier: CapabilityTier;
+  model_spec: ModelTierSpec;
+  active_leases: number;
+  max_concurrency: number | null;
+  sticky: boolean;
+  eligible: boolean;
+  disqualify_reason?: string;
+  score: number;
+  max_window_ratio: number;
+  windows: WindowEvaluation[];
+}
+
+export interface RoutingResult {
+  decided_at_ms: number;
+  requested_tier: CapabilityTier;
+  requested_cli?: HarnessId;
+  chosen: CandidateEvaluation | null;
+  used_overflow: boolean;
+  candidates: CandidateEvaluation[];
+}
