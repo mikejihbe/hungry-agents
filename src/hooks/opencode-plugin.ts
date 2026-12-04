@@ -39,7 +39,7 @@ export const HungryAgentsOpenCodePlugin = async () => {
               ? args.path
               : undefined,
       };
-      const verdict = evaluateHookEvent(config, store, hookInput);
+      const verdict = evaluateHookEvent(config, store, hookInput, paths);
       if (!verdict.allow) {
         throw new Error(
           verdict.reason ?? "Blocked by hungry-agents quota fuse",
@@ -58,7 +58,7 @@ export const HungryAgentsOpenCodePlugin = async () => {
         event: "PostToolUse",
         leaseId,
         cwd: process.cwd(),
-      });
+      }, paths);
     },
   };
 };

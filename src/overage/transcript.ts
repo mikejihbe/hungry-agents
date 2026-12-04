@@ -1,0 +1,87 @@
+import { createReadStream, readFileSync, statSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { TokenUsageSlice } from "../pricing/types.js";
+
+export interface ParsedTranscriptTurn {
+  message_id: string;
+  model: string;
+  usage: TokenUsageSlice;
+}
+
+function ingestUsageLine(
+  line: string,
+  byId: Map<string, ParsedTranscriptTurn>,
+): void {
+  if (!line.includes('"usage"')) return;
+  let obj: Record<string, unknown>;
+  try {
+    obj = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  const message = obj.message as Record<string, unknown> | undefined;
+  const usage = message?.usage as Record<string, unknown> | undefined;
+  if (!usage) return;
+  const model = String(message?.model ?? "unknown");
+  const messageId = String(message?.id ?? `line-${byId.size}`);
+  byId.set(messageId, {
+    message_id: messageId,
+    model,
+    usage: {
+      input: Number(usage.input_tokens ?? 0),
+      output: Number(usage.output_tokens ?? 0),
+      cache_write: Number(usage.cache_creation_input_tokens ?? 0),
+      cache_read: Number(usage.cache_read_input_tokens ?? 0),
+    },
+  });
+}
+
+/**
+ * Reads the newest assistant usage line from a Claude Code session jsonl.
+ * Streaming rewrites may repeat ids; last occurrence wins.
+ */
+export async function readLatestUsageFromTranscript(
+  transcriptPath: string,
+): Promise<ParsedTranscriptTurn | null> {
+  try {
+    statSync(transcriptPath);
+  } catch {
+    return null;
+  }
+
+  const byId = new Map<string, ParsedTranscriptTurn>();
+  const rl = createInterface({
+    input: createReadStream(transcriptPath),
+    crlfDelay: Infinity,
+  });
+
+  for await (const line of rl) {
+    ingestUsageLine(line, byId);
+  }
+
+  if (byId.size === 0) return null;
+  const keys = [...byId.keys()];
+  return byId.get(keys[keys.length - 1]!) ?? null;
+}
+
+/** Tail scan for hook hot paths — only inspect trailing window of the file. */
+export function readLatestUsageFromTranscriptSync(
+  transcriptPath: string,
+  tailBytes: number = 256_000,
+): ParsedTranscriptTurn | null {
+  try {
+    const st = statSync(transcriptPath);
+    const start = Math.max(0, st.size - tailBytes);
+    const buf = readFileSync(transcriptPath);
+    const chunk = buf.subarray(start).toString("utf8");
+    const byId = new Map<string, ParsedTranscriptTurn>();
+    for (const line of chunk.split("\n")) {
+      ingestUsageLine(line, byId);
+    }
+    if (byId.size === 0) return null;
+    const keys = [...byId.keys()];
+    return byId.get(keys[keys.length - 1]!) ?? null;
+  } catch {
+    return null;
+  }
+}

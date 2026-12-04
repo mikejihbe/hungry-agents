@@ -36,11 +36,15 @@ import {
   CapabilityTier,
   HARNESS_IDS,
   HarnessId,
+  LeaseRecord,
   ModelTierSpec,
   TierRole,
   WindowKind,
   WindowPacing,
 } from "../types.js";
+import { maybeRefreshPricingCatalog } from "../pricing/refresh.js";
+import { loadOverageLedger } from "../overage/ledger.js";
+import { accountMaxOverageUsd } from "../overage/account.js";
 import { mapCliToOrcaAgentId, runDispatch } from "./dispatch.js";
 import { runDoctor } from "./doctor.js";
 import { runInstall, runUninstall } from "./installer.js";
@@ -67,7 +71,7 @@ CLI Policy & Window Configuration:
                                          default-tier, probe-interval, max-staleness, cache-ttl,
                                          cache-bonus, auto-discover-windows, allow-no-verify)
   account set <account> [--enable|--disable] [--no-overage|--allow-overage]
-                        [--hard-limit <pct>] [--target <pct>] [--burst <pct>]
+                        [--max-overage <usd>] [--hard-limit <pct>] [--target <pct>] [--burst <pct>]
                         [--concurrency <n>] [--url <http-url>]
   account window <account> <win-id> [--duration <5h|7d|...>] [--pacing none|corridor]
                                     [--target <pct>] [--hard-limit <pct>] [--burst <pct>]
@@ -141,6 +145,10 @@ async function runCli(): Promise<void> {
   }
 
   const paths = resolveHungryPaths();
+
+  if (subcmd !== "help" && subcmd !== "-h" && subcmd !== "--help") {
+    await maybeRefreshPricingCatalog(paths);
+  }
 
   if (subcmd === "init") {
     const { values } = parseArgs({
@@ -587,6 +595,7 @@ async function runCli(): Promise<void> {
           disable: { type: "boolean", default: false },
           "no-overage": { type: "boolean", default: false },
           "allow-overage": { type: "boolean", default: false },
+          "max-overage": { type: "string" },
           "hard-limit": { type: "string" },
           target: { type: "string" },
           burst: { type: "string" },
@@ -606,6 +615,14 @@ async function runCli(): Promise<void> {
       if (values.disable) acct.enabled = false;
       if (values["no-overage"]) acct.overage_capable = true;
       if (values["allow-overage"]) acct.overage_capable = false;
+      if (values["max-overage"] !== undefined) {
+        const raw = String(values["max-overage"]).trim().replace(/^\$/, "");
+        const usd = Number(raw);
+        if (!Number.isFinite(usd) || usd < 0) {
+          throw new Error(`--max-overage must be a non-negative dollar amount`);
+        }
+        acct.max_overage_usd = usd === 0 ? null : usd;
+      }
       if (values.concurrency !== undefined) {
         acct.max_concurrency = Number(values.concurrency);
       }
@@ -960,11 +977,19 @@ async function runCli(): Promise<void> {
         acct.windows.length === 0
           ? store.getWindowQuote(acct.id, "__health__")
           : null;
+      const maxOverage = accountMaxOverageUsd(acct);
+      const overageLedger =
+        maxOverage !== null
+          ? loadOverageLedger(paths, acct.id, nowMs)
+          : null;
       return {
         id: acct.id,
         cli: acct.cli,
         enabled: acct.enabled,
         overage_capable: acct.overage_capable,
+        max_overage_usd: maxOverage,
+        overage_attributed_usd: overageLedger?.attributed_usd ?? null,
+        overage_period: overageLedger?.period ?? null,
         active_leases: leases.length,
         max_concurrency: acct.max_concurrency ?? null,
         local_health: healthSnap?.status ?? null,
@@ -987,12 +1012,16 @@ async function runCli(): Promise<void> {
 
     for (const r of rows) {
       const capTag = r.overage_capable ? "HARD-CAP(no-overage)" : "SOFT-CAP";
+      const overageTag =
+        r.max_overage_usd !== null
+          ? `paid-overflow=$${(r.overage_attributed_usd ?? 0).toFixed(2)}/$${r.max_overage_usd.toFixed(0)} (${r.overage_period ?? "?"})`
+          : "paid-overflow=off";
       const leaseTag =
         r.max_concurrency !== null
           ? `leases=${r.active_leases}/${r.max_concurrency}`
           : `leases=${r.active_leases}`;
       process.stdout.write(
-        `${r.enabled ? "*" : "-"} ${r.id} [${r.cli}]  ${capTag}  ${leaseTag}  tiers=${r.tiers.join(",")}\n`,
+        `${r.enabled ? "*" : "-"} ${r.id} [${r.cli}]  ${capTag}  ${overageTag}  ${leaseTag}  tiers=${r.tiers.join(",")}\n`,
       );
       if (r.windows.length === 0) {
         process.stdout.write(
@@ -1204,7 +1233,7 @@ async function runCli(): Promise<void> {
       const acct = config.accounts.find(
         (a) => a.id === routing.chosen!.account_id,
       )!;
-      const dummyLease = {
+      const dummyLease: LeaseRecord = {
         lease_id: "dry-run-lease",
         parent_lease_id: null,
         account_id: acct.id,
@@ -1224,6 +1253,7 @@ async function runCli(): Promise<void> {
         estimated_cached_tokens: 0,
         handoff_path: null,
         handoff_claimed_by: null,
+        billed_message_ids: [],
         turns: [],
       };
       const launch = prepareSessionLaunchConfig({

@@ -230,6 +230,7 @@ export function buildDefaultAccountSpec(params: {
       cli: "opencode",
       enabled: true,
       overage_capable: false,
+      max_overage_usd: null,
       max_concurrency: params.maxConcurrency ?? 2,
       collector: "local-http",
       collector_options: {
@@ -268,6 +269,7 @@ export function buildDefaultAccountSpec(params: {
     cli: params.cli,
     enabled: true,
     overage_capable: overageCapable,
+    max_overage_usd: null,
     max_concurrency: params.maxConcurrency,
     collector,
     collector_options: params.baseUrl ? { base_url: params.baseUrl } : {},

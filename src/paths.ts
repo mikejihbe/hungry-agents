@@ -12,6 +12,8 @@ export interface HungryPaths {
   quotasDir: string;
   leasesDir: string;
   handoffsDir: string;
+  overageDir: string;
+  pricingCacheFile: string;
   installManifestFile: string;
   daemonLogFile: string;
 }
@@ -98,6 +100,8 @@ export function resolveHungryPaths(
     quotasDir: join(stateDir, "quotas"),
     leasesDir: join(stateDir, "leases"),
     handoffsDir: join(stateDir, "handoffs"),
+    overageDir: join(stateDir, "overage"),
+    pricingCacheFile: join(stateDir, "pricing-cache.json"),
     installManifestFile: join(stateDir, "install-manifest.json"),
     daemonLogFile: join(stateDir, "poller.log"),
   };

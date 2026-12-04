@@ -132,6 +132,10 @@ export function parseStdinHookPayload(
   const cwd = (obj.cwd as string | undefined) ?? process.cwd();
   const leaseId = env.HUNGRY_AGENTS_LEASE_ID ?? null;
 
+  const transcriptPath =
+    (obj.transcript_path as string | undefined) ??
+    (obj.transcriptPath as string | undefined);
+
   return {
     event,
     leaseId,
@@ -140,6 +144,10 @@ export function parseStdinHookPayload(
     category: classified.category,
     shellCommand: classified.shellCommand,
     targetPath: classified.targetPath,
+    transcriptPath:
+      typeof transcriptPath === "string" && transcriptPath.trim() !== ""
+        ? transcriptPath.trim()
+        : undefined,
   };
 }
 
@@ -182,7 +190,7 @@ function main(): void {
     const config = loadConfig(paths);
     const store = new FsStateStore(paths);
     const input = parseStdinHookPayload(stdinText, explicitEvent);
-    const verdict = evaluateHookEvent(config, store, input);
+    const verdict = evaluateHookEvent(config, store, input, paths);
 
     if (harness === "claude") {
       if (input.event === "PreToolUse" && !verdict.allow) {

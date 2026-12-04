@@ -92,6 +92,7 @@ export class FsStateStore {
     mkdirSync(this.paths.quotasDir, { recursive: true });
     mkdirSync(this.paths.leasesDir, { recursive: true });
     mkdirSync(this.paths.handoffsDir, { recursive: true });
+    mkdirSync(this.paths.overageDir, { recursive: true });
   }
 
   private quotaFilePath(accountId: string): string {
@@ -187,6 +188,7 @@ export class FsStateStore {
       estimated_cached_tokens: 0,
       handoff_path: null,
       handoff_claimed_by: null,
+      billed_message_ids: [],
       turns: [],
     };
     atomicWriteJson(this.leaseFilePath(leaseId), record);
@@ -194,7 +196,12 @@ export class FsStateStore {
   }
 
   getLease(leaseId: string): LeaseRecord | null {
-    return safeReadJson<LeaseRecord>(this.leaseFilePath(leaseId));
+    const lease = safeReadJson<LeaseRecord>(this.leaseFilePath(leaseId));
+    if (!lease) return null;
+    if (!Array.isArray(lease.billed_message_ids)) {
+      lease.billed_message_ids = [];
+    }
+    return lease;
   }
 
   saveLease(record: LeaseRecord): void {
