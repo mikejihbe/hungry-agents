@@ -6,7 +6,11 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expandTilde } from "../paths.js";
 import { AccountSpec, ProbeStatus } from "../types.js";
-import type { CollectedWindowReading, CollectorRunResult } from "./types.js";
+import type {
+  CollectedWindowReading,
+  CollectorRunResult,
+  DiscoveredWindowMeta,
+} from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -28,10 +32,12 @@ interface AnthropicUsageResponse {
   seven_day?: AnthropicWindowPayload | null;
   seven_day_opus?: AnthropicWindowPayload | null;
   seven_day_sonnet?: AnthropicWindowPayload | null;
+  seven_day_fable?: AnthropicWindowPayload | null;
   extra_usage?: {
     is_enabled?: boolean;
     utilization?: number | null;
   } | null;
+  [key: string]: unknown;
 }
 
 export function computeClaudeKeychainServiceName(
@@ -56,7 +62,6 @@ function extractTokenFromJson(rawText: string): string | null {
     const tok = parsed?.claudeAiOauth?.accessToken ?? parsed?.accessToken;
     return typeof tok === "string" && tok.length > 0 ? tok : null;
   } catch {
-    // Handle raw bearer token string if stored directly
     const trimmed = rawText.trim();
     return trimmed.startsWith("sk-ant-") ? trimmed : null;
   }
@@ -67,7 +72,6 @@ export async function resolveClaudeOAuthToken(
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
 ): Promise<{ token: string | null; source: string }> {
-  // 1. Explicit env override
   const envToken =
     account.env.CLAUDE_CODE_OAUTH_TOKEN ?? process.env.CLAUDE_CODE_OAUTH_TOKEN;
   if (envToken) {
@@ -84,14 +88,12 @@ export async function resolveClaudeOAuthToken(
     ),
   );
 
-  // 2. .credentials.json inside the profile's CLAUDE_CONFIG_DIR (Linux, Windows, macOS fallback)
   const credFile = join(configDir, ".credentials.json");
   if (existsSync(credFile)) {
     const tok = extractTokenFromJson(readFileSync(credFile, "utf8"));
     if (tok) return { token: tok, source: `file:${credFile}` };
   }
 
-  // 3. macOS Keychain (derived per CLAUDE_CONFIG_DIR)
   if (platform === "darwin") {
     const service = computeClaudeKeychainServiceName(configDir, home);
     try {
@@ -103,11 +105,125 @@ export async function resolveClaudeOAuthToken(
       const tok = extractTokenFromJson(stdout);
       if (tok) return { token: tok, source: `keychain:${service}` };
     } catch {
-      // Keychain entry does not exist for this profile yet
+      // Keychain entry missing for this profile
     }
   }
 
   return { token: null, source: `missing(${configDir})` };
+}
+
+const KNOWN_CLAUDE_BUCKETS: Array<{
+  jsonKey: string;
+  canonicalId: string;
+  durationHours: number;
+  alwaysRegister: boolean;
+}> = [
+  { jsonKey: "five_hour", canonicalId: "5h", durationHours: 5, alwaysRegister: true },
+  { jsonKey: "seven_day", canonicalId: "7d", durationHours: 168, alwaysRegister: true },
+  { jsonKey: "seven_day_fable", canonicalId: "7d-fable", durationHours: 168, alwaysRegister: false },
+  { jsonKey: "seven_day_opus", canonicalId: "7d-opus", durationHours: 168, alwaysRegister: false },
+  { jsonKey: "seven_day_sonnet", canonicalId: "7d-sonnet", durationHours: 168, alwaysRegister: false },
+];
+
+export function parseAnthropicUsageBody(
+  body: AnthropicUsageResponse,
+  account: AccountSpec,
+): {
+  readings: CollectedWindowReading[];
+  discovered: DiscoveredWindowMeta[];
+  extraUsageEnabled: boolean | null;
+} {
+  const extraUsageEnabled =
+    typeof body.extra_usage?.is_enabled === "boolean"
+      ? body.extra_usage.is_enabled
+      : null;
+
+  const normalizedBuckets = new Map<
+    string,
+    { util: number; resetsAtMs: number | null; rawPct: number; durationHours: number }
+  >();
+  const discovered: DiscoveredWindowMeta[] = [];
+
+  for (const def of KNOWN_CLAUDE_BUCKETS) {
+    const rawVal = body[def.jsonKey] as AnthropicWindowPayload | null | undefined;
+    if (rawVal === undefined) continue;
+    if (rawVal === null) {
+      normalizedBuckets.set(def.canonicalId, {
+        util: 0,
+        resetsAtMs: null,
+        rawPct: 0,
+        durationHours: def.durationHours,
+      });
+      if (def.alwaysRegister) {
+        discovered.push({
+          id: def.canonicalId,
+          duration_hours: def.durationHours,
+          utilization: 0,
+          resets_at_ms: null,
+          always_register: true,
+        });
+      }
+      continue;
+    }
+
+    const rawPct = Number(rawVal.utilization ?? 0);
+    const util = Math.max(0, rawPct / 100.0);
+    const parsedReset = rawVal.resets_at ? Date.parse(rawVal.resets_at) : NaN;
+    const resetsAtMs =
+      Number.isNaN(parsedReset) || parsedReset <= 0 ? null : parsedReset;
+
+    normalizedBuckets.set(def.canonicalId, {
+      util,
+      resetsAtMs,
+      rawPct,
+      durationHours: def.durationHours,
+    });
+    normalizedBuckets.set(def.jsonKey, {
+      util,
+      resetsAtMs,
+      rawPct,
+      durationHours: def.durationHours,
+    });
+    discovered.push({
+      id: def.canonicalId,
+      duration_hours: def.durationHours,
+      utilization: util,
+      resets_at_ms: resetsAtMs,
+      always_register: true,
+    });
+  }
+
+  // Emit readings for all configured windows PLUS any active discovered sub-windows
+  const targetWinIds = new Set<string>([
+    ...account.windows.map((w) => w.id),
+    ...discovered.map((d) => d.id),
+  ]);
+
+  const readings: CollectedWindowReading[] = [];
+  for (const wid of targetWinIds) {
+    const b = normalizedBuckets.get(wid);
+    if (!b) {
+      readings.push({
+        window_id: wid,
+        status: "parse_err",
+        utilization: 0,
+        resets_at_ms: null,
+        error_msg: `Window "${wid}" not present in Claude OAuth usage response`,
+      });
+      continue;
+    }
+    readings.push({
+      window_id: wid,
+      status: "ok",
+      utilization: b.util,
+      resets_at_ms: b.resetsAtMs,
+      duration_hours_hint: b.durationHours,
+      raw_used: b.rawPct,
+      raw_limit: 100,
+    });
+  }
+
+  return { readings, discovered, extraUsageEnabled };
 }
 
 export async function collectClaudeQuota(
@@ -121,7 +237,7 @@ export async function collectClaudeQuota(
       ok: false,
       status: "auth_err",
       latency_ms: Date.now() - start,
-      error_msg: `No Claude OAuth credentials found for "${account.id}" (${source}). Authenticate via: hungry-agents login ${account.id}`,
+      error_msg: `No Claude OAuth credentials for "${account.id}" (${source}). Run: hungry-agents login claude ${account.id.split(":")[1] ?? ""}`.trim(),
       readings: [],
     };
   }
@@ -150,7 +266,7 @@ export async function collectClaudeQuota(
         ok: false,
         status: "auth_err",
         latency_ms: latency,
-        error_msg: `Anthropic usage endpoint returned HTTP ${res.status} (re-run: hungry-agents login ${account.id})`,
+        error_msg: `Anthropic usage endpoint returned HTTP ${res.status}`,
         readings: [],
       };
     }
@@ -176,59 +292,10 @@ export async function collectClaudeQuota(
     }
 
     const body = (await res.json()) as AnthropicUsageResponse;
-    const bucketMap: Record<string, AnthropicWindowPayload | null | undefined> = {
-      "5h": body.five_hour,
-      five_hour: body.five_hour,
-      "7d": body.seven_day,
-      seven_day: body.seven_day,
-      "7d-opus": body.seven_day_opus,
-      seven_day_opus: body.seven_day_opus,
-      "7d-sonnet": body.seven_day_sonnet,
-      seven_day_sonnet: body.seven_day_sonnet,
-    };
-
-    const readings: CollectedWindowReading[] = [];
-    for (const winSpec of account.windows) {
-      const payload = bucketMap[winSpec.id];
-      if (payload === undefined) {
-        readings.push({
-          window_id: winSpec.id,
-          status: "parse_err",
-          utilization: 0,
-          resets_at_ms: null,
-          error_msg: `Window "${winSpec.id}" not mapped in Claude OAuth usage response (supported: 5h, 7d, 7d-opus, 7d-sonnet)`,
-        });
-        continue;
-      }
-
-      if (payload === null) {
-        // Null bucket on Anthropic means 0% consumed so far in this rolling window
-        readings.push({
-          window_id: winSpec.id,
-          status: "ok",
-          utilization: 0,
-          resets_at_ms: null,
-          raw_used: 0,
-          raw_limit: 100,
-        });
-        continue;
-      }
-
-      const rawPct = Number(payload.utilization ?? 0);
-      const util = Math.max(0, rawPct / 100.0);
-      const parsedReset = payload.resets_at ? Date.parse(payload.resets_at) : NaN;
-      const resetsAtMs =
-        Number.isNaN(parsedReset) || parsedReset <= 0 ? null : parsedReset;
-
-      readings.push({
-        window_id: winSpec.id,
-        status: "ok",
-        utilization: util,
-        resets_at_ms: resetsAtMs,
-        raw_used: rawPct,
-        raw_limit: 100,
-      });
-    }
+    const { readings, discovered, extraUsageEnabled } = parseAnthropicUsageBody(
+      body,
+      account,
+    );
 
     const allOk = readings.every((r) => r.status === "ok");
     const firstErr = readings.find((r) => r.status !== "ok");
@@ -238,16 +305,13 @@ export async function collectClaudeQuota(
       status: (allOk ? "ok" : firstErr?.status ?? "parse_err") as ProbeStatus,
       latency_ms: latency,
       error_msg: firstErr?.error_msg ?? null,
+      extra_usage_enabled: extraUsageEnabled,
+      discovered_windows: discovered,
       readings,
       debug_payload: {
         token_source: source,
-        extra_usage_enabled: body.extra_usage?.is_enabled ?? null,
-        buckets: {
-          five_hour: body.five_hour ?? null,
-          seven_day: body.seven_day ?? null,
-          seven_day_opus: body.seven_day_opus ?? null,
-          seven_day_sonnet: body.seven_day_sonnet ?? null,
-        },
+        extra_usage_enabled: extraUsageEnabled,
+        discovered_windows: discovered.map((d) => d.id),
       },
     };
   } catch (err) {

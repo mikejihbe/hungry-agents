@@ -1,5 +1,5 @@
-import { basename, normalize } from "node:path";
-import { StateStore } from "../db/store.js";
+import { basename, normalize, resolve } from "node:path";
+import { FsStateStore } from "../state/fs-store.js";
 import {
   AccountSpec,
   DefaultsConfig,
@@ -50,21 +50,23 @@ const ALLOWED_GIT_SUBCOMMANDS = new Set([
   "commit",
 ]);
 
-export function isHandoffFilePath(targetPath: string | undefined): boolean {
+export function isAllowedHandoffTargetPath(
+  targetPath: string | undefined,
+  cwd: string,
+  expectedLeaseHandoffFile: string,
+): boolean {
   if (!targetPath) return false;
+  const resolvedTarget = resolve(cwd, targetPath);
+  if (resolvedTarget === resolve(expectedLeaseHandoffFile)) {
+    return true;
+  }
   const norm = normalize(targetPath).replace(/\\/g, "/");
   return (
-    norm.endsWith("/.hungry-agents/handoff.md") ||
-    norm === ".hungry-agents/handoff.md" ||
+    norm.includes("/handoffs/") && norm.endsWith(".md") ||
     basename(norm).toLowerCase() === "handoff.md"
   );
 }
 
-/**
- * Strictly validates that a shell command during WRAPPING_UP only invokes safe
- * local git inspection/staging/commit/stash operations (and no test runners,
- * pushes, subshells, pipes, or arbitrary binaries).
- */
 export function isSafeWrapUpShellCommand(
   command: string | undefined,
   allowNoVerify: boolean,
@@ -73,7 +75,6 @@ export function isSafeWrapUpShellCommand(
     return { ok: false, reason: "empty shell command" };
   }
 
-  // Disallow command substitution, backgrounding, pipes, or file redirections in wrap-up mode
   if (/[`$|<>]|(?<!&)&(?!&)/.test(command)) {
     return {
       ok: false,
@@ -82,7 +83,6 @@ export function isSafeWrapUpShellCommand(
     };
   }
 
-  // Split chained statements on &&, ||, or ; outside quotes
   const segments = splitShellChain(command);
   if (segments.length === 0) {
     return { ok: false, reason: "could not parse shell command" };
@@ -92,7 +92,6 @@ export function isSafeWrapUpShellCommand(
     const tokens = tokenizeShellWords(rawSeg);
     if (tokens.length === 0) continue;
 
-    // Allow optional leading `cd <dir>` before git commands
     if (tokens[0] === "cd" && tokens.length <= 2) {
       continue;
     }
@@ -100,15 +99,19 @@ export function isSafeWrapUpShellCommand(
     if (tokens[0] !== "git") {
       return {
         ok: false,
-        reason: `command "${tokens[0]}" is blocked at 90% quota; only git status/diff/add/commit/stash and handoff.md writes are allowed`,
+        reason: `command "${tokens[0]}" is blocked at 90% quota; only git status/diff/add/commit/stash and checkpoint_handoff are allowed`,
       };
     }
 
-    // Skip global git flags like `-C <dir>` or `--no-pager`
     let idx = 1;
     while (idx < tokens.length && tokens[idx]!.startsWith("-")) {
       const flag = tokens[idx]!;
-      if (flag === "-C" || flag === "-c" || flag === "--git-dir" || flag === "--work-tree") {
+      if (
+        flag === "-C" ||
+        flag === "-c" ||
+        flag === "--git-dir" ||
+        flag === "--work-tree"
+      ) {
         idx += 2;
       } else {
         idx += 1;
@@ -149,9 +152,7 @@ function splitShellChain(cmd: string): string[] {
         i++;
         continue;
       }
-      if (ch === quote) {
-        quote = null;
-      }
+      if (ch === quote) quote = null;
       cur += ch;
       continue;
     }
@@ -189,11 +190,8 @@ function tokenizeShellWords(seg: string): string[] {
         i++;
         continue;
       }
-      if (ch === quote) {
-        quote = null;
-      } else {
-        cur += ch;
-      }
+      if (ch === quote) quote = null;
+      else cur += ch;
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -254,15 +252,9 @@ function computeWindowThresholds(
       maxUtil = w.effective_utilization;
       hottestSummary = `${w.window_id}=${(w.effective_utilization * 100).toFixed(1)}%/${(fuseAt * 100).toFixed(0)}%`;
     }
-    if (w.effective_utilization >= abortAt) {
-      triggeredHardAbort = true;
-    }
-    if (w.effective_utilization >= fuseAt) {
-      triggeredFuse = true;
-    }
-    if (w.effective_utilization >= warnAt) {
-      triggeredWarn = true;
-    }
+    if (w.effective_utilization >= abortAt) triggeredHardAbort = true;
+    if (w.effective_utilization >= fuseAt) triggeredFuse = true;
+    if (w.effective_utilization >= warnAt) triggeredWarn = true;
   }
 
   return {
@@ -276,7 +268,7 @@ function computeWindowThresholds(
 
 export function evaluateHookEvent(
   config: HungryConfig,
-  store: StateStore,
+  store: FsStateStore,
   input: NormalizedHookInput,
   nowMs: number = Date.now(),
 ): HookVerdict {
@@ -289,7 +281,7 @@ export function evaluateHookEvent(
     };
   }
 
-  const lease: LeaseRecord | null = store.getLease(input.leaseId);
+  let lease: LeaseRecord | null = store.getLease(input.leaseId);
   if (!lease || lease.state === "EXITED") {
     return {
       allow: true,
@@ -300,7 +292,7 @@ export function evaluateHookEvent(
   }
 
   const account: AccountSpec | undefined = config.accounts.find(
-    (a) => a.id === lease.account_id,
+    (a) => a.id === lease!.account_id,
   );
   if (!account) {
     return {
@@ -314,29 +306,20 @@ export function evaluateHookEvent(
   const modelSpec = account.models[lease.tier];
   const activeWinIds =
     modelSpec?.windows ?? account.windows.map((w) => w.id);
+  const handoffTarget = store.handoffFilePath(lease.lease_id);
 
-  // On PostToolUse or Stop, increment optimistic turn delta before re-evaluating thresholds
-  if (input.event === "PostToolUse" && modelSpec && modelSpec.optimistic_turn_cost > 0) {
-    // Charge fractional per-tool-step optimistic burn (half a full turn per tool invocation)
-    store.recordOptimisticTurn({
+  if (
+    (input.event === "PostToolUse" || input.event === "Stop") &&
+    modelSpec
+  ) {
+    const updated = store.recordOptimisticTurnOnLease({
       lease_id: lease.lease_id,
-      account_id: account.id,
       window_ids: activeWinIds,
-      tier: lease.tier,
-      model_id: lease.model_id,
       delta_utilization: modelSpec.optimistic_turn_cost * 0.5,
+      est_tokens: input.event === "Stop" ? 8000 : 4000,
       now_ms: nowMs,
     });
-  } else if (input.event === "Stop" && modelSpec && modelSpec.optimistic_turn_cost > 0) {
-    store.recordOptimisticTurn({
-      lease_id: lease.lease_id,
-      account_id: account.id,
-      window_ids: activeWinIds,
-      tier: lease.tier,
-      model_id: lease.model_id,
-      delta_utilization: modelSpec.optimistic_turn_cost * 0.5,
-      now_ms: nowMs,
-    });
+    if (updated) lease = updated;
   }
 
   const windows = evaluateAccountWindows(
@@ -362,25 +345,25 @@ export function evaluateHookEvent(
 
   if (input.event === "PreToolUse") {
     if (nextState === "FUSED") {
-      store.updateLeaseState(lease.lease_id, "FUSED", {
-        grace_remaining: 0,
-        now_ms: nowMs,
+      store.updateLease(lease.lease_id, (l) => {
+        l.state = "FUSED";
+        l.grace_remaining = 0;
+        l.heartbeat_at_ms = nowMs;
       });
       return {
         allow: false,
         leaseState: "FUSED",
         graceRemaining: 0,
         maxUtilization: thresholds.maxUtil,
-        reason: `[hungry-agents] Quota fuse exhausted on ${account.id} (${thresholds.summary}). All tools are now blocked to prevent overage. End your turn immediately; the outer wrapper will preserve your handoff state.`,
+        reason: `[hungry-agents] Quota fuse exhausted on ${account.id} (${thresholds.summary}). All tools are now blocked to prevent overage. End your turn immediately; the outer wrapper will save your per-lease handoff (${handoffTarget}).`,
       };
     }
 
     if (nextState === "WRAPPING_UP") {
-      // Allow self MCP tools without consuming wrap-up grace
       if (input.category === "self_mcp") {
-        store.updateLeaseState(lease.lease_id, "WRAPPING_UP", {
-          grace_remaining: graceRemaining,
-          now_ms: nowMs,
+        store.updateLease(lease.lease_id, (l) => {
+          l.state = "WRAPPING_UP";
+          l.heartbeat_at_ms = nowMs;
         });
         return {
           allow: true,
@@ -391,57 +374,68 @@ export function evaluateHookEvent(
       }
 
       const isHandoffWrite =
-        input.category === "write" && isHandoffFilePath(input.targetPath);
+        input.category === "write" &&
+        isAllowedHandoffTargetPath(input.targetPath, input.cwd, handoffTarget);
       const gitCheck =
         input.category === "shell"
           ? isSafeWrapUpShellCommand(
               input.shellCommand,
               config.defaults.allow_git_commit_no_verify,
             )
-          : { ok: false, reason: `tool category "${input.category}" is blocked during quota wrap-up` };
+          : {
+              ok: false,
+              reason: `tool category "${input.category}" is blocked during quota wrap-up`,
+            };
 
       if (!isHandoffWrite && !gitCheck.ok) {
-        store.updateLeaseState(lease.lease_id, "WRAPPING_UP", {
-          grace_remaining: graceRemaining,
-          now_ms: nowMs,
+        store.updateLease(lease.lease_id, (l) => {
+          l.state = "WRAPPING_UP";
+          l.heartbeat_at_ms = nowMs;
         });
         return {
           allow: false,
           leaseState: "WRAPPING_UP",
           graceRemaining,
           maxUtilization: thresholds.maxUtil,
-          reason: `[hungry-agents] Quota at ceiling on ${account.id} (${thresholds.summary}; ${graceRemaining} wrap-up call(s) remaining). Blocked: ${gitCheck.reason}. Allowed wrap-up actions ONLY: git status/diff/add/commit/stash and writing .hungry-agents/handoff.md, then stop.`,
+          reason: `[hungry-agents] Quota at ceiling on ${account.id} (${thresholds.summary}; ${graceRemaining} wrap-up call(s) remaining). Blocked: ${gitCheck.reason}. Allowed wrap-up actions ONLY: git status/diff/add/commit/stash, checkpoint_handoff MCP tool, or writing ${handoffTarget}.`,
         };
       }
 
       const newGrace = Math.max(0, graceRemaining - 1);
       const stateAfterCall: LeaseState =
         newGrace === 0 ? "FUSED" : "WRAPPING_UP";
-      store.updateLeaseState(lease.lease_id, stateAfterCall, {
-        grace_remaining: newGrace,
-        now_ms: nowMs,
+      store.updateLease(lease.lease_id, (l) => {
+        l.state = stateAfterCall;
+        l.grace_remaining = newGrace;
+        l.heartbeat_at_ms = nowMs;
       });
       return {
         allow: true,
         leaseState: stateAfterCall,
         graceRemaining: newGrace,
         maxUtilization: thresholds.maxUtil,
-        systemNotice: `[hungry-agents] Wrap-up call permitted (${newGrace} remaining on ${account.id}). Finish committing/stashing and writing .hungry-agents/handoff.md, then stop.`,
+        systemNotice: `[hungry-agents] Wrap-up call permitted (${newGrace} remaining on ${account.id}). Finish committing/stashing and call checkpoint_handoff (or write ${handoffTarget}), then stop.`,
       };
     }
 
     if (nextState === "DRAINING") {
-      store.updateLeaseState(lease.lease_id, "DRAINING", { now_ms: nowMs });
+      store.updateLease(lease.lease_id, (l) => {
+        l.state = "DRAINING";
+        l.heartbeat_at_ms = nowMs;
+      });
       return {
         allow: true,
         leaseState: "DRAINING",
         graceRemaining,
         maxUtilization: thresholds.maxUtil,
-        systemNotice: `[hungry-agents] Warning: ${account.id} reached drain watermark (${thresholds.summary}). Complete your current atomic edit, run at most one narrow verification command, git add/commit or stash cleanly, write .hungry-agents/handoff.md, and end your session.`,
+        systemNotice: `[hungry-agents] Warning: ${account.id} reached drain watermark (${thresholds.summary}). Complete your current atomic edit, git add/commit or stash cleanly, call checkpoint_handoff (or write ${handoffTarget}), and end your session.`,
       };
     }
 
-    store.updateLeaseState(lease.lease_id, "ACTIVE", { now_ms: nowMs });
+    store.updateLease(lease.lease_id, (l) => {
+      l.state = "ACTIVE";
+      l.heartbeat_at_ms = nowMs;
+    });
     return {
       allow: true,
       leaseState: "ACTIVE",
@@ -450,17 +444,17 @@ export function evaluateHookEvent(
     };
   }
 
-  // PostToolUse / Stop / SessionStart state sync
-  store.updateLeaseState(lease.lease_id, nextState, {
-    grace_remaining: graceRemaining,
-    now_ms: nowMs,
+  store.updateLease(lease.lease_id, (l) => {
+    l.state = nextState;
+    l.grace_remaining = graceRemaining;
+    l.heartbeat_at_ms = nowMs;
   });
 
   let notice: string | undefined;
   if (nextState === "DRAINING") {
-    notice = `[hungry-agents] Account ${account.id} is draining (${thresholds.summary}). Wrap up current step, commit/stash, write .hungry-agents/handoff.md, and stop before 90%.`;
+    notice = `[hungry-agents] Account ${account.id} is draining (${thresholds.summary}). Wrap up current step, commit/stash, call checkpoint_handoff (or write ${handoffTarget}), and stop before 90%.`;
   } else if (nextState === "WRAPPING_UP") {
-    notice = `[hungry-agents] Account ${account.id} hit fuse watermark (${thresholds.summary}). Only git status/diff/add/commit/stash and writing .hungry-agents/handoff.md are permitted (${graceRemaining} calls left).`;
+    notice = `[hungry-agents] Account ${account.id} hit fuse watermark (${thresholds.summary}). Only git status/diff/add/commit/stash and checkpoint_handoff / ${handoffTarget} are permitted (${graceRemaining} calls left).`;
   } else if (nextState === "FUSED") {
     notice = `[hungry-agents] Account ${account.id} is FUSED (${thresholds.summary}). Stop immediately so hungry-agents can roll work over to the next account.`;
   }

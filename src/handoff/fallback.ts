@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { StateStore } from "../db/store.js";
-import { HandoffRecord, LeaseRecord } from "../types.js";
+import { dirname } from "node:path";
+import { FsStateStore } from "../state/fs-store.js";
+import { LeaseRecord } from "../types.js";
 
 function safeGitOutput(cwd: string, args: string[]): string | null {
   try {
@@ -17,18 +17,18 @@ function safeGitOutput(cwd: string, args: string[]): string | null {
   }
 }
 
-export function getHandoffPathForWorktree(worktreePath: string): string {
-  return join(worktreePath, ".hungry-agents", "handoff.md");
-}
-
+/**
+ * Writes a collision-free per-lease handoff file at `$XDG_STATE_HOME/hungry-agents/handoffs/<lease-id>.md`
+ * so concurrent leases in the same worktree never overwrite each other and git worktrees stay clean.
+ */
 export function writeExplicitHandoff(params: {
-  store: StateStore;
+  store: FsStateStore;
   lease: LeaseRecord;
   summaryMarkdown: string;
   nowMs?: number;
-}): HandoffRecord {
+}): { handoffPath: string } {
   const now = params.nowMs ?? Date.now();
-  const handoffPath = getHandoffPathForWorktree(params.lease.worktree_path);
+  const handoffPath = params.store.handoffFilePath(params.lease.lease_id);
   mkdirSync(dirname(handoffPath), { recursive: true });
 
   const headSha = safeGitOutput(params.lease.worktree_path, [
@@ -43,8 +43,9 @@ export function writeExplicitHandoff(params: {
 
   const doc = `# Agent Quota Rollover Handoff
 
-- **From Account:** \`${params.lease.account_id}\` (\`${params.lease.cli}\`, tier \`${params.lease.tier}\`)
 - **Lease ID:** \`${params.lease.lease_id}\`
+- **From Account:** \`${params.lease.account_id}\` (\`${params.lease.cli}\`, tier \`${params.lease.tier}\`)
+- **Worktree:** \`${params.lease.worktree_path}\`
 - **Created At:** ${new Date(now).toISOString()}
 - **Git HEAD:** \`${headSha ?? "not-a-git-repo"}\`
 
@@ -60,25 +61,22 @@ ${gitStatus && gitStatus.length > 0 ? gitStatus : "(clean working tree)"}
 `;
 
   writeFileSync(handoffPath, doc, "utf8");
-  return params.store.registerHandoff({
-    from_lease_id: params.lease.lease_id,
-    worktree_path: params.lease.worktree_path,
-    git_head_sha: headSha,
-    handoff_path: handoffPath,
-    tier: params.lease.tier,
-    now_ms: now,
+  params.store.updateLease(params.lease.lease_id, (l) => {
+    l.handoff_path = handoffPath;
+    l.heartbeat_at_ms = now;
   });
+  return { handoffPath };
 }
 
 /**
  * Zero-token fallback invoked by the outer shim when a session exits in
- * DRAINING / WRAPPING_UP / FUSED state without having written a fresh handoff.md.
+ * DRAINING / WRAPPING_UP / FUSED state without having written its per-lease handoff file.
  */
 export function ensureFallbackHandoffOnExit(
-  store: StateStore,
+  store: FsStateStore,
   lease: LeaseRecord,
   nowMs: number = Date.now(),
-): HandoffRecord | null {
+): string | null {
   if (
     lease.state !== "DRAINING" &&
     lease.state !== "WRAPPING_UP" &&
@@ -87,30 +85,12 @@ export function ensureFallbackHandoffOnExit(
     return null;
   }
 
-  const handoffPath = getHandoffPathForWorktree(lease.worktree_path);
-  const headSha = safeGitOutput(lease.worktree_path, [
-    "rev-parse",
-    "--short",
-    "HEAD",
-  ]);
-
-  // If the agent already wrote/updated handoff.md during this session, just register it if needed
-  if (existsSync(handoffPath)) {
-    const mtimeMs = statSync(handoffPath).mtimeMs;
-    if (mtimeMs >= lease.started_at_ms) {
-      const existing = store.getPendingHandoff(lease.worktree_path);
-      if (existing && existing.from_lease_id === lease.lease_id) {
-        return existing;
-      }
-      return store.registerHandoff({
-        from_lease_id: lease.lease_id,
-        worktree_path: lease.worktree_path,
-        git_head_sha: headSha,
-        handoff_path: handoffPath,
-        tier: lease.tier,
-        now_ms: nowMs,
-      });
-    }
+  const handoffPath = store.handoffFilePath(lease.lease_id);
+  if (existsSync(handoffPath) && statSync(handoffPath).mtimeMs >= lease.started_at_ms) {
+    store.updateLease(lease.lease_id, (l) => {
+      l.handoff_path = handoffPath;
+    });
+    return handoffPath;
   }
 
   mkdirSync(dirname(handoffPath), { recursive: true });
@@ -124,7 +104,9 @@ export function ensureFallbackHandoffOnExit(
 
   const fallbackDoc = `# Automatic Quota Fuse Handoff (Zero-Token Fallback)
 
+- **Lease ID:** \`${lease.lease_id}\`
 - **From Account:** \`${lease.account_id}\` (\`${lease.cli}\`, tier \`${lease.tier}\`)
+- **Worktree:** \`${lease.worktree_path}\`
 - **Final Lease State:** \`${lease.state}\`
 - **Generated At:** ${new Date(nowMs).toISOString()}
 - **Latest Commit:** \`${lastCommit ?? "none"}\`
@@ -145,12 +127,8 @@ ${gitDiffStat && gitDiffStat.length > 0 ? gitDiffStat : "(no unstaged diff)"}
 `;
 
   writeFileSync(handoffPath, fallbackDoc, "utf8");
-  return store.registerHandoff({
-    from_lease_id: lease.lease_id,
-    worktree_path: lease.worktree_path,
-    git_head_sha: headSha,
-    handoff_path: handoffPath,
-    tier: lease.tier,
-    now_ms: nowMs,
+  store.updateLease(lease.lease_id, (l) => {
+    l.handoff_path = handoffPath;
   });
+  return handoffPath;
 }

@@ -1,66 +1,96 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { parseArgs } from "node:util";
+import { probeAndRecordAccounts } from "../collectors/index.js";
 import {
-  probeAndRecordAccounts,
-  probeSingleAccount,
-} from "../collectors/index.js";
+  applyAutoDiscoveryToAccount,
+  buildDefaultAccountSpec,
+  buildDefaultWindowSpec,
+  parseDurationHours,
+  parseFlexibleFraction,
+  resolveAccountLookup,
+} from "../config/mutate.js";
 import {
   loadConfig,
-  writeStarterConfigIfMissing,
+  saveConfig,
+  writeEmptyConfigIfMissing,
 } from "../config/schema.js";
-import { StateStore } from "../db/store.js";
 import {
   normalizePathForComparison,
   resolveHungryPaths,
+  toSafeFileSlug,
 } from "../paths.js";
 import {
   evaluateAccountWindows,
   selectAccount,
 } from "../scheduler/engine.js";
-import { prepareSessionLaunchConfig } from "../shims/profile-setup.js";
+import {
+  ensureOpenCodeProviderConfig,
+  prepareSessionLaunchConfig,
+} from "../shims/profile-setup.js";
 import { resolveUpstreamBinary } from "../shims/resolve-binary.js";
+import { FsStateStore } from "../state/fs-store.js";
 import {
   CAPABILITY_TIERS,
   CapabilityTier,
   HARNESS_IDS,
   HarnessId,
+  ModelTierSpec,
+  TierRole,
+  WindowKind,
+  WindowPacing,
 } from "../types.js";
 import { mapCliToOrcaAgentId, runDispatch } from "./dispatch.js";
 import { runDoctor } from "./doctor.js";
 import { runInstall, runUninstall } from "./installer.js";
 
-const HELP_TEXT = `hungry-agents v0.1.0 — Quota-paced multi-account agent scheduler & CLI shim
+const HELP_TEXT = `hungry-agents v0.2.0 — Quota-paced multi-account agent scheduler & CLI shim
 
 Usage:
   hungry-agents <command> [options]
 
-Setup & Lifecycle:
-  init [--force]                         Create starter ~/.config/hungry-agents/config.toml
+Account Onboarding & Lifecycle (Zero Manual Config Editing):
+  login <cli> [name] [--no-overage | --allow-overage] [--hard-limit <pct>]
+                     [--url <http-url>] [--model <id>] [--concurrency <n>] [--register-only]
+        Sign in to an isolated profile (<cli> = claude|grok|agy|opencode), auto-discover
+        its quota windows & extra_usage status, and save it to config.toml.
+  logout <account> [--purge]             Remove an account from config (and delete auth dir with --purge)
   install [--no-modify-path] [--no-orca] [--daemon] [--clis a,b]
                                          Install PATH shims, hooks, skill, and optional poller
   uninstall [--purge-state] [--purge-profiles]
                                          Cleanly remove shims, RC PATH block, and hooks
-  login <account-id>                     Run interactive OAuth login inside isolated account profile
 
-Telemetry & Pacing:
-  probe [<account-id>] [--debug] [--json]
-                                         Poll live quota usage and reconcile optimistic ledger
-  set-quota <account-id> <window-id> <used-pct> [--resets-in-hours <h>]
-                                         Manually record a quota percentage (0..100)
-  daemon [--once]                        Run periodic background probe loop
+CLI Policy & Window Configuration:
+  config [show] [--json]                 Print effective defaults, accounts, and XDG paths
+  config set <key> <value>               Set global policy (warn-at, fuse-at, abort-at, grace-calls,
+                                         default-tier, probe-interval, max-staleness, cache-ttl,
+                                         cache-bonus, auto-discover-windows, allow-no-verify)
+  account set <account> [--enable|--disable] [--no-overage|--allow-overage]
+                        [--hard-limit <pct>] [--target <pct>] [--burst <pct>]
+                        [--concurrency <n>] [--url <http-url>]
+  account window <account> <win-id> [--duration <5h|7d|...>] [--pacing none|corridor]
+                                    [--target <pct>] [--hard-limit <pct>] [--burst <pct>]
+                                    [--kind rolling|calendar] [--anchor <iso>] [--rm]
+  account model <account> --tier <max|high|medium|low> [--model <id>] [--effort <lvl>]
+                          [--role primary|overflow] [--turn-cost <pct>] [--windows a,b] [--rm]
 
-Scheduling & Introspection:
-  status [--json]                        Show live utilization, pace corridors, and active leases
-  explain [--tier <t>] [--cli <c>] [--last] [--json]
-                                         Explain EDF scores and disqualification reasons
-  pick [--tier <t>] [--cli <c>] [--json] Select optimal healthy account/harness
-  dispatch [--tier <t>] [--cli <c>] [--orca] [--prompt <text>] [--spec-file <path>]
-                                         Dispatch task (via Orca worker-start or standalone rollover)
+Telemetry, Scheduling & Debugging:
+  status | list [--json]                 Show live utilization, pace corridors, and active leases
+  probe [<account>] [--debug] [--json]   Poll live quotas (auto-discovers new windows)
+  set-quota <account> <win-id> <pct> [--resets-in <5h|7d|...>]
+                                         Manually record a quota reading (0..100%)
+  explain [--tier <t>] [--cli <c>] [--json]
+                                         Explain EDF scores, cache bonus, and disqualifications
+  pick [--tier <t>] [--cli <c>] [--json] Output top healthy account & Orca agent ID as JSON
+  dispatch [--tier <t>] [--cli <c>] [--orca] [--prompt <text>] [--spec-file <path>] [--resume-lease <id>]
+                                         Dispatch work (via Orca worker-start or standalone rollover)
+  handoffs [--all] [--json]              List unclaimed per-lease rollover handoffs
+  resume [<lease-id>] [--tier <t>] [--orca]
+                                         Resume an unclaimed per-lease handoff
   which <cli> [--tier <t>] [--json]      Show [shim] -> [account + env + args] -> [real binary]
-  config [dump] [--json]                 Print validated effective config & resolved XDG paths
-  doctor [--json]                        Verify Node, config, SQLite WAL, PATH shims, and CLIs
+  doctor [--json]                        Verify Node, config, JSON state dirs, PATH shims, and CLIs
+  daemon [--once]                        Run periodic background probe loop
 `;
 
 function formatHours(hours: number): string {
@@ -88,10 +118,17 @@ function parseCliFlag(val: unknown): HarnessId | undefined {
   if (typeof val !== "string" || val === "") return undefined;
   if (!HARNESS_IDS.includes(val as HarnessId)) {
     throw new Error(
-      `Invalid --cli "${val}". Expected one of: ${HARNESS_IDS.join(", ")}`,
+      `Invalid CLI "${val}". Expected one of: ${HARNESS_IDS.join(", ")}`,
     );
   }
   return val as HarnessId;
+}
+
+function parseBoolValue(val: string, key: string): boolean {
+  const lower = val.trim().toLowerCase();
+  if (["true", "1", "on", "yes"].includes(lower)) return true;
+  if (["false", "0", "off", "no"].includes(lower)) return false;
+  throw new Error(`Invalid boolean "${val}" for ${key} (use on/off or true/false)`);
 }
 
 async function runCli(): Promise<void> {
@@ -110,13 +147,12 @@ async function runCli(): Promise<void> {
       args: rawArgv.slice(1),
       options: { force: { type: "boolean", default: false } },
     });
-    const res = writeStarterConfigIfMissing(paths, Boolean(values.force));
-    const store = new StateStore(paths.dbFile);
-    store.close();
+    const res = writeEmptyConfigIfMissing(paths, Boolean(values.force));
+    new FsStateStore(paths);
     process.stdout.write(
       res.created
-        ? `Created starter config at ${res.path}\nInitialized SQLite state DB at ${paths.dbFile}\n`
-        : `Config already exists at ${res.path} (pass --force to overwrite).\n`,
+        ? `Initialized config at ${res.path} (add accounts with: hungry-agents login <cli> [name])\n`
+        : `Config already exists at ${res.path}\n`,
     );
     return;
   }
@@ -156,14 +192,17 @@ async function runCli(): Promise<void> {
     process.stdout.write(
       `Installed hungry-agents:\n` +
         `  Config:      ${paths.configFile}\n` +
-        `  State DB:    ${paths.dbFile}\n` +
+        `  State dir:   ${paths.stateDir}\n` +
         `  Shims dir:   ${manifest.shims_dir} (${manifest.shimmed_clis.join(", ")})\n` +
         `  Shell RCs:   ${manifest.modified_rc_files.join(", ") || "(skipped)"}\n` +
         `  Skill link:  ${manifest.skill_symlink ?? "(already present or skipped)"}\n` +
-        `\nNext steps:\n` +
-        `  1. Authenticate isolated profiles: hungry-agents login <account-id>\n` +
-        `  2. Poll live quotas:               hungry-agents probe\n` +
-        `  3. Verify setup:                   hungry-agents doctor\n`,
+        `\nRegister accounts directly from the CLI:\n` +
+        `  hungry-agents login claude work --no-overage\n` +
+        `  hungry-agents login claude personal\n` +
+        `  hungry-agents login grok work --no-overage\n` +
+        `  hungry-agents login grok personal\n` +
+        `  hungry-agents login agy\n` +
+        `  hungry-agents login opencode studio --url http://mac-studio.local:11435\n`,
     );
     return;
   }
@@ -200,49 +239,540 @@ async function runCli(): Promise<void> {
   }
 
   if (subcmd === "login") {
-    const accountId = rawArgv[1];
-    if (!accountId) {
-      throw new Error(`Usage: hungry-agents login <account-id>`);
+    const { values, positionals } = parseArgs({
+      args: rawArgv.slice(1),
+      options: {
+        "no-overage": { type: "boolean", default: false },
+        "allow-overage": { type: "boolean", default: false },
+        "hard-limit": { type: "string" },
+        url: { type: "string" },
+        model: { type: "string" },
+        concurrency: { type: "string" },
+        "register-only": { type: "boolean", default: false },
+        json: { type: "boolean", default: false },
+      },
+      allowPositionals: true,
+    });
+
+    const firstPos = positionals[0];
+    if (!firstPos) {
+      throw new Error(
+        `Usage: hungry-agents login <claude|grok|agy|opencode> [name] [options]`,
+      );
     }
+
     const config = loadConfig(paths);
-    const account = config.accounts.find((a) => a.id === accountId);
-    if (!account) {
-      throw new Error(`Account "${accountId}" not found in ${paths.configFile}`);
+    let cli: HarnessId;
+    let profileName: string | undefined;
+
+    // Support both `hungry-agents login claude work` AND re-authenticating an existing `hungry-agents login claude:work`
+    const existingLookup = resolveAccountLookup(config.accounts, firstPos);
+    if (existingLookup && !HARNESS_IDS.includes(firstPos as HarnessId)) {
+      cli = existingLookup.cli;
+      profileName = existingLookup.id.split(":")[1] ?? existingLookup.id;
+    } else {
+      const parsedCli = parseCliFlag(firstPos);
+      if (!parsedCli) {
+        throw new Error(
+          `Expected CLI (${HARNESS_IDS.join(", ")}) as first argument to login, got "${firstPos}"`,
+        );
+      }
+      cli = parsedCli;
+      profileName = positionals[1];
     }
-    const realBin = resolveUpstreamBinary(account.cli, paths.shimsDir);
-    if (!realBin) {
-      throw new Error(`Upstream binary "${account.cli}" not found on PATH`);
+
+    if (values["no-overage"] && values["allow-overage"]) {
+      throw new Error(`Cannot pass both --no-overage and --allow-overage`);
     }
+    const explicitOverageFlag =
+      Boolean(values["no-overage"]) || Boolean(values["allow-overage"]);
+
+    const hardLimit = values["hard-limit"]
+      ? parseFlexibleFraction(String(values["hard-limit"]), "--hard-limit")
+      : undefined;
+    const maxConcurrency = values.concurrency
+      ? Number(values.concurrency)
+      : undefined;
+
+    const draftAccount = buildDefaultAccountSpec({
+      cli,
+      name: profileName,
+      overageCapable: Boolean(values["no-overage"]),
+      hardLimit,
+      baseUrl: typeof values.url === "string" ? values.url : undefined,
+      model: typeof values.model === "string" ? values.model : undefined,
+      maxConcurrency,
+      defaults: config.defaults,
+      paths,
+    });
+
+    const existingIdx = config.accounts.findIndex(
+      (a) => a.id === draftAccount.id,
+    );
+    const account =
+      existingIdx >= 0
+        ? {
+            ...config.accounts[existingIdx]!,
+            ...(values["no-overage"] ? { overage_capable: true } : {}),
+            ...(values["allow-overage"] ? { overage_capable: false } : {}),
+            ...(values.url
+              ? {
+                  collector_options: {
+                    ...config.accounts[existingIdx]!.collector_options,
+                    base_url: String(values.url),
+                  },
+                }
+              : {}),
+            ...(maxConcurrency !== undefined
+              ? { max_concurrency: maxConcurrency }
+              : {}),
+          }
+        : draftAccount;
+
     const profileDir =
-      account.profile_dir ?? join(paths.profilesDir, account.id);
+      account.profile_dir ??
+      join(paths.profilesDir, toSafeFileSlug(account.id));
     mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      ...account.env,
-    };
-    let loginArgs: string[] = [];
-    if (account.cli === "claude") {
-      env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR ?? profileDir;
-      loginArgs = ["login"];
-    } else if (account.cli === "grok") {
-      env.GROK_AUTH_PATH = env.GROK_AUTH_PATH ?? join(profileDir, "auth.json");
-      loginArgs = ["login", "--leader-socket", join(profileDir, "leader.sock")];
-    } else if (account.cli === "opencode") {
-      env.OPENCODE_CONFIG_DIR = env.OPENCODE_CONFIG_DIR ?? profileDir;
-      loginArgs = ["auth", "login"];
-    } else if (account.cli === "agy") {
-      loginArgs = [];
+    if (cli === "opencode") {
+      const lowModel =
+        account.models.low ??
+        account.models.medium ?? {
+          model: String(values.model ?? "omlx/Qwen3.5-122B-A10B-4bit"),
+          role: "primary",
+          optimistic_turn_cost: 0,
+        };
+      ensureOpenCodeProviderConfig(profileDir, account, lowModel);
+    }
+
+    // Run interactive CLI login unless `--register-only` or local HTTP OpenCode endpoint
+    if (!values["register-only"] && cli !== "opencode") {
+      const realBin = resolveUpstreamBinary(cli, paths.shimsDir);
+      if (!realBin) {
+        throw new Error(
+          `Upstream binary "${cli}" not found on PATH (pass --register-only to add config without running interactive login)`,
+        );
+      }
+
+      // Antigravity shares its desktop/CLI session when already signed in; only launch `agy` login if needed
+      if (cli !== "agy") {
+        const env: NodeJS.ProcessEnv = {
+          ...process.env,
+          ...account.env,
+        };
+        let loginArgs: string[] = [];
+        if (cli === "claude") {
+          env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR ?? profileDir;
+          loginArgs = ["login"];
+        } else if (cli === "grok") {
+          env.GROK_AUTH_PATH =
+            env.GROK_AUTH_PATH ?? join(profileDir, "auth.json");
+          loginArgs = [
+            "login",
+            "--leader-socket",
+            join(profileDir, "leader.sock"),
+          ];
+        }
+
+        process.stderr.write(
+          `Launching "${cli} ${loginArgs[0]}" for isolated profile "${account.id}" (${profileDir})...\n`,
+        );
+        const exitCode = await new Promise<number>((resolvePromise) => {
+          const child = spawn(realBin, loginArgs, { stdio: "inherit", env });
+          child.on("close", (code) => resolvePromise(code ?? 1));
+          child.on("error", () => resolvePromise(1));
+        });
+
+        if (exitCode !== 0) {
+          throw new Error(
+            `Interactive login exited with code ${exitCode}; "${account.id}" was not added to config.`,
+          );
+        }
+      }
+    }
+
+    // Save account into config and immediately probe to auto-discover windows & overage flags!
+    if (existingIdx >= 0) {
+      config.accounts[existingIdx] = account;
+    } else {
+      config.accounts.push(account);
+    }
+    saveConfig(config, paths);
+
+    const store = new FsStateStore(paths);
+    const { results, discoveryNotes } = await probeAndRecordAccounts(
+      config,
+      store,
+      paths,
+      account.id,
+      { persistDiscoveredConfig: false },
+    );
+    const probeRes = results[0];
+    if (probeRes && probeRes.ok) {
+      const disc = applyAutoDiscoveryToAccount({
+        account,
+        probeResult: probeRes,
+        defaults: config.defaults,
+        explicitOverageFlagPassed: explicitOverageFlag,
+      });
+      if (disc.changed || discoveryNotes.length > 0) {
+        saveConfig(config, paths);
+      }
+      for (const n of disc.notes) {
+        if (!discoveryNotes.includes(`${account.id}: ${n}`)) {
+          discoveryNotes.push(`${account.id}: ${n}`);
+        }
+      }
+    }
+
+    if (values.json) {
+      process.stdout.write(
+        JSON.stringify(
+          { account, probe: probeRes ?? null, discovery_notes: discoveryNotes },
+          null,
+          2,
+        ) + "\n",
+      );
+      return;
     }
 
     process.stdout.write(
-      `Launching "${account.cli}" login for isolated profile "${account.id}" (${profileDir})...\n`,
+      `Registered "${account.id}" (cli=${account.cli}, overage_capable=${account.overage_capable}, profile=${profileDir})\n`,
     );
-    const child = spawn(realBin, loginArgs, { stdio: "inherit", env });
-    await new Promise<void>((resolvePromise) => {
-      child.on("close", () => resolvePromise());
-    });
+    for (const note of discoveryNotes) {
+      process.stdout.write(`  auto-discovered: ${note}\n`);
+    }
+    if (probeRes) {
+      process.stdout.write(
+        `  initial probe: ${probeRes.ok ? "OK" : `${probeRes.status} (${probeRes.error_msg ?? ""})`}\n`,
+      );
+    }
     return;
+  }
+
+  if (subcmd === "logout" || subcmd === "rm" || subcmd === "remove") {
+    const { values, positionals } = parseArgs({
+      args: rawArgv.slice(1),
+      options: {
+        purge: { type: "boolean", default: false },
+      },
+      allowPositionals: true,
+    });
+    const query = positionals[0];
+    if (!query) {
+      throw new Error(`Usage: hungry-agents logout <account-id> [--purge]`);
+    }
+    const config = loadConfig(paths);
+    const target = resolveAccountLookup(config.accounts, query);
+    if (!target) {
+      throw new Error(`Account "${query}" not found`);
+    }
+    config.accounts = config.accounts.filter((a) => a.id !== target.id);
+    saveConfig(config, paths);
+
+    const quotaJson = join(paths.quotasDir, `${toSafeFileSlug(target.id)}.json`);
+    rmSync(quotaJson, { force: true });
+
+    if (values.purge && target.profile_dir && existsSync(target.profile_dir)) {
+      rmSync(target.profile_dir, { recursive: true, force: true });
+      process.stdout.write(
+        `Removed "${target.id}" from config and purged profile directory ${target.profile_dir}.\n`,
+      );
+    } else {
+      process.stdout.write(
+        `Removed "${target.id}" from config (auth profile preserved at ${target.profile_dir}; pass --purge to delete).\n`,
+      );
+    }
+    return;
+  }
+
+  if (subcmd === "config") {
+    const action = rawArgv[1];
+    if (!action || action === "show" || action === "dump" || action.startsWith("-")) {
+      const config = loadConfig(paths);
+      process.stdout.write(JSON.stringify({ paths, config }, null, 2) + "\n");
+      return;
+    }
+
+    if (action === "set") {
+      const key = rawArgv[2];
+      const val = rawArgv[3];
+      if (!key || val === undefined) {
+        throw new Error(`Usage: hungry-agents config set <key> <value>`);
+      }
+      const config = loadConfig(paths);
+      const d = config.defaults;
+
+      switch (key) {
+        case "warn-at":
+        case "warn_watermark":
+          d.warn_watermark = parseFlexibleFraction(val, key);
+          break;
+        case "fuse-at":
+        case "fuse_watermark":
+          d.fuse_watermark = parseFlexibleFraction(val, key);
+          break;
+        case "abort-at":
+        case "hard_abort_watermark":
+          d.hard_abort_watermark = parseFlexibleFraction(val, key);
+          break;
+        case "grace-calls":
+        case "wrap_up_grace_calls":
+          d.wrap_up_grace_calls = Number(val);
+          break;
+        case "default-tier":
+        case "default_tier":
+          d.default_tier = parseTierFlag(val, d.default_tier);
+          break;
+        case "probe-interval":
+        case "probe_interval_sec":
+          d.probe_interval_sec = Number(val);
+          break;
+        case "max-staleness":
+        case "max_probe_staleness_sec":
+          d.max_probe_staleness_sec = Number(val);
+          break;
+        case "cache-ttl":
+        case "cache_ttl_sec":
+          d.cache_ttl_sec = Number(val);
+          break;
+        case "cache-bonus":
+        case "max_cache_stickiness_bonus":
+          d.max_cache_stickiness_bonus = Number(val);
+          break;
+        case "auto-discover-windows":
+        case "auto_discover_windows":
+          d.auto_discover_windows = parseBoolValue(val, key);
+          break;
+        case "allow-no-verify":
+        case "allow_git_commit_no_verify":
+          d.allow_git_commit_no_verify = parseBoolValue(val, key);
+          break;
+        default:
+          throw new Error(
+            `Unknown config key "${key}". Supported: warn-at, fuse-at, abort-at, grace-calls, default-tier, probe-interval, max-staleness, cache-ttl, cache-bonus, auto-discover-windows, allow-no-verify`,
+          );
+      }
+
+      saveConfig(config, paths);
+      process.stdout.write(`Updated defaults.${key} -> ${val}\n`);
+      return;
+    }
+
+    throw new Error(`Unknown config subcommand "${action}" (expected show or set)`);
+  }
+
+  if (subcmd === "account") {
+    const action = rawArgv[1];
+    const config = loadConfig(paths);
+
+    if (action === "set") {
+      const { values, positionals } = parseArgs({
+        args: rawArgv.slice(2),
+        options: {
+          enable: { type: "boolean", default: false },
+          disable: { type: "boolean", default: false },
+          "no-overage": { type: "boolean", default: false },
+          "allow-overage": { type: "boolean", default: false },
+          "hard-limit": { type: "string" },
+          target: { type: "string" },
+          burst: { type: "string" },
+          concurrency: { type: "string" },
+          url: { type: "string" },
+        },
+        allowPositionals: true,
+      });
+      const acctQuery = positionals[0];
+      if (!acctQuery) {
+        throw new Error(`Usage: hungry-agents account set <account> [options]`);
+      }
+      const acct = resolveAccountLookup(config.accounts, acctQuery);
+      if (!acct) throw new Error(`Account "${acctQuery}" not found`);
+
+      if (values.enable) acct.enabled = true;
+      if (values.disable) acct.enabled = false;
+      if (values["no-overage"]) acct.overage_capable = true;
+      if (values["allow-overage"]) acct.overage_capable = false;
+      if (values.concurrency !== undefined) {
+        acct.max_concurrency = Number(values.concurrency);
+      }
+      if (typeof values.url === "string") {
+        acct.collector_options.base_url = values.url;
+      }
+      if (values["hard-limit"] !== undefined) {
+        const hl = parseFlexibleFraction(
+          String(values["hard-limit"]),
+          "--hard-limit",
+        );
+        for (const w of acct.windows) {
+          w.hard_limit = hl;
+          if (w.target > hl) w.target = hl;
+        }
+      }
+      if (values.target !== undefined) {
+        const tgt = parseFlexibleFraction(String(values.target), "--target");
+        for (const w of acct.windows) {
+          w.target = tgt;
+        }
+      }
+      if (values.burst !== undefined) {
+        const b = parseFlexibleFraction(String(values.burst), "--burst");
+        for (const w of acct.windows) {
+          if (w.pacing === "corridor") w.burst_allowance = b;
+        }
+      }
+
+      saveConfig(config, paths);
+      process.stdout.write(`Updated account "${acct.id}".\n`);
+      return;
+    }
+
+    if (action === "window") {
+      const { values, positionals } = parseArgs({
+        args: rawArgv.slice(2),
+        options: {
+          duration: { type: "string" },
+          pacing: { type: "string" },
+          target: { type: "string" },
+          "hard-limit": { type: "string" },
+          burst: { type: "string" },
+          kind: { type: "string" },
+          anchor: { type: "string" },
+          rm: { type: "boolean", default: false },
+        },
+        allowPositionals: true,
+      });
+      const [acctQuery, winId] = positionals;
+      if (!acctQuery || !winId) {
+        throw new Error(
+          `Usage: hungry-agents account window <account> <window-id> [--duration 5h|7d] [--pacing none|corridor] [--target 90%] [--hard-limit 90%] [--burst 15%] [--rm]`,
+        );
+      }
+      const acct = resolveAccountLookup(config.accounts, acctQuery);
+      if (!acct) throw new Error(`Account "${acctQuery}" not found`);
+
+      if (values.rm) {
+        acct.windows = acct.windows.filter((w) => w.id !== winId);
+        saveConfig(config, paths);
+        process.stdout.write(`Removed window "${winId}" from "${acct.id}".\n`);
+        return;
+      }
+
+      let win = acct.windows.find((w) => w.id === winId);
+      if (!win) {
+        const dur = values.duration
+          ? parseDurationHours(String(values.duration), "--duration")
+          : winId.includes("5h")
+            ? 5
+            : 168;
+        win = buildDefaultWindowSpec(winId, dur, config.defaults.fuse_watermark);
+        acct.windows.push(win);
+      }
+
+      if (values.duration !== undefined) {
+        win.duration_hours = parseDurationHours(
+          String(values.duration),
+          "--duration",
+        );
+      }
+      if (values.kind !== undefined) {
+        win.kind = String(values.kind) as WindowKind;
+      }
+      if (values.anchor !== undefined) {
+        win.anchor_iso = String(values.anchor);
+      }
+      if (values.pacing !== undefined) {
+        win.pacing = String(values.pacing) as WindowPacing;
+      }
+      if (values["hard-limit"] !== undefined) {
+        win.hard_limit = parseFlexibleFraction(
+          String(values["hard-limit"]),
+          "--hard-limit",
+        );
+      }
+      if (values.target !== undefined) {
+        win.target = parseFlexibleFraction(String(values.target), "--target");
+      }
+      if (values.burst !== undefined) {
+        win.burst_allowance = parseFlexibleFraction(
+          String(values.burst),
+          "--burst",
+        );
+      }
+
+      saveConfig(config, paths);
+      process.stdout.write(
+        `Configured window "${win.id}" on "${acct.id}" (duration=${win.duration_hours}h, pacing=${win.pacing}, target=${pct(win.target)}, hard_limit=${pct(win.hard_limit)}).\n`,
+      );
+      return;
+    }
+
+    if (action === "model") {
+      const { values, positionals } = parseArgs({
+        args: rawArgv.slice(2),
+        options: {
+          tier: { type: "string" },
+          model: { type: "string" },
+          effort: { type: "string" },
+          role: { type: "string" },
+          "turn-cost": { type: "string" },
+          windows: { type: "string" },
+          rm: { type: "boolean", default: false },
+        },
+        allowPositionals: true,
+      });
+      const acctQuery = positionals[0];
+      if (!acctQuery || !values.tier) {
+        throw new Error(
+          `Usage: hungry-agents account model <account> --tier <max|high|medium|low> [--model <id>] [--effort <lvl>] [--role primary|overflow] [--rm]`,
+        );
+      }
+      const acct = resolveAccountLookup(config.accounts, acctQuery);
+      if (!acct) throw new Error(`Account "${acctQuery}" not found`);
+      const tier = parseTierFlag(values.tier, config.defaults.default_tier);
+
+      if (values.rm) {
+        delete acct.models[tier];
+        saveConfig(config, paths);
+        process.stdout.write(`Removed tier "${tier}" from "${acct.id}".\n`);
+        return;
+      }
+
+      const existing: ModelTierSpec = acct.models[tier] ?? {
+        role: "primary",
+        optimistic_turn_cost: 0.002,
+      };
+      if (values.model !== undefined) existing.model = String(values.model);
+      if (values.effort !== undefined) {
+        existing.effort = String(values.effort) as ModelTierSpec["effort"];
+      }
+      if (values.role !== undefined) {
+        existing.role = String(values.role) as TierRole;
+      }
+      if (values["turn-cost"] !== undefined) {
+        existing.optimistic_turn_cost = parseFlexibleFraction(
+          String(values["turn-cost"]),
+          "--turn-cost",
+        );
+      }
+      if (values.windows !== undefined) {
+        existing.windows = String(values.windows)
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
+
+      acct.models[tier] = existing;
+      saveConfig(config, paths);
+      process.stdout.write(
+        `Configured tier "${tier}" on "${acct.id}" (model=${existing.model ?? "(cli-default)"}, effort=${existing.effort ?? "(default)"}, role=${existing.role}).\n`,
+      );
+      return;
+    }
+
+    throw new Error(
+      `Unknown account subcommand "${action ?? ""}" (expected: set, window, model)`,
+    );
   }
 
   if (subcmd === "probe") {
@@ -254,55 +784,64 @@ async function runCli(): Promise<void> {
       },
       allowPositionals: true,
     });
-    const filterAccountId = positionals[0];
     const config = loadConfig(paths);
-    if (
-      filterAccountId &&
-      !config.accounts.some((a) => a.id === filterAccountId)
-    ) {
-      throw new Error(
-        `Account "${filterAccountId}" not found in ${paths.configFile}`,
-      );
+    let filterId: string | undefined;
+    if (positionals[0]) {
+      const matched = resolveAccountLookup(config.accounts, positionals[0]);
+      if (!matched) {
+        throw new Error(`Account "${positionals[0]}" not found`);
+      }
+      filterId = matched.id;
     }
 
-    const store = new StateStore(paths.dbFile);
-    try {
-      const results = await probeAndRecordAccounts(
-        config,
-        store,
-        paths,
-        filterAccountId,
-      );
-      if (values.json) {
-        const out = values.debug
-          ? results
-          : results.map(({ debug_payload: _dbg, ...rest }) => rest);
-        process.stdout.write(JSON.stringify(out, null, 2) + "\n");
-        return;
-      }
+    const store = new FsStateStore(paths);
+    const { results, discoveryNotes } = await probeAndRecordAccounts(
+      config,
+      store,
+      paths,
+      filterId,
+    );
 
-      for (const r of results) {
-        const badge = r.ok ? "OK" : r.status.toUpperCase();
+    if (values.json) {
+      const out = values.debug
+        ? { results, discovery_notes: discoveryNotes }
+        : {
+            results: results.map(({ debug_payload: _dbg, ...rest }) => rest),
+            discovery_notes: discoveryNotes,
+          };
+      process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+      return;
+    }
+
+    if (results.length === 0) {
+      process.stdout.write(
+        `No accounts registered yet. Run "hungry-agents login <cli> [name]" first.\n`,
+      );
+      return;
+    }
+
+    for (const note of discoveryNotes) {
+      process.stdout.write(`[AUTO-DISCOVERED] ${note}\n`);
+    }
+    for (const r of results) {
+      const badge = r.ok ? "OK" : r.status.toUpperCase();
+      process.stdout.write(
+        `[${badge}] ${r.account_id} (${r.latency_ms}ms)${r.error_msg ? ` — ${r.error_msg}` : ""}\n`,
+      );
+      for (const w of r.readings) {
+        if (w.window_id === "__health__") continue;
+        const resetStr = w.resets_at_ms
+          ? `resets ${new Date(w.resets_at_ms).toISOString()}`
+          : "unstarted / rolling";
         process.stdout.write(
-          `[${badge}] ${r.account_id} (${r.latency_ms}ms)${r.error_msg ? ` — ${r.error_msg}` : ""}\n`,
+          `    window ${w.window_id.padEnd(14)} used=${pct(w.utilization).padStart(6)}  (${resetStr})\n`,
         );
-        for (const w of r.readings) {
-          if (w.window_id === "__health__") continue;
-          const resetStr = w.resets_at_ms
-            ? `resets ${new Date(w.resets_at_ms).toISOString()}`
-            : "unstarted / rolling";
-          process.stdout.write(
-            `    window ${w.window_id.padEnd(14)} used=${pct(w.utilization).padStart(6)}  (${resetStr})\n`,
-          );
-        }
-        if (values.debug && r.debug_payload !== undefined) {
-          process.stdout.write(
-            `    debug: ${JSON.stringify(r.debug_payload)}\n`,
-          );
-        }
       }
-    } finally {
-      store.close();
+      if (values.debug && r.debug_payload !== undefined) {
+        process.stdout.write(
+          `    debug: ${JSON.stringify(r.debug_payload)}\n`,
+        );
+      }
     }
     return;
   }
@@ -311,52 +850,48 @@ async function runCli(): Promise<void> {
     const { values, positionals } = parseArgs({
       args: rawArgv.slice(1),
       options: {
+        "resets-in": { type: "string" },
         "resets-in-hours": { type: "string" },
       },
       allowPositionals: true,
     });
-    const [accountId, windowId, usedPctStr] = positionals;
-    if (!accountId || !windowId || usedPctStr === undefined) {
+    const [acctQuery, windowId, usedVal] = positionals;
+    if (!acctQuery || !windowId || usedVal === undefined) {
       throw new Error(
-        `Usage: hungry-agents set-quota <account-id> <window-id> <used-percent-0-to-100> [--resets-in-hours <h>]`,
+        `Usage: hungry-agents set-quota <account> <window-id> <used-pct> [--resets-in 5h|7d]`,
       );
     }
     const config = loadConfig(paths);
-    const account = config.accounts.find((a) => a.id === accountId);
-    if (!account) {
-      throw new Error(`Account "${accountId}" not found`);
-    }
+    const account = resolveAccountLookup(config.accounts, acctQuery);
+    if (!account) throw new Error(`Account "${acctQuery}" not found`);
     const winSpec = account.windows.find((w) => w.id === windowId);
     if (!winSpec) {
       throw new Error(
-        `Window "${windowId}" not found on account "${accountId}" (available: ${account.windows.map((w) => w.id).join(", ")})`,
+        `Window "${windowId}" not found on "${account.id}" (available: ${account.windows.map((w) => w.id).join(", ")})`,
       );
     }
-    const usedPct = Number(usedPctStr);
-    if (!Number.isFinite(usedPct) || usedPct < 0 || usedPct > 100) {
-      throw new Error(`used-percent must be a number between 0 and 100`);
-    }
-    const nowMs = Date.now();
-    const resetsInHours = values["resets-in-hours"]
-      ? Number(values["resets-in-hours"])
-      : winSpec.duration_hours;
-    const resetsAtMs = nowMs + resetsInHours * 3600 * 1000;
 
-    const store = new StateStore(paths.dbFile);
+    const usedFrac = parseFlexibleFraction(usedVal, "used-pct");
+    const nowMs = Date.now();
+    const resetsInRaw = values["resets-in"] ?? values["resets-in-hours"];
+    const resetsInHours = resetsInRaw
+      ? parseDurationHours(String(resetsInRaw), "--resets-in")
+      : winSpec.duration_hours;
+
+    const store = new FsStateStore(paths);
     store.recordSnapshot({
-      account_id: accountId,
+      account_id: account.id,
       window_id: windowId,
       probed_at_ms: nowMs,
-      utilization: usedPct / 100.0,
-      resets_at_ms: resetsAtMs,
-      raw_used: usedPct,
+      utilization: usedFrac,
+      resets_at_ms: nowMs + resetsInHours * 3600 * 1000,
+      raw_used: Number((usedFrac * 100).toFixed(2)),
       raw_limit: 100,
       status: "ok",
       latency_ms: 0,
     });
-    store.close();
     process.stdout.write(
-      `Recorded ${accountId}/${windowId} = ${usedPct.toFixed(1)}% (resets in ${resetsInHours}h).\n`,
+      `Recorded ${account.id}/${windowId} = ${pct(usedFrac)} (resets in ${formatHours(resetsInHours)}).\n`,
     );
     return;
   }
@@ -368,14 +903,9 @@ async function runCli(): Promise<void> {
     });
     const tick = async () => {
       const config = loadConfig(paths);
-      const store = new StateStore(paths.dbFile);
-      try {
-        store.reapDeadLeases();
-        store.pruneHistoricalRows();
-        await probeAndRecordAccounts(config, store, paths);
-      } finally {
-        store.close();
-      }
+      const store = new FsStateStore(paths);
+      store.reapDeadLeases();
+      await probeAndRecordAccounts(config, store, paths);
       return config.defaults.probe_interval_sec;
     };
 
@@ -395,76 +925,82 @@ async function runCli(): Promise<void> {
     return;
   }
 
-  if (subcmd === "status") {
+  if (subcmd === "status" || subcmd === "list") {
     const { values } = parseArgs({
       args: rawArgv.slice(1),
       options: { json: { type: "boolean", default: false } },
     });
     const config = loadConfig(paths);
-    const store = new StateStore(paths.dbFile);
+    const store = new FsStateStore(paths);
     const nowMs = Date.now();
     store.reapDeadLeases(nowMs);
 
-    try {
-      const rows = config.accounts.map((acct) => {
-        const leases = store.getActiveLeases(acct.id);
-        const windows = evaluateAccountWindows(
-          acct,
-          config.defaults,
-          store,
-          nowMs,
-        );
-        const healthSnap =
-          acct.windows.length === 0
-            ? store.getLatestSnapshot(acct.id, "__health__")
-            : null;
-        return {
-          id: acct.id,
-          cli: acct.cli,
-          enabled: acct.enabled,
-          overage_capable: acct.overage_capable,
-          active_leases: leases.length,
-          max_concurrency: acct.max_concurrency ?? null,
-          local_health: healthSnap?.status ?? null,
-          windows,
-        };
-      });
+    const rows = config.accounts.map((acct) => {
+      const leases = store.getActiveLeases(acct.id);
+      const windows = evaluateAccountWindows(
+        acct,
+        config.defaults,
+        store,
+        nowMs,
+      );
+      const healthSnap =
+        acct.windows.length === 0
+          ? store.getWindowQuote(acct.id, "__health__")
+          : null;
+      return {
+        id: acct.id,
+        cli: acct.cli,
+        enabled: acct.enabled,
+        overage_capable: acct.overage_capable,
+        active_leases: leases.length,
+        max_concurrency: acct.max_concurrency ?? null,
+        local_health: healthSnap?.status ?? null,
+        tiers: Object.keys(acct.models),
+        windows,
+      };
+    });
 
-      if (values.json) {
-        process.stdout.write(JSON.stringify({ accounts: rows }, null, 2) + "\n");
-        return;
-      }
+    if (values.json) {
+      process.stdout.write(JSON.stringify({ accounts: rows }, null, 2) + "\n");
+      return;
+    }
 
-      for (const r of rows) {
-        const capTag = r.overage_capable ? "HARD-CAP(no-overage)" : "SOFT-CAP";
-        const leaseTag =
-          r.max_concurrency !== null
-            ? `leases=${r.active_leases}/${r.max_concurrency}`
-            : `leases=${r.active_leases}`;
+    if (rows.length === 0) {
+      process.stdout.write(
+        `No accounts configured yet.\nAdd your first account with: hungry-agents login <claude|grok|agy|opencode> [name]\n`,
+      );
+      return;
+    }
+
+    for (const r of rows) {
+      const capTag = r.overage_capable ? "HARD-CAP(no-overage)" : "SOFT-CAP";
+      const leaseTag =
+        r.max_concurrency !== null
+          ? `leases=${r.active_leases}/${r.max_concurrency}`
+          : `leases=${r.active_leases}`;
+      process.stdout.write(
+        `${r.enabled ? "*" : "-"} ${r.id} [${r.cli}]  ${capTag}  ${leaseTag}  tiers=${r.tiers.join(",")}\n`,
+      );
+      if (r.windows.length === 0) {
         process.stdout.write(
-          `${r.enabled ? "*" : "-"} ${r.id} [${r.cli}]  ${capTag}  ${leaseTag}\n`,
+          `    local-slot: status=${r.local_health ?? "unprobed"}\n`,
         );
-        if (r.windows.length === 0) {
-          process.stdout.write(
-            `    local-slot: status=${r.local_health ?? "unprobed"}\n`,
-          );
-        }
-        for (const w of r.windows) {
-          const stateBadge = w.eligible ? "READY" : "HOLD ";
-          const deltaStr =
-            w.optimistic_delta > 0 ? `+${pct(w.optimistic_delta)}` : "+0.0%";
-          const ageStr =
-            w.probe_age_sec !== null ? `${Math.round(w.probe_age_sec)}s ago` : "never";
-          process.stdout.write(
-            `    [${stateBadge}] ${w.window_id.padEnd(14)} eff=${pct(w.effective_utilization).padStart(6)} (probe ${pct(w.probed_utilization)} ${deltaStr})  corridor=${pct(w.corridor_ceiling)}  hard=${pct(w.hard_limit)}  resets=${formatHours(w.remaining_hours).padStart(5)}  probed=${ageStr}\n`,
-          );
-          if (!w.eligible && w.disqualify_reason) {
-            process.stdout.write(`            reason: ${w.disqualify_reason}\n`);
-          }
+      }
+      for (const w of r.windows) {
+        const stateBadge = w.eligible ? "READY" : "HOLD ";
+        const deltaStr =
+          w.optimistic_delta > 0 ? `+${pct(w.optimistic_delta)}` : "+0.0%";
+        const ageStr =
+          w.probe_age_sec !== null
+            ? `${Math.round(w.probe_age_sec)}s ago`
+            : "never";
+        process.stdout.write(
+          `    [${stateBadge}] ${w.window_id.padEnd(14)} eff=${pct(w.effective_utilization).padStart(6)} (probe ${pct(w.probed_utilization)} ${deltaStr})  corridor=${pct(w.corridor_ceiling)}  hard=${pct(w.hard_limit)}  resets=${formatHours(w.remaining_hours).padStart(5)}  probed=${ageStr}\n`,
+        );
+        if (!w.eligible && w.disqualify_reason) {
+          process.stdout.write(`            reason: ${w.disqualify_reason}\n`);
         }
       }
-    } finally {
-      store.close();
     }
     return;
   }
@@ -475,71 +1011,140 @@ async function runCli(): Promise<void> {
       options: {
         tier: { type: "string" },
         cli: { type: "string" },
-        last: { type: "boolean", default: false },
         json: { type: "boolean", default: false },
       },
     });
     const config = loadConfig(paths);
-    const store = new StateStore(paths.dbFile);
-    try {
-      if (subcmd === "explain" && values.last) {
-        const last = store.getLastRoutingDecision();
-        if (values.json) {
-          process.stdout.write(JSON.stringify(last, null, 2) + "\n");
-        } else if (!last) {
-          process.stdout.write("No routing decisions recorded yet.\n");
-        } else {
-          process.stdout.write(
-            `Last decision (#${last.id} at ${new Date(last.decided_at_ms).toISOString()}, surface=${last.surface}, tier=${last.req_tier}, cli=${last.req_cli ?? "any"}):\n` +
-              `  Chosen: ${last.chosen_account_id ?? "NONE"}\n` +
-              `  Candidates: ${JSON.stringify(last.candidates, null, 2)}\n`,
-          );
-        }
-        return;
-      }
+    const store = new FsStateStore(paths);
+    const tier = parseTierFlag(values.tier, config.defaults.default_tier);
+    const cli = parseCliFlag(values.cli);
+    const res = selectAccount(config, store, {
+      tier,
+      cli,
+      worktreePath: process.cwd(),
+    });
 
-      const tier = parseTierFlag(values.tier, config.defaults.default_tier);
-      const cli = parseCliFlag(values.cli);
-      const res = selectAccount(config, store, {
-        tier,
-        cli,
-        worktreePath: process.cwd(),
-        surface: "explain",
-        recordDecision: subcmd === "pick",
-      });
-
-      if (subcmd === "pick" || values.json) {
-        const payload = {
-          ...res,
-          orca_agent_id: res.chosen
-            ? mapCliToOrcaAgentId(res.chosen.cli)
-            : null,
-        };
-        process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
-        if (!res.chosen) process.exitCode = 1;
-        return;
-      }
-
-      process.stdout.write(
-        `Routing explanation (tier=${res.requested_tier}, cli=${res.requested_cli ?? "any"}):\n`,
-      );
-      process.stdout.write(
-        `  Selected: ${res.chosen ? `${res.chosen.account_id} (${res.chosen.cli}, role=${res.chosen.role}, score=${res.chosen.score.toFixed(4)})` : "NONE"}\n\n`,
-      );
-      for (const c of res.candidates) {
-        if (c.eligible) {
-          process.stdout.write(
-            `  [ELIGIBLE] ${c.account_id.padEnd(20)} cli=${c.cli.padEnd(8)} role=${c.role.padEnd(8)} score=${c.score.toFixed(4)}${c.sticky ? " (sticky)" : ""}\n`,
-          );
-        } else {
-          process.stdout.write(
-            `  [SKIP]     ${c.account_id.padEnd(20)} cli=${c.cli.padEnd(8)} role=${c.role.padEnd(8)} — ${c.disqualify_reason ?? "ineligible"}\n`,
-          );
-        }
-      }
-    } finally {
-      store.close();
+    if (subcmd === "pick" || values.json) {
+      const payload = {
+        ...res,
+        orca_agent_id: res.chosen
+          ? mapCliToOrcaAgentId(res.chosen.cli)
+          : null,
+      };
+      process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
+      if (!res.chosen) process.exitCode = 1;
+      return;
     }
+
+    process.stdout.write(
+      `Routing explanation (tier=${res.requested_tier}, cli=${res.requested_cli ?? "any"}):\n`,
+    );
+    process.stdout.write(
+      `  Selected: ${res.chosen ? `${res.chosen.account_id} (${res.chosen.cli}, role=${res.chosen.role}, score=${res.chosen.score.toFixed(4)})` : "NONE"}\n\n`,
+    );
+    for (const c of res.candidates) {
+      if (c.eligible) {
+        const cacheNote =
+          c.cache_stickiness_bonus > 0
+            ? ` (warm-cache +${c.cache_stickiness_bonus.toFixed(3)} for ~${Math.round(c.warm_cache_tokens / 1000)}k tok)`
+            : "";
+        process.stdout.write(
+          `  [ELIGIBLE] ${c.account_id.padEnd(20)} cli=${c.cli.padEnd(8)} role=${c.role.padEnd(8)} score=${c.score.toFixed(4)}${cacheNote}\n`,
+        );
+      } else {
+        process.stdout.write(
+          `  [SKIP]     ${c.account_id.padEnd(20)} cli=${c.cli.padEnd(8)} role=${c.role.padEnd(8)} — ${c.disqualify_reason ?? "ineligible"}\n`,
+        );
+      }
+    }
+    return;
+  }
+
+  if (subcmd === "handoffs") {
+    const { values } = parseArgs({
+      args: rawArgv.slice(1),
+      options: {
+        all: { type: "boolean", default: false },
+        json: { type: "boolean", default: false },
+      },
+    });
+    const store = new FsStateStore(paths);
+    const items = store.listUnclaimedHandoffs(
+      values.all ? undefined : process.cwd(),
+    );
+    if (values.json) {
+      process.stdout.write(JSON.stringify(items, null, 2) + "\n");
+      return;
+    }
+    if (items.length === 0) {
+      process.stdout.write(
+        `No unclaimed per-lease handoffs ${values.all ? "on this machine" : "for current directory"}.\n`,
+      );
+      return;
+    }
+    for (const l of items) {
+      process.stdout.write(
+        `* lease=${l.lease_id}  from=${l.account_id} (${l.cli}/${l.tier})  state=${l.state}\n` +
+          `    worktree: ${l.worktree_path}\n` +
+          `    file:     ${l.handoff_path}\n`,
+      );
+    }
+    return;
+  }
+
+  if (subcmd === "resume") {
+    const { values, positionals } = parseArgs({
+      args: rawArgv.slice(1),
+      options: {
+        tier: { type: "string" },
+        cli: { type: "string" },
+        orca: { type: "boolean", default: false },
+        prompt: { type: "string" },
+        json: { type: "boolean", default: false },
+      },
+      allowPositionals: true,
+    });
+    const store = new FsStateStore(paths);
+    let leaseId = positionals[0];
+    if (!leaseId) {
+      const unclaimed = store.listUnclaimedHandoffs(process.cwd());
+      if (unclaimed.length === 0) {
+        throw new Error(`No unclaimed handoffs found in ${process.cwd()}`);
+      }
+      if (unclaimed.length > 1) {
+        throw new Error(
+          `Multiple unclaimed handoffs in ${process.cwd()} (${unclaimed.map((u) => u.lease_id.slice(0, 8)).join(", ")}); specify hungry-agents resume <lease-id>`,
+        );
+      }
+      leaseId = unclaimed[0]!.lease_id;
+    } else {
+      // Allow prefix matching on lease_id
+      const match = store
+        .listAllLeases()
+        .find((l) => l.lease_id === leaseId || l.lease_id.startsWith(leaseId!));
+      if (!match) throw new Error(`Lease "${leaseId}" not found`);
+      leaseId = match.lease_id;
+    }
+
+    const fromLease = store.getLease(leaseId)!;
+    const config = loadConfig(paths);
+    const res = runDispatch(
+      {
+        tier: parseTierFlag(values.tier, fromLease.tier),
+        cli: parseCliFlag(values.cli),
+        orca: Boolean(values.orca),
+        prompt:
+          typeof values.prompt === "string"
+            ? values.prompt
+            : "Continue the task from the attached quota-rollover handoff.",
+        resumeLeaseId: leaseId,
+      },
+      paths,
+    );
+    if (values.json) {
+      process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+    }
+    if (!res.ok) process.exitCode = 1;
     return;
   }
 
@@ -560,18 +1165,12 @@ async function runCli(): Promise<void> {
     }
     const config = loadConfig(paths);
     const tier = parseTierFlag(values.tier, config.defaults.default_tier);
-    const store = new StateStore(paths.dbFile);
-    let routing;
-    try {
-      routing = selectAccount(config, store, {
-        cli,
-        tier,
-        worktreePath: process.cwd(),
-        recordDecision: false,
-      });
-    } finally {
-      store.close();
-    }
+    const store = new FsStateStore(paths);
+    const routing = selectAccount(config, store, {
+      cli,
+      tier,
+      worktreePath: process.cwd(),
+    });
 
     const realBin = resolveUpstreamBinary(cli, paths.shimsDir);
     const shimFile = join(
@@ -593,7 +1192,8 @@ async function runCli(): Promise<void> {
         (a) => a.id === routing.chosen!.account_id,
       )!;
       const dummyLease = {
-        lease_id: "<dry-run-lease>",
+        lease_id: "dry-run-lease",
+        parent_lease_id: null,
         account_id: acct.id,
         cli,
         tier,
@@ -608,11 +1208,16 @@ async function runCli(): Promise<void> {
         heartbeat_at_ms: Date.now(),
         ended_at_ms: null,
         exit_code: null,
+        estimated_cached_tokens: 0,
+        handoff_path: null,
+        handoff_claimed_by: null,
+        turns: [],
       };
       const launch = prepareSessionLaunchConfig({
         account: acct,
         modelSpec: routing.chosen.model_spec,
         lease: dummyLease,
+        handoffFilePath: store.handoffFilePath(dummyLease.lease_id),
         userArgv: [],
         paths,
         baseEnv: {},
@@ -640,24 +1245,11 @@ async function runCli(): Promise<void> {
     process.stdout.write(
       `CLI resolution for "${cli}" (tier=${tier}):\n` +
         `  1. Shim:      ${report.shim_path ?? "(not installed)"} (${shimActiveOnPath ? "active on PATH" : "NOT on PATH"})\n` +
-        `  2. Account:   ${report.selected_account ?? "NONE ELIGIBLE"}\n` +
+        `  2. Account:   ${report.selected_account ?? "NONE (passthrough if 0 accounts registered)"}\n` +
         `  3. Env:       ${JSON.stringify(report.injected_env)}\n` +
         `  4. Args:      ${report.injected_args.join(" ") || "(none)"}\n` +
         `  5. Real bin:  ${report.upstream_binary ?? "NOT FOUND"}\n`,
     );
-    return;
-  }
-
-  if (subcmd === "config") {
-    const { values } = parseArgs({
-      args: rawArgv.slice(1),
-      options: { json: { type: "boolean", default: false } },
-      allowPositionals: true,
-    });
-    const config = loadConfig(paths);
-    const out = { paths, config };
-    process.stdout.write(JSON.stringify(out, null, 2) + "\n");
-    void values;
     return;
   }
 
@@ -701,6 +1293,7 @@ async function runCli(): Promise<void> {
         "spec-file": { type: "string" },
         "task-title": { type: "string" },
         worktree: { type: "string" },
+        "resume-lease": { type: "string" },
         "max-rollovers": { type: "string" },
         json: { type: "boolean", default: false },
       },
@@ -722,6 +1315,10 @@ async function runCli(): Promise<void> {
             : undefined,
         worktree:
           typeof values.worktree === "string" ? values.worktree : undefined,
+        resumeLeaseId:
+          typeof values["resume-lease"] === "string"
+            ? values["resume-lease"]
+            : undefined,
         maxRollovers: values["max-rollovers"]
           ? Number(values["max-rollovers"])
           : undefined,
@@ -733,17 +1330,6 @@ async function runCli(): Promise<void> {
       process.stdout.write(JSON.stringify(res, null, 2) + "\n");
     }
     if (!res.ok) process.exitCode = 1;
-    return;
-  }
-
-  // Internal helper for single-account debug probing without DB mutation if needed
-  if (subcmd === "_probe-raw") {
-    const accountId = rawArgv[1];
-    const config = loadConfig(paths);
-    const acct = config.accounts.find((a) => a.id === accountId);
-    if (!acct) throw new Error(`Unknown account: ${accountId}`);
-    const res = await probeSingleAccount(acct, paths);
-    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
     return;
   }
 

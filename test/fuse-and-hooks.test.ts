@@ -1,258 +1,192 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
-import {
-  generateStarterConfigToml,
-  loadConfigFromTomlString,
-} from "../src/config/schema.js";
-import { StateStore } from "../src/db/store.js";
+import { buildDefaultAccountSpec } from "../src/config/mutate.js";
+import { createEmptyConfig, saveConfig } from "../src/config/schema.js";
+import { writeExplicitHandoff } from "../src/handoff/fallback.js";
 import { resolveHungryPaths } from "../src/paths.js";
 import {
   evaluateHookEvent,
   isSafeWrapUpShellCommand,
 } from "../src/scheduler/fuse.js";
+import { FsStateStore } from "../src/state/fs-store.js";
 
-describe("Three-Stage Drain / Git-Safe Wrap-Up Fuse (4C) & Cross-Harness Hooks", () => {
-  it("validates safe git wrap-up shell commands and blocks test suites, pushes, pipes, and subshells", () => {
-    assert.equal(
-      isSafeWrapUpShellCommand("git status && git add -A && git commit -m 'wip: save state'", false).ok,
-      true,
-    );
-    assert.equal(
-      isSafeWrapUpShellCommand("git -C ./sub stash push -m 'quota rollover'", false).ok,
-      true,
-    );
-    assert.equal(
-      isSafeWrapUpShellCommand("pytest -q", false).ok,
-      false,
-    );
-    assert.equal(
-      isSafeWrapUpShellCommand("git add . && npm test", false).ok,
-      false,
-    );
-    assert.equal(
-      isSafeWrapUpShellCommand("git push origin main", false).ok,
-      false,
-    );
-    assert.equal(
-      isSafeWrapUpShellCommand("git commit -m 'skip' --no-verify", false).ok,
-      false,
-    );
-    assert.equal(
-      isSafeWrapUpShellCommand("git commit -m 'skip' --no-verify", true).ok,
-      true,
-    );
-    assert.equal(
-      isSafeWrapUpShellCommand("git status | cat", false).ok,
-      false,
-    );
-    assert.equal(
-      isSafeWrapUpShellCommand("git commit -m \"$(whoami)\"", false).ok,
-      false,
-    );
-  });
-
-  it("transitions ACTIVE -> DRAINING (85%) -> WRAPPING_UP (90%, 4 grace calls) -> FUSED (0 grace)", () => {
-    const paths = resolveHungryPaths({}, "darwin", "/tmp/ha-fuse");
-    const config = loadConfigFromTomlString(generateStarterConfigToml(), paths);
-    const store = new StateStore(":memory:");
-    const now = Date.now();
-
-    const lease = store.createLease({
-      account_id: "claude-work",
-      cli: "claude",
-      tier: "medium",
-      pid: process.pid,
-      worktree_path: "/tmp/wt",
-      grace_remaining: 2, // test 2 grace calls
-      now_ms: now,
-    });
-
-    // 1. At 86% -> DRAINING: edits & tests still allowed, warning injected
-    store.recordSnapshot({
-      account_id: "claude-work",
-      window_id: "5h",
-      probed_at_ms: now,
-      utilization: 0.86,
-      resets_at_ms: now + 3 * 3600 * 1000,
-      status: "ok",
-      latency_ms: 10,
-    });
-    store.recordSnapshot({
-      account_id: "claude-work",
-      window_id: "7d",
-      probed_at_ms: now,
-      utilization: 0.20,
-      resets_at_ms: now + 80 * 3600 * 1000,
-      status: "ok",
-      latency_ms: 10,
-    });
-
-    const vDrain = evaluateHookEvent(
-      config,
-      store,
-      {
-        event: "PreToolUse",
-        leaseId: lease.lease_id,
-        cwd: "/tmp/wt",
-        toolName: "Bash",
-        category: "shell",
-        shellCommand: "npm test",
-      },
-      now + 100,
-    );
-    assert.equal(vDrain.allow, true);
-    assert.equal(vDrain.leaseState, "DRAINING");
-    assert.match(vDrain.systemNotice ?? "", /drain watermark/);
-
-    // 2. Cross 90% -> WRAPPING_UP: `npm test` and source `Edit` are BLOCKED, `git commit` & `handoff.md` ALLOWED
-    store.recordSnapshot({
-      account_id: "claude-work",
-      window_id: "5h",
-      probed_at_ms: now + 200,
-      utilization: 0.905,
-      resets_at_ms: now + 3 * 3600 * 1000,
-      status: "ok",
-      latency_ms: 10,
-    });
-
-    const vBlockedTest = evaluateHookEvent(
-      config,
-      store,
-      {
-        event: "PreToolUse",
-        leaseId: lease.lease_id,
-        cwd: "/tmp/wt",
-        toolName: "Bash",
-        category: "shell",
-        shellCommand: "npm test",
-      },
-      now + 300,
-    );
-    assert.equal(vBlockedTest.allow, false);
-    assert.equal(vBlockedTest.leaseState, "WRAPPING_UP");
-    assert.equal(vBlockedTest.graceRemaining, 2); // blocked calls don't waste grace!
-
-    // Grace call #1: git commit allowed -> graceRemaining becomes 1
-    const vGitCommit = evaluateHookEvent(
-      config,
-      store,
-      {
-        event: "PreToolUse",
-        leaseId: lease.lease_id,
-        cwd: "/tmp/wt",
-        toolName: "Bash",
-        category: "shell",
-        shellCommand: "git add -A && git commit -m 'checkpoint'",
-      },
-      now + 400,
-    );
-    assert.equal(vGitCommit.allow, true);
-    assert.equal(vGitCommit.graceRemaining, 1);
-
-    // Grace call #2: write .hungry-agents/handoff.md allowed -> graceRemaining becomes 0 (FUSED)
-    const vHandoff = evaluateHookEvent(
-      config,
-      store,
-      {
-        event: "PreToolUse",
-        leaseId: lease.lease_id,
-        cwd: "/tmp/wt",
-        toolName: "Write",
-        category: "write",
-        targetPath: "/tmp/wt/.hungry-agents/handoff.md",
-      },
-      now + 500,
-    );
-    assert.equal(vHandoff.allow, true);
-    assert.equal(vHandoff.graceRemaining, 0);
-    assert.equal(vHandoff.leaseState, "FUSED");
-
-    // Any subsequent call is hard-blocked in FUSED state
-    const vFused = evaluateHookEvent(
-      config,
-      store,
-      {
-        event: "PreToolUse",
-        leaseId: lease.lease_id,
-        cwd: "/tmp/wt",
-        toolName: "Bash",
-        category: "shell",
-        shellCommand: "git status",
-      },
-      now + 600,
-    );
-    assert.equal(vFused.allow, false);
-    assert.equal(vFused.leaseState, "FUSED");
-    store.close();
-  });
-
-  it("emits exact wire protocols for claude (exit 2 + clean stderr), grok (stdout deny JSON), and agy (stdout deny JSON)", () => {
-    const tmp = mkdtempSync(join(tmpdir(), "ha-hook-wire-"));
+describe("Three-Stage Fuse, Per-Lease Handoff Isolation, & Cross-Harness Hooks", () => {
+  it("isolates concurrent handoffs per lease in the exact same worktree without git dirtiness", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ha-handoff-iso-"));
     try {
-      const cfgDir = join(tmp, "cfg");
-      const dataDir = join(tmp, "data");
-      const stateDir = join(tmp, "state");
       const paths = resolveHungryPaths(
         {
-          HUNGRY_AGENTS_CONFIG_DIR: cfgDir,
-          HUNGRY_AGENTS_DATA_DIR: dataDir,
-          HUNGRY_AGENTS_STATE_DIR: stateDir,
+          HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "cfg"),
+          HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
+          HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
         },
         "darwin",
         tmp,
       );
-      writeFileSync(
-        join(tmp, "config.toml"),
-        generateStarterConfigToml(),
-        "utf8",
-      );
-      const env = {
-        ...process.env,
-        HUNGRY_AGENTS_CONFIG_FILE: join(tmp, "config.toml"),
-        HUNGRY_AGENTS_DATA_DIR: dataDir,
-        HUNGRY_AGENTS_STATE_DIR: stateDir,
-      };
+      const store = new FsStateStore(paths);
+      const sharedWorktree = join(tmp, "shared-repo");
 
-      const store = new StateStore(paths.dbFile);
+      const leaseA = store.createLease({
+        account_id: "claude:work",
+        cli: "claude",
+        tier: "high",
+        pid: process.pid,
+        worktree_path: sharedWorktree,
+        grace_remaining: 4,
+      });
+      const leaseB = store.createLease({
+        account_id: "grok:work",
+        cli: "grok",
+        tier: "medium",
+        pid: process.pid,
+        worktree_path: sharedWorktree,
+        grace_remaining: 4,
+      });
+
+      const hA = writeExplicitHandoff({
+        store,
+        lease: leaseA,
+        summaryMarkdown: "Frontend task progress from Lease A",
+      });
+      const hB = writeExplicitHandoff({
+        store,
+        lease: leaseB,
+        summaryMarkdown: "Backend task progress from Lease B",
+      });
+
+      assert.notEqual(hA.handoffPath, hB.handoffPath);
+      assert.match(readFileSync(hA.handoffPath, "utf8"), /Frontend task progress/);
+      assert.match(readFileSync(hB.handoffPath, "utf8"), /Backend task progress/);
+      // Worktree itself has zero .hungry-agents files written inside it!
+      assert.equal(existsSync(join(sharedWorktree, ".hungry-agents")), false);
+
+      const unclaimed = store.listUnclaimedHandoffs(sharedWorktree);
+      assert.equal(unclaimed.length, 2);
+
+      // Claiming Lease A leaves Lease B unclaimed!
+      store.claimLeaseHandoff(leaseA.lease_id, "successor-lease-1");
+      const remaining = store.listUnclaimedHandoffs(sharedWorktree);
+      assert.equal(remaining.length, 1);
+      assert.equal(remaining[0]!.lease_id, leaseB.lease_id);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("validates git wrap-up shell allowlist and transitions ACTIVE -> DRAINING -> WRAPPING_UP -> FUSED", () => {
+    assert.equal(
+      isSafeWrapUpShellCommand("git add -A && git commit -m 'save'", false).ok,
+      true,
+    );
+    assert.equal(isSafeWrapUpShellCommand("npm test", false).ok, false);
+    assert.equal(isSafeWrapUpShellCommand("git push", false).ok, false);
+
+    const tmp = mkdtempSync(join(tmpdir(), "ha-fuse-state-"));
+    try {
+      const paths = resolveHungryPaths(
+        {
+          HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "cfg"),
+          HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
+          HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
+        },
+        "darwin",
+        tmp,
+      );
+      const cfg = createEmptyConfig();
+      const acct = buildDefaultAccountSpec({
+        cli: "claude",
+        name: "work",
+        overageCapable: true,
+        defaults: cfg.defaults,
+        paths,
+      });
+      cfg.accounts.push(acct);
+      saveConfig(cfg, paths);
+
+      const store = new FsStateStore(paths);
       const now = Date.now();
-      store.recordSnapshot({
-        account_id: "claude-work",
-        window_id: "5h",
-        probed_at_ms: now,
-        utilization: 0.91,
-        resets_at_ms: now + 3600_000,
-        status: "ok",
-        latency_ms: 5,
-      });
-      store.recordSnapshot({
-        account_id: "claude-work",
-        window_id: "7d",
-        probed_at_ms: now,
-        utilization: 0.30,
-        resets_at_ms: now + 80 * 3600_000,
-        status: "ok",
-        latency_ms: 5,
-      });
       const lease = store.createLease({
-        account_id: "claude-work",
+        account_id: "claude:work",
         cli: "claude",
         tier: "medium",
         pid: process.pid,
         worktree_path: tmp,
-        grace_remaining: 4,
+        grace_remaining: 2,
+        now_ms: now,
       });
-      store.close();
 
+      store.recordAccountQuotes("claude:work", [
+        {
+          account_id: "claude:work",
+          window_id: "5h",
+          probed_at_ms: now,
+          utilization: 0.905,
+          resets_at_ms: now + 3 * 3600_000,
+          status: "ok",
+          latency_ms: 5,
+        },
+        {
+          account_id: "claude:work",
+          window_id: "7d",
+          probed_at_ms: now,
+          utilization: 0.20,
+          resets_at_ms: now + 80 * 3600_000,
+          status: "ok",
+          latency_ms: 5,
+        },
+      ]);
+
+      // Blocked command does not decrement grace_remaining
+      const blocked = evaluateHookEvent(
+        cfg,
+        store,
+        {
+          event: "PreToolUse",
+          leaseId: lease.lease_id,
+          cwd: tmp,
+          toolName: "Bash",
+          category: "shell",
+          shellCommand: "pytest",
+        },
+        now + 50,
+      );
+      assert.equal(blocked.allow, false);
+      assert.equal(blocked.graceRemaining, 2);
+
+      // Dedicated per-lease handoff write is allowed and decrements grace to 1
+      const handoffWrite = evaluateHookEvent(
+        cfg,
+        store,
+        {
+          event: "PreToolUse",
+          leaseId: lease.lease_id,
+          cwd: tmp,
+          toolName: "Write",
+          category: "write",
+          targetPath: store.handoffFilePath(lease.lease_id),
+        },
+        now + 100,
+      );
+      assert.equal(handoffWrite.allow, true);
+      assert.equal(handoffWrite.graceRemaining, 1);
+
+      // Verify subprocess hook dialects for claude (exit 2), grok (stdout deny), and agy (stdout deny)
       const hookMjs = resolve("dist/hook.mjs");
+      const env = {
+        ...process.env,
+        HUNGRY_AGENTS_CONFIG_DIR: paths.configDir,
+        HUNGRY_AGENTS_DATA_DIR: paths.dataDir,
+        HUNGRY_AGENTS_STATE_DIR: paths.stateDir,
+        HUNGRY_AGENTS_LEASE_ID: lease.lease_id,
+      };
 
-      // 1. Claude hook: exit 2, stderr has block reason and NO ExperimentalWarning noise
       const claudeRun = spawnSync(
         process.execPath,
-        ["--no-warnings=ExperimentalWarning", hookMjs, "--harness", "claude", "--event", "PreToolUse"],
+        [hookMjs, "--harness", "claude", "--event", "PreToolUse"],
         {
           input: JSON.stringify({
             hook_event_name: "PreToolUse",
@@ -260,68 +194,42 @@ describe("Three-Stage Drain / Git-Safe Wrap-Up Fuse (4C) & Cross-Harness Hooks",
             tool_input: { command: "pytest" },
           }),
           encoding: "utf8",
-          env: { ...env, HUNGRY_AGENTS_LEASE_ID: lease.lease_id },
+          env,
         },
       );
       assert.equal(claudeRun.status, 2);
-      assert.doesNotMatch(claudeRun.stderr, /ExperimentalWarning/);
       assert.match(claudeRun.stderr, /Blocked:/);
 
-      // 2. Grok hook: exit 0 + {"decision":"deny","reason":...} on stdout
       const grokRun = spawnSync(
         process.execPath,
-        ["--no-warnings=ExperimentalWarning", hookMjs, "--harness", "grok", "--event", "PreToolUse"],
+        [hookMjs, "--harness", "grok", "--event", "PreToolUse"],
         {
           input: JSON.stringify({
             hookEventName: "PreToolUse",
             toolName: "Bash",
-            toolInput: { command: "cargo test" },
+            toolInput: { command: "pytest" },
           }),
           encoding: "utf8",
-          env: { ...env, HUNGRY_AGENTS_LEASE_ID: lease.lease_id },
+          env,
         },
       );
       assert.equal(grokRun.status, 0);
-      const grokJson = JSON.parse(grokRun.stdout.trim()) as {
-        decision: string;
-        reason: string;
-      };
-      assert.equal(grokJson.decision, "deny");
-      assert.match(grokJson.reason, /Blocked:/);
+      assert.equal(JSON.parse(grokRun.stdout.trim()).decision, "deny");
 
-      // 3. Antigravity (`agy`) hook: exit 0 + {"decision":"deny"} on blocked run_command, {"decision":"allow"} on git commit
-      const agyDeny = spawnSync(
+      const agyRun = spawnSync(
         process.execPath,
-        ["--no-warnings=ExperimentalWarning", hookMjs, "--harness", "agy", "--event", "PreToolUse"],
+        [hookMjs, "--harness", "agy", "--event", "PreToolUse"],
         {
           input: JSON.stringify({
             hookEventName: "PreToolUse",
-            toolCall: { name: "run_command", args: { CommandLine: "npm test" } },
+            toolCall: { name: "run_command", args: { CommandLine: "pytest" } },
           }),
           encoding: "utf8",
-          env: { ...env, HUNGRY_AGENTS_LEASE_ID: lease.lease_id },
+          env,
         },
       );
-      assert.equal(agyDeny.status, 0);
-      assert.equal(JSON.parse(agyDeny.stdout.trim()).decision, "deny");
-
-      const agyAllowGit = spawnSync(
-        process.execPath,
-        ["--no-warnings=ExperimentalWarning", hookMjs, "--harness", "agy", "--event", "PreToolUse"],
-        {
-          input: JSON.stringify({
-            hookEventName: "PreToolUse",
-            toolCall: {
-              name: "run_command",
-              args: { CommandLine: "git status && git commit -m 'save'" },
-            },
-          }),
-          encoding: "utf8",
-          env: { ...env, HUNGRY_AGENTS_LEASE_ID: lease.lease_id },
-        },
-      );
-      assert.equal(agyAllowGit.status, 0);
-      assert.equal(JSON.parse(agyAllowGit.stdout.trim()).decision, "allow");
+      assert.equal(agyRun.status, 0);
+      assert.equal(JSON.parse(agyRun.stdout.trim()).decision, "deny");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

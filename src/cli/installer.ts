@@ -13,13 +13,13 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeStarterConfigIfMissing } from "../config/schema.js";
-import { StateStore } from "../db/store.js";
+import { writeEmptyConfigIfMissing } from "../config/schema.js";
 import { HungryPaths, resolveHungryPaths } from "../paths.js";
 import {
   ensureHarnessPluginArtifacts,
   resolveDistBundlePaths,
 } from "../shims/profile-setup.js";
+import { FsStateStore } from "../state/fs-store.js";
 import { HARNESS_IDS, HarnessId } from "../types.js";
 
 const FENCE_START = "# >>> hungry-agents initialize >>>";
@@ -96,30 +96,29 @@ function writeShimWrappers(
       const ps1Path = join(paths.shimsDir, `${cli}.ps1`);
       writeFileSync(
         cmdPath,
-        `@echo off\r\n"${bundles.nodeExecPath}" --no-warnings=ExperimentalWarning "${bundles.shimMjs}" --shim-cli ${cli} -- %*\r\n`,
+        `@echo off\r\n"${bundles.nodeExecPath}" "${bundles.shimMjs}" --shim-cli ${cli} -- %*\r\n`,
         "utf8",
       );
       writeFileSync(
         ps1Path,
-        `& "${bundles.nodeExecPath}" --no-warnings=ExperimentalWarning "${bundles.shimMjs}" --shim-cli ${cli} -- @args\r\nexit $LASTEXITCODE\r\n`,
+        `& "${bundles.nodeExecPath}" "${bundles.shimMjs}" --shim-cli ${cli} -- @args\r\nexit $LASTEXITCODE\r\n`,
         "utf8",
       );
       created.push(cmdPath, ps1Path);
     } else {
       const posixPath = join(paths.shimsDir, cli);
-      const script = `#!/bin/sh\nexec "${bundles.nodeExecPath}" --no-warnings=ExperimentalWarning "${bundles.shimMjs}" --shim-cli ${cli} -- "$@"\n`;
+      const script = `#!/bin/sh\nexec "${bundles.nodeExecPath}" "${bundles.shimMjs}" --shim-cli ${cli} -- "$@"\n`;
       writeFileSync(posixPath, script, "utf8");
       chmodSync(posixPath, 0o755);
       created.push(posixPath);
     }
   }
 
-  // Also expose `hungry-agents` CLI itself inside shimsDir so PATH setup makes the CLI available immediately
   if (platform === "win32") {
     const selfCmd = join(paths.shimsDir, "hungry-agents.cmd");
     writeFileSync(
       selfCmd,
-      `@echo off\r\n"${bundles.nodeExecPath}" --no-warnings=ExperimentalWarning "${bundles.cliMjs}" %*\r\n`,
+      `@echo off\r\n"${bundles.nodeExecPath}" "${bundles.cliMjs}" %*\r\n`,
       "utf8",
     );
     created.push(selfCmd);
@@ -127,7 +126,7 @@ function writeShimWrappers(
     const selfBin = join(paths.shimsDir, "hungry-agents");
     writeFileSync(
       selfBin,
-      `#!/bin/sh\nexec "${bundles.nodeExecPath}" --no-warnings=ExperimentalWarning "${bundles.cliMjs}" "$@"\n`,
+      `#!/bin/sh\nexec "${bundles.nodeExecPath}" "${bundles.cliMjs}" "$@"\n`,
       "utf8",
     );
     chmodSync(selfBin, 0o755);
@@ -139,7 +138,9 @@ function writeShimWrappers(
 
 function resolveRepoSkillDir(): string | null {
   const thisFile = fileURLToPath(import.meta.url);
-  const candidate = resolve(join(dirname(thisFile), "..", "skills", "quota-dispatch"));
+  const candidate = resolve(
+    join(dirname(thisFile), "..", "skills", "quota-dispatch"),
+  );
   return existsSync(join(candidate, "SKILL.md")) ? candidate : null;
 }
 
@@ -151,16 +152,14 @@ export function runInstall(
   const home = opts.homeDir ?? homedir();
   const clis = opts.clis ?? [...HARNESS_IDS];
 
-  writeStarterConfigIfMissing(paths, false);
-  const store = new StateStore(paths.dbFile);
-  store.close();
+  writeEmptyConfigIfMissing(paths, false);
+  new FsStateStore(paths);
 
   ensureHarnessPluginArtifacts(paths);
   writeShimWrappers(paths, clis, platform);
 
   const modifiedRcFiles: string[] = [];
   if (opts.modifyPath !== false && platform !== "win32") {
-    // Include .zshenv so GUI-spawned terminals (like Orca on macOS) inherit PATH shims even in non-login shells
     const rcTargets = [join(home, ".zshenv"), join(home, ".bashrc")];
     const exportLine = `case ":$PATH:" in *":${paths.shimsDir}:"*) ;; *) export PATH="${paths.shimsDir}:$PATH" ;; esac`;
     for (const rc of rcTargets) {
@@ -183,7 +182,6 @@ export function runInstall(
     }
   }
 
-  // Symlink portable quota-dispatch skill into ~/.agents/skills/quota-dispatch
   let skillSymlink: string | null = null;
   const repoSkillDir = resolveRepoSkillDir();
   if (repoSkillDir) {
@@ -196,7 +194,7 @@ export function runInstall(
         unlinkSync(linkTarget);
       }
     } catch {
-      // does not exist yet
+      // ignore
     }
     if (!existsSync(linkTarget)) {
       symlinkSync(repoSkillDir, linkTarget, "dir");
@@ -204,7 +202,6 @@ export function runInstall(
     }
   }
 
-  // Optional Orca integration: switch shimmed providers that support `system` mode so shims govern account selection
   const previousOrcaAccounts: Record<string, string> = {};
   if (opts.configureOrca !== false) {
     const orcaBin = process.env.ORCA_CLI_COMMAND || "orca";
@@ -214,7 +211,11 @@ export function runInstall(
         const listOut = execFileSync(
           orcaBin,
           ["account", "list", "--agent", agentId, "--json"],
-          { encoding: "utf8", timeout: 4000, stdio: ["ignore", "pipe", "ignore"] },
+          {
+            encoding: "utf8",
+            timeout: 4000,
+            stdio: ["ignore", "pipe", "ignore"],
+          },
         );
         const parsed = JSON.parse(listOut) as {
           result?: { selectedAccountId?: string };
@@ -224,16 +225,23 @@ export function runInstall(
         }
         execFileSync(
           orcaBin,
-          ["account", "select", "--agent", agentId, "--account", "system", "--json"],
+          [
+            "account",
+            "select",
+            "--agent",
+            agentId,
+            "--account",
+            "system",
+            "--json",
+          ],
           { timeout: 4000, stdio: ["ignore", "pipe", "ignore"] },
         );
       } catch {
-        // Orca not installed or not running; safe to skip
+        // ignore if Orca unavailable
       }
     }
   }
 
-  // Optional background poller service
   let launchdPlist: string | null = null;
   let systemdUnitDir: string | null = null;
   const bundles = resolveDistBundlePaths();
@@ -252,7 +260,6 @@ export function runInstall(
   <key>ProgramArguments</key>
   <array>
     <string>${bundles.nodeExecPath}</string>
-    <string>--no-warnings=ExperimentalWarning</string>
     <string>${bundles.cliMjs}</string>
     <string>daemon</string>
   </array>
@@ -274,7 +281,7 @@ export function runInstall(
           stdio: "ignore",
         });
       } catch {
-        // ignore if not loaded yet
+        // ignore
       }
       try {
         const uid = process.getuid ? process.getuid() : 501;
@@ -282,25 +289,27 @@ export function runInstall(
           stdio: "ignore",
         });
       } catch {
-        // ignore in headless test environments
+        // ignore
       }
     } else if (platform === "linux") {
       systemdUnitDir = join(home, ".config", "systemd", "user");
       mkdirSync(systemdUnitDir, { recursive: true });
       writeFileSync(
         join(systemdUnitDir, "hungry-agents-poller.service"),
-        `[Unit]\nDescription=hungry-agents quota poller\n\n[Service]\nExecStart="${bundles.nodeExecPath}" --no-warnings=ExperimentalWarning "${bundles.cliMjs}" daemon\nRestart=always\nRestartSec=15\n\n[Install]\nWantedBy=default.target\n`,
+        `[Unit]\nDescription=hungry-agents quota poller\n\n[Service]\nExecStart="${bundles.nodeExecPath}" "${bundles.cliMjs}" daemon\nRestart=always\nRestartSec=15\n\n[Install]\nWantedBy=default.target\n`,
         "utf8",
       );
       try {
-        execFileSync("systemctl", ["--user", "daemon-reload"], { stdio: "ignore" });
+        execFileSync("systemctl", ["--user", "daemon-reload"], {
+          stdio: "ignore",
+        });
         execFileSync(
           "systemctl",
           ["--user", "enable", "--now", "hungry-agents-poller.service"],
           { stdio: "ignore" },
         );
       } catch {
-        // ignore if systemd user session unavailable
+        // ignore
       }
     }
   }
@@ -352,7 +361,6 @@ export function runUninstall(
     }
   }
 
-  // 1. Stop & remove background daemon if installed
   const plistPath =
     manifest?.launchd_plist ??
     join(home, "Library", "LaunchAgents", "dev.hungry-agents.poller.plist");
@@ -387,7 +395,6 @@ export function runUninstall(
     removed.push(systemdService);
   }
 
-  // 2. Clean fenced PATH blocks from shell RC files
   const rcCandidates = new Set<string>([
     ...(manifest?.modified_rc_files ?? []),
     join(home, ".zshenv"),
@@ -408,7 +415,6 @@ export function runUninstall(
     }
   }
 
-  // 3. Remove shims & generated harness plugin bundles
   if (existsSync(paths.shimsDir)) {
     rmSync(paths.shimsDir, { recursive: true, force: true });
     removed.push(paths.shimsDir);
@@ -418,7 +424,6 @@ export function runUninstall(
     removed.push(paths.pluginsDir);
   }
 
-  // 4. Remove skill symlink if pointing to hungry-agents
   const skillLink =
     manifest?.skill_symlink ?? join(home, ".agents", "skills", "quota-dispatch");
   try {
@@ -430,7 +435,6 @@ export function runUninstall(
     // ignore
   }
 
-  // 5. Restore previous Orca account selections
   if (manifest?.previous_orca_accounts) {
     const orcaBin = process.env.ORCA_CLI_COMMAND || "orca";
     for (const [agentId, prevAccount] of Object.entries(
@@ -461,12 +465,11 @@ export function runUninstall(
     removed.push(paths.installManifestFile);
   }
 
-  // 6. Preserve or purge state & profiles
   if (opts.purgeState && existsSync(paths.stateDir)) {
     rmSync(paths.stateDir, { recursive: true, force: true });
     removed.push(paths.stateDir);
-  } else if (existsSync(paths.dbFile)) {
-    preserved.push(paths.dbFile);
+  } else if (existsSync(paths.stateDir)) {
+    preserved.push(paths.stateDir);
   }
 
   if (opts.purgeProfiles && existsSync(paths.profilesDir)) {

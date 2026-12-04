@@ -1,9 +1,9 @@
 import { loadConfig } from "../config/schema.js";
-import { StateStore } from "../db/store.js";
 import { writeExplicitHandoff } from "../handoff/fallback.js";
 import { resolveHungryPaths } from "../paths.js";
 import { evaluateAccountWindows, selectAccount } from "../scheduler/engine.js";
-import { CapabilityTier, CAPABILITY_TIERS } from "../types.js";
+import { FsStateStore } from "../state/fs-store.js";
+import { CAPABILITY_TIERS, CapabilityTier } from "../types.js";
 
 interface RpcRequest {
   jsonrpc: "2.0";
@@ -16,7 +16,7 @@ const TOOLS = [
   {
     name: "budget_status",
     description:
-      "Return this agent session's live quota utilization, pace-corridor ceiling, lease state (ACTIVE/DRAINING/WRAPPING_UP/FUSED), and remaining wrap-up grace calls.",
+      "Return this agent session's live quota utilization, pace-corridor ceiling, lease state (ACTIVE/DRAINING/WRAPPING_UP/FUSED), dedicated handoff_file path, and remaining wrap-up grace calls.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -26,7 +26,7 @@ const TOOLS = [
   {
     name: "checkpoint_handoff",
     description:
-      "Write .hungry-agents/handoff.md with a structured summary of completed work, open diffs, and next steps before stopping due to quota limits.",
+      "Write this session's dedicated per-lease handoff file with a structured summary of completed work, open diffs, and next steps before stopping due to quota limits.",
     inputSchema: {
       type: "object",
       properties: {
@@ -64,97 +64,85 @@ function handleToolCall(
 ): unknown {
   const paths = resolveHungryPaths();
   const config = loadConfig(paths);
-  const store = new StateStore(paths.dbFile);
-  try {
-    if (name === "budget_status") {
-      const leaseId = process.env.HUNGRY_AGENTS_LEASE_ID ?? null;
-      const lease = leaseId ? store.getLease(leaseId) : null;
-      if (!lease) {
-        return {
-          managed: false,
-          note: "Session is not attached to an active hungry-agents lease.",
-        };
-      }
-      const account = config.accounts.find((a) => a.id === lease.account_id);
-      const windows = account
-        ? evaluateAccountWindows(
-            account,
-            config.defaults,
-            store,
-            Date.now(),
-            account.models[lease.tier]?.windows,
-          )
-        : [];
+  const store = new FsStateStore(paths);
+
+  if (name === "budget_status") {
+    const leaseId = process.env.HUNGRY_AGENTS_LEASE_ID ?? null;
+    const lease = leaseId ? store.getLease(leaseId) : null;
+    if (!lease) {
       return {
-        managed: true,
-        lease_id: lease.lease_id,
-        account_id: lease.account_id,
-        cli: lease.cli,
-        tier: lease.tier,
-        state: lease.state,
-        grace_remaining: lease.grace_remaining,
-        should_wrap_up_now:
-          lease.state === "DRAINING" ||
-          lease.state === "WRAPPING_UP" ||
-          lease.state === "FUSED",
-        windows,
+        managed: false,
+        note: "Session is not attached to an active hungry-agents lease.",
       };
     }
-
-    if (name === "checkpoint_handoff") {
-      const summary = String(args.summary_markdown ?? "").trim();
-      if (!summary) {
-        throw new Error("summary_markdown must be non-empty");
-      }
-      const leaseId = process.env.HUNGRY_AGENTS_LEASE_ID ?? null;
-      const lease = leaseId
-        ? store.getLease(leaseId)
-        : {
-            lease_id: "unmanaged",
-            account_id: process.env.HUNGRY_AGENTS_ACCOUNT_ID ?? "unknown",
-            cli: "claude" as const,
-            tier: config.defaults.default_tier,
-            model_id: null,
-            pid: process.pid,
-            host: "local",
-            worktree_path: process.cwd(),
-            orca_handle: null,
-            state: "DRAINING" as const,
-            grace_remaining: 0,
-            started_at_ms: Date.now(),
-            heartbeat_at_ms: Date.now(),
-            ended_at_ms: null,
-            exit_code: null,
-          };
-      if (!lease) {
-        throw new Error(`Lease "${leaseId}" not found`);
-      }
-      const rec = writeExplicitHandoff({
-        store,
-        lease,
-        summaryMarkdown: summary,
-      });
-      return {
-        ok: true,
-        handoff_id: rec.handoff_id,
-        handoff_path: rec.handoff_path,
-      };
-    }
-
-    if (name === "recommend_next") {
-      const tier = (args.tier as CapabilityTier | undefined) ?? config.defaults.default_tier;
-      const res = selectAccount(config, store, {
-        tier,
-        worktreePath: process.cwd(),
-        surface: "mcp",
-      });
-      return res;
-    }
-
-    throw new Error(`Unknown tool: ${name}`);
-  } finally {
-    store.close();
+    const account = config.accounts.find((a) => a.id === lease.account_id);
+    const windows = account
+      ? evaluateAccountWindows(
+          account,
+          config.defaults,
+          store,
+          Date.now(),
+          account.models[lease.tier]?.windows,
+        )
+      : [];
+    return {
+      managed: true,
+      lease_id: lease.lease_id,
+      account_id: lease.account_id,
+      cli: lease.cli,
+      tier: lease.tier,
+      state: lease.state,
+      grace_remaining: lease.grace_remaining,
+      handoff_file: store.handoffFilePath(lease.lease_id),
+      should_wrap_up_now:
+        lease.state === "DRAINING" ||
+        lease.state === "WRAPPING_UP" ||
+        lease.state === "FUSED",
+      windows,
+    };
   }
+
+  if (name === "checkpoint_handoff") {
+    const summary = String(args.summary_markdown ?? "").trim();
+    if (!summary) {
+      throw new Error("summary_markdown must be non-empty");
+    }
+    const leaseId = process.env.HUNGRY_AGENTS_LEASE_ID ?? null;
+    const lease = leaseId
+      ? store.getLease(leaseId)
+      : store.createLease({
+          account_id: process.env.HUNGRY_AGENTS_ACCOUNT_ID ?? "unmanaged",
+          cli: "claude",
+          tier: config.defaults.default_tier,
+          pid: process.pid,
+          worktree_path: process.cwd(),
+          grace_remaining: 0,
+        });
+    if (!lease) {
+      throw new Error(`Lease "${leaseId}" not found`);
+    }
+    const res = writeExplicitHandoff({
+      store,
+      lease,
+      summaryMarkdown: summary,
+    });
+    return {
+      ok: true,
+      lease_id: lease.lease_id,
+      handoff_path: res.handoffPath,
+    };
+  }
+
+  if (name === "recommend_next") {
+    const tier =
+      (args.tier as CapabilityTier | undefined) ?? config.defaults.default_tier;
+    return selectAccount(config, store, {
+      tier,
+      worktreePath: process.cwd(),
+    });
+  }
+
+  throw new Error(`Unknown tool: ${name}`);
 }
 
 function handleRpcMessage(
@@ -171,10 +159,7 @@ function handleRpcMessage(
     }
   };
 
-  if (msg.id === undefined || msg.id === null) {
-    // Notification (e.g., notifications/initialized) -> no response
-    return;
-  }
+  if (msg.id === undefined || msg.id === null) return;
 
   try {
     if (msg.method === "initialize") {
@@ -185,7 +170,7 @@ function handleRpcMessage(
         result: {
           protocolVersion: clientProto,
           capabilities: { tools: {} },
-          serverInfo: { name: "hungry-agents", version: "0.1.0" },
+          serverInfo: { name: "hungry-agents", version: "0.2.0" },
         },
       });
       return;
@@ -244,7 +229,9 @@ function startMcpStdioServer(): void {
 
     while (rawBuf.length > 0) {
       if (detectedContentLength === null) {
-        const preview = rawBuf.toString("utf8", 0, Math.min(32, rawBuf.length)).trimStart();
+        const preview = rawBuf
+          .toString("utf8", 0, Math.min(32, rawBuf.length))
+          .trimStart();
         if (preview.length === 0) return;
         detectedContentLength = /^content-length:/i.test(preview);
       }

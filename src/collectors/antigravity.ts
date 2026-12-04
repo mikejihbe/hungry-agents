@@ -3,7 +3,11 @@ import { promisify } from "node:util";
 import { HungryPaths } from "../paths.js";
 import { resolveUpstreamBinary } from "../shims/resolve-binary.js";
 import { AccountSpec, ProbeStatus } from "../types.js";
-import type { CollectedWindowReading, CollectorRunResult } from "./types.js";
+import type {
+  CollectedWindowReading,
+  CollectorRunResult,
+  DiscoveredWindowMeta,
+} from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -76,35 +80,55 @@ export async function collectAntigravityQuota(
     }
 
     const bucketById = new Map<string, { group: string; bucket: AgyBucket }>();
+    const discovered: DiscoveredWindowMeta[] = [];
+
     for (const grp of groups) {
+      const isPrimaryGeminiGroup = grp.name.toLowerCase().includes("gemini");
       for (const b of grp.buckets ?? []) {
         bucketById.set(b.id, { group: grp.name, bucket: b });
+        const rem = Number(b.remaining_fraction);
+        const util = Math.max(0, Math.min(1, 1 - rem));
+        const parsedReset = Date.parse(b.reset_time);
+        const resetsAtMs =
+          Number.isNaN(parsedReset) || parsedReset <= 0 ? null : parsedReset;
+        const durationHours = b.window === "5h" ? 5 : 168;
+        discovered.push({
+          id: b.id,
+          duration_hours: durationHours,
+          utilization: util,
+          resets_at_ms: resetsAtMs,
+          always_register: isPrimaryGeminiGroup,
+        });
       }
     }
 
-    // Also allow generic "5h" / "7d" window IDs filtered by collector_options.bucket_group (default "Gemini Models")
     const targetGroup =
       account.collector_options.bucket_group ?? "Gemini Models";
     const groupObj = groups.find((g) => g.name === targetGroup) ?? groups[0];
 
+    const winIdsToRead = new Set<string>([
+      ...account.windows.map((w) => w.id),
+      ...discovered.filter((d) => d.always_register || d.utilization > 0).map((d) => d.id),
+    ]);
+
     const readings: CollectedWindowReading[] = [];
-    for (const winSpec of account.windows) {
-      let matched = bucketById.get(winSpec.id)?.bucket;
+    for (const wid of winIdsToRead) {
+      let matched = bucketById.get(wid)?.bucket;
       if (!matched && groupObj) {
-        if (winSpec.id === "5h") {
+        if (wid === "5h") {
           matched = groupObj.buckets.find((b) => b.window === "5h");
-        } else if (winSpec.id === "7d" || winSpec.id === "weekly") {
+        } else if (wid === "7d" || wid === "weekly") {
           matched = groupObj.buckets.find((b) => b.window === "weekly");
         }
       }
 
       if (!matched) {
         readings.push({
-          window_id: winSpec.id,
+          window_id: wid,
           status: "parse_err",
           utilization: 0,
           resets_at_ms: null,
-          error_msg: `bucket "${winSpec.id}" not found in agy usage output (available: ${[...bucketById.keys()].join(", ")})`,
+          error_msg: `bucket "${wid}" not found in agy usage output (available: ${[...bucketById.keys()].join(", ")})`,
         });
         continue;
       }
@@ -112,15 +136,16 @@ export async function collectAntigravityQuota(
       const rem = Number(matched.remaining_fraction);
       const util = Math.max(0, Math.min(1, 1 - rem));
       const parsedReset = Date.parse(matched.reset_time);
-      // Antigravity uses 1970-01-01T00:00:00Z (0ms) for untouched buckets
       const resetsAtMs =
         Number.isNaN(parsedReset) || parsedReset <= 0 ? null : parsedReset;
+      const durationHours = matched.window === "5h" ? 5 : 168;
 
       readings.push({
-        window_id: winSpec.id,
+        window_id: wid,
         status: "ok",
         utilization: util,
         resets_at_ms: resetsAtMs,
+        duration_hours_hint: durationHours,
         raw_used: Number((util * 100).toFixed(2)),
         raw_limit: 100,
       });
@@ -134,6 +159,7 @@ export async function collectAntigravityQuota(
       status: (allOk ? "ok" : firstErr?.status ?? "parse_err") as ProbeStatus,
       latency_ms: latency,
       error_msg: firstErr?.error_msg ?? null,
+      discovered_windows: discovered,
       readings,
       debug_payload: {
         probed_at_ms: nowMs,

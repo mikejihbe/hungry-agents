@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { loadConfig } from "../config/schema.js";
-import { StateStore } from "../db/store.js";
 import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { resolveHungryPaths } from "../paths.js";
 import { selectAccount } from "../scheduler/engine.js";
+import { FsStateStore } from "../state/fs-store.js";
 import {
   CAPABILITY_TIERS,
   CapabilityTier,
@@ -17,7 +18,7 @@ import {
   resolveUpstreamBinary,
 } from "./resolve-binary.js";
 
-export const EXIT_QUOTA_ROLLOVER = 75; // EX_TEMPFAIL — signals clean quota handoff/rollover
+export const EXIT_QUOTA_ROLLOVER = 75;
 
 const PASSTHROUGH_FIRST_ARGS = new Set([
   "-v",
@@ -52,18 +53,20 @@ const PASSTHROUGH_FIRST_ARGS = new Set([
 
 export function isNonSessionPassthroughArgv(argv: string[]): boolean {
   if (argv.length === 0) return false;
-  if (argv.includes("--help") || argv.includes("-h") || argv.includes("--version")) {
+  if (
+    argv.includes("--help") ||
+    argv.includes("-h") ||
+    argv.includes("--version")
+  ) {
     return true;
   }
-  const first = argv[0]!;
-  return PASSTHROUGH_FIRST_ARGS.has(first);
+  return PASSTHROUGH_FIRST_ARGS.has(argv[0]!);
 }
 
 function detectInvokedCli(argv: string[]): {
   cli: HarnessId;
   forwardedArgs: string[];
 } {
-  // Mode 1: invoked as `node shim.mjs --shim-cli <cli> -- ...args` (used by .cmd/.ps1 & POSIX shims)
   if (argv[0] === "--shim-cli" && argv[1]) {
     const cli = argv[1] as HarnessId;
     if (!HARNESS_IDS.includes(cli)) {
@@ -73,7 +76,6 @@ function detectInvokedCli(argv: string[]): {
     return { cli, forwardedArgs: rest };
   }
 
-  // Mode 2: invoked via symlink/binary name (e.g. ~/.local/share/hungry-agents/shims/claude)
   const invokedName = basename(process.argv[1] ?? "")
     .replace(/\.(cmd|ps1|exe|mjs|js)$/i, "")
     .toLowerCase();
@@ -112,8 +114,16 @@ async function runShim(): Promise<void> {
     PATH: buildPathWithoutShims(paths.shimsDir, process.env.PATH ?? ""),
   };
 
-  // Fast passthrough for administrative / version / help subcommands
-  if (isNonSessionPassthroughArgv(forwardedArgs)) {
+  const config = loadConfig(paths);
+  const matchingAccounts = config.accounts.filter(
+    (a) => a.enabled && a.cli === cli,
+  );
+
+  // If user has not registered any accounts for this CLI yet, pass straight through cleanly!
+  if (
+    isNonSessionPassthroughArgv(forwardedArgs) ||
+    matchingAccounts.length === 0
+  ) {
     const child = spawn(realBinary, forwardedArgs, {
       stdio: "inherit",
       env: cleanEnvBase,
@@ -122,8 +132,7 @@ async function runShim(): Promise<void> {
     return;
   }
 
-  const config = loadConfig(paths);
-  const store = new StateStore(paths.dbFile);
+  const store = new FsStateStore(paths);
 
   const requestedTierEnv = process.env.HUNGRY_AGENTS_TIER as
     | CapabilityTier
@@ -133,7 +142,6 @@ async function runShim(): Promise<void> {
       ? requestedTierEnv
       : config.defaults.default_tier;
 
-  // Support explicit account pinning via HUNGRY_AGENTS_FORCE_ACCOUNT (used by `hungry-agents dispatch` or `login`)
   const forcedAccountId = process.env.HUNGRY_AGENTS_FORCE_ACCOUNT;
   let chosenAccount = forcedAccountId
     ? config.accounts.find((a) => a.id === forcedAccountId && a.cli === cli)
@@ -145,17 +153,14 @@ async function runShim(): Promise<void> {
       cli,
       tier,
       worktreePath: process.cwd(),
-      surface: "shim",
     });
 
     if (!routing.chosen) {
       const reasons = routing.candidates
         .map(
-          (c) =>
-            `  - ${c.account_id}: ${c.disqualify_reason ?? "ineligible"}`,
+          (c) => `  - ${c.account_id}: ${c.disqualify_reason ?? "ineligible"}`,
         )
         .join("\n");
-      store.close();
       process.stderr.write(
         `[hungry-agents] No eligible "${cli}" account available for tier "${tier}":\n${reasons || "  (no accounts configured for this CLI/tier)"}\n` +
           `Tip: Run "hungry-agents status" or "hungry-agents dispatch --tier ${tier}" to route across other harnesses.\n`,
@@ -169,7 +174,9 @@ async function runShim(): Promise<void> {
     chosenModelSpec = routing.chosen.model_spec;
   }
 
+  const parentLeaseId = process.env.HUNGRY_AGENTS_RESUME_LEASE ?? null;
   const lease = store.createLease({
+    parent_lease_id: parentLeaseId,
     account_id: chosenAccount.id,
     cli,
     tier,
@@ -180,25 +187,35 @@ async function runShim(): Promise<void> {
     grace_remaining: config.defaults.wrap_up_grace_calls,
   });
 
-  // Claim any pending rollover handoff in this worktree so we track lineage cleanly
-  const pendingHandoff = store.getPendingHandoff(process.cwd());
-  if (pendingHandoff) {
-    store.claimHandoff(pendingHandoff.handoff_id, lease.lease_id);
+  if (parentLeaseId) {
+    store.claimLeaseHandoff(parentLeaseId, lease.lease_id);
+  }
+
+  // Allow `dispatch` caller to learn the exact spawned lease_id for per-lease handoff chaining
+  if (process.env.HUNGRY_AGENTS_LEASE_OUT_FILE) {
+    try {
+      writeFileSync(
+        process.env.HUNGRY_AGENTS_LEASE_OUT_FILE,
+        lease.lease_id,
+        "utf8",
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!process.env.HUNGRY_AGENTS_QUIET) {
     process.stderr.write(
-      `[hungry-agents] Claimed pending handoff ${pendingHandoff.handoff_path} -> account "${chosenAccount.id}" (${cli}/${tier})\n`,
-    );
-  } else if (!process.env.HUNGRY_AGENTS_QUIET) {
-    process.stderr.write(
-      `[hungry-agents] Leased "${chosenAccount.id}" (${cli}, tier=${tier}${chosenModelSpec.model ? `, model=${chosenModelSpec.model}` : ""})\n`,
+      `[hungry-agents] Leased "${chosenAccount.id}" (${cli}, tier=${tier}${chosenModelSpec.model ? `, model=${chosenModelSpec.model}` : ""}, lease=${lease.lease_id.slice(0, 8)})\n`,
     );
   }
 
-  store.close();
-
+  const handoffFilePath = store.handoffFilePath(lease.lease_id);
   const launchCfg = prepareSessionLaunchConfig({
     account: chosenAccount,
     modelSpec: chosenModelSpec,
     lease,
+    handoffFilePath,
     userArgv: forwardedArgs,
     paths,
     baseEnv: cleanEnvBase,
@@ -225,19 +242,18 @@ async function runShim(): Promise<void> {
   }
 
   child.on("close", (code) => {
-    const exitStore = new StateStore(paths.dbFile);
     try {
-      const latestLease = exitStore.getLease(lease.lease_id) ?? lease;
+      const latestLease = store.getLease(lease.lease_id) ?? lease;
       const rolledOver =
         latestLease.state === "FUSED" || latestLease.state === "WRAPPING_UP";
-      ensureFallbackHandoffOnExit(exitStore, latestLease);
-      exitStore.updateLeaseState(lease.lease_id, "EXITED", {
-        exit_code: rolledOver ? EXIT_QUOTA_ROLLOVER : (code ?? 0),
+      ensureFallbackHandoffOnExit(store, latestLease);
+      store.updateLease(lease.lease_id, (l) => {
+        l.state = "EXITED";
+        l.ended_at_ms = Date.now();
+        l.exit_code = rolledOver ? EXIT_QUOTA_ROLLOVER : (code ?? 0);
       });
-      exitStore.close();
       process.exit(rolledOver ? EXIT_QUOTA_ROLLOVER : (code ?? 0));
     } catch {
-      exitStore.close();
       process.exit(code ?? 0);
     }
   });

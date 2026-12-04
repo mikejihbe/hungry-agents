@@ -2,105 +2,91 @@
 
 Quota-paced multi-account agent scheduler, non-destructive `PATH` shim, and cross-harness wrap-up fuse for **Claude Code (`claude`)**, **Grok Build (`grok`)**, **Antigravity (`agy`)**, and **OpenCode (`opencode` + local `oMLX` / `LM Studio`)**.
 
-Designed to keep multi-subscription setups running near target utilization (e.g., `90%`) across arbitrary rolling or calendar windows (5-hour, 7-day, custom buckets) **without triggering paid overages** or invalidating prompt caches via mid-stream HTTP MITM proxying.
+Zero manual configuration files, zero SQLite databases — accounts are onboarded and tuned directly via the CLI, and ephemeral runtime state lives in plain, lock-free JSON files (`$XDG_STATE_HOME/hungry-agents/`).
 
 ---
 
-## Core Architecture
+## Quick Start
 
-1. **Configurable N-Window Pace Corridors + EDF (`3C`)**:
-   * Every account defines `0..N` quota windows (`5h` burst, `168h` weekly rolling, or fixed `calendar` anchors).
-   * Long windows enforce a linear burndown corridor (`target * elapsed_fraction + burst_allowance`) capped strictly at `hard_limit`.
-   * Accounts with `overage_capable = true` **fail closed** if quota telemetry is missing or older than `max_probe_staleness_sec`.
-   * Eligible accounts are ranked by **Expiring-Headroom Velocity** (`usable_headroom / hours_until_soonest_reset`) with worktree stickiness to keep prompt caches warm.
-2. **4-Rung Capability Routing (`max | high | medium | low`)**:
+```bash
+cd ~/code/hungry-agents
+npm install && npm run build
+
+# 1. Install PATH shims, Orca `system` account alignment, skill, and optional poller:
+./dist/cli.mjs install --daemon
+
+# 2. Sign in & auto-register your accounts (auto-discovers windows & extra_usage status):
+hungry-agents login claude work --no-overage
+hungry-agents login claude personal
+hungry-agents login grok work --no-overage
+hungry-agents login grok personal
+hungry-agents login agy
+hungry-agents login opencode studio --url http://mac-studio.local:11435 --model omlx/Qwen3.5-122B-A10B-4bit
+
+# 3. Inspect live quotas, corridors, and setup health:
+hungry-agents status
+hungry-agents doctor
+```
+
+---
+
+## How It Works
+
+1. **Auto-Discovered Windows & Staggered Pace Corridors**:
+   * `hungry-agents login` probes each provider immediately, auto-discovering active buckets (`5h`, `7d`, `7d-fable`, `7d-opus`, `gemini-5h`, `gemini-weekly`, etc.) and checking whether paid extra usage (`extra_usage.is_enabled`) is active on OAuth accounts.
+   * Long windows enforce a linear burndown corridor (`target * elapsed_fraction + burst_allowance`) capped at `hard_limit`.
+   * Accounts with `overage_capable = true` **fail closed** if telemetry is missing or stale.
+2. **EDF Expiring-Headroom Scoring + Cache-Warmth TTL Stickiness**:
+   * Ranks eligible accounts by `usable_headroom / hours_until_soonest_reset` ("drain what expires soonest").
+   * Grants a decaying prompt-cache stickiness bonus within the 5-minute provider cache TTL (`cache_ttl_sec = 300`) scaled by estimated cached context tokens (`0..80k+`), dropping to `0` once the cache is cold.
+3. **4-Rung Capability Routing (`max | high | medium | low`)**:
    * `max`: Apex reasoning (`claude-fable` / `grok-4.7` high / `agy` max)
    * `high`: Spec writing, PR reviews, deep debugging (`opus` / `grok-4.7` / `agy` high)
    * `medium`: Standard implementation (`sonnet` / `composer-2.5`) with automatic overflow to local `opencode`
    * `low`: Repo exploration, test triage, docs, lint cleanup — routed to local `opencode` (`oMLX`) first
-3. **Three-Stage Drain & Git-Safe Wrap-Up Fuse (`85% -> 90% -> Grace=0`)**:
+4. **Three-Stage Drain & Per-Lease Rollover Handoffs (`85% -> 90% -> Grace=0`)**:
    * **85% (`DRAINING`)**: Injects a wrap-up notice via harness hooks while leaving tools open.
-   * **90% (`WRAPPING_UP`, bounded to `4` grace calls)**: Blocks edits, builds, test loops, and subagents, while **allowing** `git status/diff/log/add/restore/stash/commit` and `.hungry-agents/handoff.md` writes so the agent can leave clean git state.
-   * **Grace=0 or 93% (`FUSED`)**: Blocks all tools; if `.hungry-agents/handoff.md` was not written, the outer shim synthesizes a 0-token handoff snapshot from `git status` and `git diff --stat` and exits with code `75` (`EX_TEMPFAIL`) for automatic rollover.
-4. **Zero-Mutation Hook Attachment**:
-   * Never modifies project worktrees (`.claude/`, `.grok/`, `.agents/`) or your default `~/.claude` / `~/.grok`.
-   * Injects hooks per-session from the shim (`claude --plugin-dir`, `agy --settings`, `grok` via `GROK_AUTH_PATH` + isolated `--leader-socket` + Claude-compat config, `opencode` via `OPENCODE_CONFIG_DIR/plugins`).
+   * **90% (`WRAPPING_UP`, 4 grace calls)**: Blocks edits, builds, test loops, and subagents, while **allowing** `git status/diff/log/add/restore/stash/commit` and per-lease handoff writes (`checkpoint_handoff` MCP tool or `$HUNGRY_AGENTS_HANDOFF_FILE`).
+   * **Collision-Free Per-Lease Handoffs**: Stored at `$XDG_STATE_HOME/hungry-agents/handoffs/<lease-id>.md` so concurrent agents in the same worktree never overwrite each other and `git status` stays completely clean.
 
 ---
 
-## Installation & Uninstallation
-
-### Requirements
-* **Node.js >= 22.5** (uses built-in `node:sqlite` in WAL mode; zero native C++ addons)
-* macOS, Linux, or Windows
-
-### Install from Source
+## CLI Reference
 
 ```bash
-cd ~/code/hungry-agents
-npm install
-npm run build
+# Onboarding & removal
+hungry-agents login <claude|grok|agy|opencode> [name] [--no-overage] [--hard-limit 90%]
+hungry-agents logout <account> [--purge]
 
-# Install shims (~/.local/share/hungry-agents/shims), shell RC PATH block,
-# Orca `system` account alignment, and ~/.agents/skills/quota-dispatch:
-./dist/cli.mjs install --daemon
-```
+# CLI policy & window customization (no TOML editing needed)
+hungry-agents config show
+hungry-agents config set warn-at 85%
+hungry-agents config set fuse-at 90%
+hungry-agents account set claude:work --no-overage --hard-limit 90% --burst 15%
+hungry-agents account window grok:work 7d --duration 168h --pacing corridor --target 90%
+hungry-agents account model claude:work --tier max --model claude-fable --effort high
 
-Options for custom setups (Nix, Home Manager, standalone non-Orca machines):
-* `--no-modify-path`: Do not add the `# >>> hungry-agents initialize >>>` block to `~/.zshenv` / `~/.bashrc`; manage `PATH` yourself.
-* `--no-orca`: Do not adjust `orca account select --account system`.
-* `--clis claude,grok,agy,opencode`: Choose which CLIs receive shims.
-
-### Authenticate Your Account Slots
-
-Edit `~/.config/hungry-agents/config.toml` to match your accounts, then sign into each isolated profile once:
-
-```bash
-hungry-agents login claude-work
-hungry-agents login claude-personal
-hungry-agents login grok-work
-hungry-agents login grok-personal
-
-# Fetch initial quota baselines and verify everything passes:
-hungry-agents probe
+# Introspection & task dispatch
+hungry-agents status [--json]
+hungry-agents explain [--tier high] [--cli claude]
+hungry-agents which claude --tier high
+hungry-agents probe [<account>] [--debug]
+hungry-agents dispatch --tier medium --prompt "Implement feature X"
+hungry-agents handoffs [--all]
+hungry-agents resume [<lease-id>]
 hungry-agents doctor
-hungry-agents status
-```
 
-### Clean Uninstall
-
-```bash
-# Removes PATH shims, shell RC block, poller daemon, and restores Orca account settings
-# while preserving ~/.config/hungry-agents/config.toml and OAuth logins in profiles/:
+# Clean uninstall (preserves auth profiles unless --purge-profiles is passed)
 hungry-agents uninstall
-
-# Optional flags if wiping completely:
-hungry-agents uninstall --purge-state --purge-profiles
 ```
 
 ---
 
-## Debugging & Introspection Commands
+## Runtime Filesystem Layout (Plain JSON, Zero Database)
 
-| Command | Purpose |
-| :--- | :--- |
-| `hungry-agents doctor` | Checks Node runtime, `config.toml`, SQLite WAL health, `PATH` shim shadowing, upstream binaries, and Orca status. |
-| `hungry-agents status [--json]` | Displays per-account window effective % (`probed + optimistic_delta`), corridor ceilings, reset timers, and active leases. |
-| `hungry-agents explain [--tier high] [--cli claude] [--last]` | Prints EDF scoring math and exact disqualification reasons (or replays `--last` routing decision). |
-| `hungry-agents which <cli> [--tier medium]` | Dry-runs `[shim] -> [selected account + env + injected flags] -> [real binary]` without launching a TUI. |
-| `hungry-agents probe [<id>] --debug` | Runs live collector probes with redacted payload diagnostics. |
-| `hungry-agents config dump` | Prints resolved XDG directories and validated configuration. |
-| `hungry-agents set-quota <id> <win> <pct>` | Records a manual utilization snapshot (for testing rollover or manual overrides). |
-
----
-
-## SQLite Database (`$XDG_STATE_HOME/hungry-agents/state.db`)
-
-`state.db` stores **ephemeral runtime telemetry only** — never OAuth tokens/keys (kept in isolated CLI profile dirs / OS Keychain) and never source-of-truth config (`config.toml`). Deleting `state.db` is always non-destructive.
-
-* `probe_snapshots`: Authoritative quota polls + 14-day burndown history.
-* `optimistic_ledger`: Between-poll pessimistic per-turn burn estimates, reconciled automatically when `probed_at_ms` advances.
-* `leases`: Active & recent shimmed CLI sessions, PIDs, and fuse state (`ACTIVE` / `DRAINING` / `WRAPPING_UP` / `FUSED` / `EXITED`).
-* `handoffs`: Registry of `.hungry-agents/handoff.md` rollover checkpoints per worktree.
-* `routing_decisions`: Ring buffer (last 1,000 routing decisions) backing `hungry-agents explain --last`.
-* `runtime_meta`: Schema version and background poller heartbeat.
+* **Declarative Config:** `$XDG_CONFIG_HOME/hungry-agents/config.toml`
+* **Isolated CLI Profiles & Shims:** `$XDG_DATA_HOME/hungry-agents/{profiles,shims,plugins}/`
+* **Lock-Free Runtime State:** `$XDG_STATE_HOME/hungry-agents/`
+  * `quotas/<account>.json` — Latest probed window readings per account (atomic write-rename).
+  * `leases/<lease-id>.json` — Per-session PID, fuse state, grace counter, and un-reconciled turn deltas.
+  * `handoffs/<lease-id>.md` — Per-lease rollover handoff markdown.

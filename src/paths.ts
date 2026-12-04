@@ -9,7 +9,9 @@ export interface HungryPaths {
   profilesDir: string;
   pluginsDir: string;
   stateDir: string;
-  dbFile: string;
+  quotasDir: string;
+  leasesDir: string;
+  handoffsDir: string;
   installManifestFile: string;
   daemonLogFile: string;
 }
@@ -22,6 +24,14 @@ export function expandTilde(inputPath: string, home: string = homedir()): string
     return join(home, inputPath.slice(2));
   }
   return inputPath;
+}
+
+/**
+ * Converts an account ID like `claude:work` into a cross-OS filesystem-safe
+ * slug (`claude__work`) so Windows NTFS never chokes on `:` in paths.
+ */
+export function toSafeFileSlug(id: string): string {
+  return id.replace(/:/g, "__").replace(/[^a-zA-Z0-9._-]/g, "_");
 }
 
 export function resolveHungryPaths(
@@ -85,7 +95,9 @@ export function resolveHungryPaths(
     profilesDir: join(dataDir, "profiles"),
     pluginsDir: join(dataDir, "plugins"),
     stateDir,
-    dbFile: join(stateDir, "state.db"),
+    quotasDir: join(stateDir, "quotas"),
+    leasesDir: join(stateDir, "leases"),
+    handoffsDir: join(stateDir, "handoffs"),
     installManifestFile: join(stateDir, "install-manifest.json"),
     daemonLogFile: join(stateDir, "poller.log"),
   };

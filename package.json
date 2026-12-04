@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=20.0.0"
   },
   "bin": {
     "hungry-agents": "./dist/cli.mjs"
@@ -19,7 +19,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --no-warnings=ExperimentalWarning --test dist-test/**/*.test.mjs",
+    "test": "npm run build && node --test dist-test/**/*.test.mjs",
     "qa": "npm run typecheck && npm test"
   },
   "dependencies": {

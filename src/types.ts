@@ -67,7 +67,9 @@ export interface DefaultsConfig {
   wrap_up_grace_calls: number;
   probe_interval_sec: number;
   max_probe_staleness_sec: number;
-  sticky_bonus: number;
+  cache_ttl_sec: number;
+  max_cache_stickiness_bonus: number;
+  auto_discover_windows: boolean;
   allow_git_commit_no_verify: boolean;
 }
 
@@ -85,18 +87,24 @@ export type ProbeStatus =
   | "parse_err"
   | "unsupported";
 
-export interface ProbeSnapshot {
-  id: number;
-  account_id: string;
+export interface StoredWindowQuote {
   window_id: string;
   probed_at_ms: number;
   utilization: number;
   resets_at_ms: number | null;
-  raw_used: number | null;
-  raw_limit: number | null;
+  duration_hours_hint?: number;
+  raw_used?: number | null;
+  raw_limit?: number | null;
   status: ProbeStatus;
   latency_ms: number;
-  error_msg: string | null;
+  error_msg?: string | null;
+}
+
+export interface AccountQuotaFile {
+  account_id: string;
+  updated_at_ms: number;
+  extra_usage_enabled?: boolean | null;
+  windows: Record<string, StoredWindowQuote>;
 }
 
 export type LeaseState =
@@ -106,8 +114,16 @@ export type LeaseState =
   | "FUSED"
   | "EXITED";
 
+export interface OptimisticTurnEntry {
+  at_ms: number;
+  delta_utilization: number;
+  window_ids: string[];
+  est_tokens: number;
+}
+
 export interface LeaseRecord {
   lease_id: string;
+  parent_lease_id: string | null;
   account_id: string;
   cli: HarnessId;
   tier: CapabilityTier;
@@ -122,18 +138,10 @@ export interface LeaseRecord {
   heartbeat_at_ms: number;
   ended_at_ms: number | null;
   exit_code: number | null;
-}
-
-export interface HandoffRecord {
-  handoff_id: string;
-  from_lease_id: string;
-  claimed_by_lease_id: string | null;
-  worktree_path: string;
-  git_head_sha: string | null;
-  handoff_path: string;
-  tier: CapabilityTier;
-  created_at_ms: number;
-  claimed_at_ms: number | null;
+  estimated_cached_tokens: number;
+  handoff_path: string | null;
+  handoff_claimed_by: string | null;
+  turns: OptimisticTurnEntry[];
 }
 
 export interface WindowEvaluation {
@@ -161,7 +169,8 @@ export interface CandidateEvaluation {
   model_spec: ModelTierSpec;
   active_leases: number;
   max_concurrency: number | null;
-  sticky: boolean;
+  warm_cache_tokens: number;
+  cache_stickiness_bonus: number;
   eligible: boolean;
   disqualify_reason?: string;
   score: number;

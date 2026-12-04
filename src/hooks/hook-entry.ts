@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { loadConfig } from "../config/schema.js";
-import { StateStore } from "../db/store.js";
 import { resolveHungryPaths } from "../paths.js";
 import {
   evaluateHookEvent,
   NormalizedHookInput,
   NormalizedToolCategory,
 } from "../scheduler/fuse.js";
+import { FsStateStore } from "../state/fs-store.js";
 
 function classifyTool(
   toolName: string | undefined,
@@ -20,7 +20,6 @@ function classifyTool(
   const name = (toolName ?? "").trim();
   const lower = name.toLowerCase();
 
-  // Self MCP tools from hungry-agents
   if (
     lower.includes("hungry-agents") ||
     lower.includes("hungry_agents") ||
@@ -30,7 +29,6 @@ function classifyTool(
     return { category: "self_mcp" };
   }
 
-  // Shell execution across Claude (Bash), Grok (Bash/bash), Antigravity (run_command), OpenCode (bash)
   if (
     lower === "bash" ||
     lower === "run_command" ||
@@ -44,7 +42,6 @@ function classifyTool(
     return { category: "shell", shellCommand: cmd };
   }
 
-  // File write/edit tools
   if (
     lower === "write" ||
     lower === "edit" ||
@@ -64,7 +61,6 @@ function classifyTool(
     return { category: "write", targetPath };
   }
 
-  // Subagent spawning
   if (
     lower === "task" ||
     lower === "invoke_subagent" ||
@@ -74,7 +70,6 @@ function classifyTool(
     return { category: "subagent" };
   }
 
-  // Read-only navigation
   if (
     lower === "read" ||
     lower === "glob" ||
@@ -120,7 +115,6 @@ export function parseStdinHookPayload(
     event = "SessionStart";
   }
 
-  // Extract tool name & args across Claude, Grok, and Antigravity schemas
   const agyToolCall = obj.toolCall as
     | { name?: string; args?: Record<string, unknown> }
     | undefined;
@@ -162,7 +156,6 @@ function main(): void {
   const explicitEvent =
     typeof values.event === "string" ? values.event : undefined;
 
-  // Fast exit if running outside a hungry-agents managed lease
   const leaseId = process.env.HUNGRY_AGENTS_LEASE_ID;
   if (!leaseId) {
     if (harness === "agy" || harness === "grok") {
@@ -184,11 +177,10 @@ function main(): void {
     stdinText = "";
   }
 
-  const paths = resolveHungryPaths();
-  let store: StateStore | null = null;
   try {
+    const paths = resolveHungryPaths();
     const config = loadConfig(paths);
-    store = new StateStore(paths.dbFile);
+    const store = new FsStateStore(paths);
     const input = parseStdinHookPayload(stdinText, explicitEvent);
     const verdict = evaluateHookEvent(config, store, input);
 
@@ -263,17 +255,13 @@ function main(): void {
       process.exit(0);
     }
   } catch {
-    // Fail gracefully if config/db unreadable inside hook
     if (harness === "agy" || harness === "grok") {
       process.stdout.write(JSON.stringify({ decision: "allow" }) + "\n");
     }
     process.exit(0);
-  } finally {
-    store?.close();
   }
 }
 
-// Only execute CLI main when invoked directly as hook.mjs
 if (
   process.argv[1] &&
   (process.argv[1].endsWith("hook.mjs") ||

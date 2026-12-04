@@ -1,7 +1,18 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
-import { parse as parseToml } from "smol-toml";
-import { expandTilde, HungryPaths, resolveHungryPaths } from "../paths.js";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
+import {
+  expandTilde,
+  HungryPaths,
+  resolveHungryPaths,
+  toSafeFileSlug,
+} from "../paths.js";
 import {
   AccountSpec,
   CAPABILITY_TIERS,
@@ -34,7 +45,9 @@ export const DEFAULT_CONFIG_VALUES: DefaultsConfig = {
   wrap_up_grace_calls: 4,
   probe_interval_sec: 180,
   max_probe_staleness_sec: 600,
-  sticky_bonus: 0.02,
+  cache_ttl_sec: 300,
+  max_cache_stickiness_bonus: 0.25,
+  auto_discover_windows: true,
   allow_git_commit_no_verify: false,
 };
 
@@ -45,7 +58,7 @@ function expectRecord(val: unknown, ctx: string): Record<string, unknown> {
   return val as Record<string, unknown>;
 }
 
-function expectFraction(
+export function expectFraction(
   val: unknown,
   ctx: string,
   opts: { allowZero?: boolean; max?: number } = {},
@@ -125,13 +138,22 @@ function parseDefaults(raw: unknown): DefaultsConfig {
     );
   }
 
-  const stickyBonus =
-    obj.sticky_bonus !== undefined
-      ? expectFraction(obj.sticky_bonus, "defaults.sticky_bonus", {
-          allowZero: true,
-          max: 1.0,
-        })
-      : DEFAULT_CONFIG_VALUES.sticky_bonus;
+  const cacheTtlSec =
+    obj.cache_ttl_sec !== undefined
+      ? Number(obj.cache_ttl_sec)
+      : DEFAULT_CONFIG_VALUES.cache_ttl_sec;
+  if (!Number.isFinite(cacheTtlSec) || cacheTtlSec < 0) {
+    throw new ConfigValidationError(`defaults.cache_ttl_sec must be >= 0`);
+  }
+
+  const maxCacheBonus =
+    obj.max_cache_stickiness_bonus !== undefined
+      ? expectFraction(
+          obj.max_cache_stickiness_bonus,
+          "defaults.max_cache_stickiness_bonus",
+          { allowZero: true, max: 2.0 },
+        )
+      : DEFAULT_CONFIG_VALUES.max_cache_stickiness_bonus;
 
   return {
     default_tier: defaultTier,
@@ -141,7 +163,12 @@ function parseDefaults(raw: unknown): DefaultsConfig {
     wrap_up_grace_calls: graceCalls,
     probe_interval_sec: probeInterval,
     max_probe_staleness_sec: maxStaleness,
-    sticky_bonus: stickyBonus,
+    cache_ttl_sec: cacheTtlSec,
+    max_cache_stickiness_bonus: maxCacheBonus,
+    auto_discover_windows:
+      obj.auto_discover_windows === undefined
+        ? DEFAULT_CONFIG_VALUES.auto_discover_windows
+        : Boolean(obj.auto_discover_windows),
     allow_git_commit_no_verify: Boolean(
       obj.allow_git_commit_no_verify ??
         DEFAULT_CONFIG_VALUES.allow_git_commit_no_verify,
@@ -166,7 +193,10 @@ function parseWindow(raw: unknown, ctx: string): WindowSpec {
   }
   let anchorIso: string | undefined;
   if (kind === "calendar") {
-    if (typeof obj.anchor_iso !== "string" || Number.isNaN(Date.parse(obj.anchor_iso))) {
+    if (
+      typeof obj.anchor_iso !== "string" ||
+      Number.isNaN(Date.parse(obj.anchor_iso))
+    ) {
       throw new ConfigValidationError(
         `${ctx}.anchor_iso must be a valid ISO-8601 timestamp when kind = "calendar"`,
       );
@@ -237,8 +267,13 @@ function parseModelTier(
   }
   let windows: string[] | undefined;
   if (obj.windows !== undefined) {
-    if (!Array.isArray(obj.windows) || obj.windows.some((w) => typeof w !== "string")) {
-      throw new ConfigValidationError(`${ctx}.windows must be an array of window IDs`);
+    if (
+      !Array.isArray(obj.windows) ||
+      obj.windows.some((w) => typeof w !== "string")
+    ) {
+      throw new ConfigValidationError(
+        `${ctx}.windows must be an array of window IDs`,
+      );
     }
     windows = obj.windows as string[];
     for (const wid of windows) {
@@ -258,7 +293,10 @@ function parseModelTier(
       : 0.002;
 
   return {
-    model: typeof obj.model === "string" && obj.model.trim() !== "" ? obj.model.trim() : undefined,
+    model:
+      typeof obj.model === "string" && obj.model.trim() !== ""
+        ? obj.model.trim()
+        : undefined,
     effort,
     role,
     windows,
@@ -273,21 +311,24 @@ export function validateConfigObject(
   const root = expectRecord(raw, "config");
   const version = root.version ?? 1;
   if (version !== 1) {
-    throw new ConfigValidationError(`Unsupported config version: ${String(version)}`);
+    throw new ConfigValidationError(
+      `Unsupported config version: ${String(version)}`,
+    );
   }
 
   const defaults = parseDefaults(root.defaults);
-  if (!Array.isArray(root.accounts) || root.accounts.length === 0) {
-    throw new ConfigValidationError(`config.accounts must be a non-empty array`);
+  const rawAccounts = root.accounts === undefined ? [] : root.accounts;
+  if (!Array.isArray(rawAccounts)) {
+    throw new ConfigValidationError(`config.accounts must be an array`);
   }
 
   const seenAccountIds = new Set<string>();
-  const accounts: AccountSpec[] = root.accounts.map((item, idx) => {
+  const accounts: AccountSpec[] = rawAccounts.map((item, idx) => {
     const ctx = `accounts[${idx}]`;
     const obj = expectRecord(item, ctx);
-    if (typeof obj.id !== "string" || !/^[a-zA-Z0-9._-]+$/.test(obj.id)) {
+    if (typeof obj.id !== "string" || !/^[a-zA-Z0-9:._-]+$/.test(obj.id)) {
       throw new ConfigValidationError(
-        `${ctx}.id must match /^[a-zA-Z0-9._-]+$/`,
+        `${ctx}.id must match /^[a-zA-Z0-9:._-]+$/`,
       );
     }
     if (seenAccountIds.has(obj.id)) {
@@ -349,7 +390,8 @@ export function validateConfigObject(
       );
     }
 
-    const rawEnv = obj.env !== undefined ? expectRecord(obj.env, `${ctx}.env`) : {};
+    const rawEnv =
+      obj.env !== undefined ? expectRecord(obj.env, `${ctx}.env`) : {};
     const envMap: Record<string, string> = {};
     for (const [ek, ev] of Object.entries(rawEnv)) {
       envMap[ek] = expandTilde(String(ev));
@@ -358,7 +400,7 @@ export function validateConfigObject(
     const profileDir =
       typeof obj.profile_dir === "string" && obj.profile_dir.trim() !== ""
         ? expandTilde(obj.profile_dir.trim())
-        : join(paths.profilesDir, obj.id);
+        : join(paths.profilesDir, toSafeFileSlug(obj.id));
 
     const maxConcurrency =
       obj.max_concurrency !== undefined ? Number(obj.max_concurrency) : undefined;
@@ -420,6 +462,14 @@ export function validateConfigObject(
   };
 }
 
+export function createEmptyConfig(): HungryConfig {
+  return {
+    version: 1,
+    defaults: { ...DEFAULT_CONFIG_VALUES },
+    accounts: [],
+  };
+}
+
 export function loadConfigFromTomlString(
   tomlText: string,
   paths: HungryPaths = resolveHungryPaths(),
@@ -437,302 +487,51 @@ export function loadConfigFromTomlString(
 
 export function loadConfig(paths: HungryPaths = resolveHungryPaths()): HungryConfig {
   if (!existsSync(paths.configFile)) {
-    throw new ConfigValidationError(
-      `Config file not found at ${paths.configFile}. Run "hungry-agents init" to generate a starter config.`,
-    );
+    return createEmptyConfig();
   }
   const raw = readFileSync(paths.configFile, "utf8");
   return loadConfigFromTomlString(raw, paths);
 }
 
-export function generateStarterConfigToml(): string {
-  return `# hungry-agents configuration (v1)
-# Edit window durations, watermarks, profile paths, and model IDs to match your subscriptions.
-version = 1
-
-[defaults]
-default_tier = "medium"
-warn_watermark = 0.85
-fuse_watermark = 0.90
-hard_abort_watermark = 0.93
-wrap_up_grace_calls = 4
-probe_interval_sec = 180
-max_probe_staleness_sec = 600
-sticky_bonus = 0.02
-allow_git_commit_no_verify = false
-
-# ---------------------------------------------------------------------------
-# 1. Claude Work (overage_capable = true -> fail-closed on stale telemetry)
-# ---------------------------------------------------------------------------
-[[accounts]]
-id = "claude-work"
-cli = "claude"
-overage_capable = true
-collector = "claude-oauth"
-profile_dir = "~/.local/share/hungry-agents/profiles/claude-work"
-
-  [[accounts.windows]]
-  id = "5h"
-  kind = "rolling"
-  duration_hours = 5
-  target = 0.90
-  hard_limit = 0.90
-  pacing = "none"
-
-  [[accounts.windows]]
-  id = "7d"
-  kind = "rolling"
-  duration_hours = 168
-  target = 0.90
-  hard_limit = 0.90
-  pacing = "corridor"
-  burst_allowance = 0.15
-
-  [accounts.models.max]
-  model = "claude-fable"
-  effort = "high"
-  role = "primary"
-  optimistic_turn_cost = 0.008
-
-  [accounts.models.high]
-  model = "opus"
-  effort = "high"
-  role = "primary"
-  optimistic_turn_cost = 0.004
-
-  [accounts.models.medium]
-  model = "sonnet"
-  effort = "medium"
-  role = "primary"
-  optimistic_turn_cost = 0.0015
-
-  [accounts.models.low]
-  model = "haiku"
-  effort = "low"
-  role = "overflow"
-  optimistic_turn_cost = 0.0005
-
-# ---------------------------------------------------------------------------
-# 2. Claude Personal
-# ---------------------------------------------------------------------------
-[[accounts]]
-id = "claude-personal"
-cli = "claude"
-overage_capable = false
-collector = "claude-oauth"
-profile_dir = "~/.local/share/hungry-agents/profiles/claude-personal"
-
-  [[accounts.windows]]
-  id = "5h"
-  kind = "rolling"
-  duration_hours = 5
-  target = 0.90
-  hard_limit = 0.92
-  pacing = "none"
-
-  [[accounts.windows]]
-  id = "7d"
-  kind = "rolling"
-  duration_hours = 168
-  target = 0.90
-  hard_limit = 0.92
-  pacing = "corridor"
-  burst_allowance = 0.15
-
-  [accounts.models.max]
-  model = "claude-fable"
-  effort = "high"
-  role = "primary"
-  optimistic_turn_cost = 0.008
-
-  [accounts.models.high]
-  model = "opus"
-  effort = "high"
-  role = "primary"
-  optimistic_turn_cost = 0.004
-
-  [accounts.models.medium]
-  model = "sonnet"
-  effort = "medium"
-  role = "primary"
-  optimistic_turn_cost = 0.0015
-
-  [accounts.models.low]
-  model = "haiku"
-  effort = "low"
-  role = "overflow"
-  optimistic_turn_cost = 0.0005
-
-# ---------------------------------------------------------------------------
-# 3. Grok Build Work (overage_capable = true)
-# ---------------------------------------------------------------------------
-[[accounts]]
-id = "grok-work"
-cli = "grok"
-overage_capable = true
-collector = "grok-stdio"
-profile_dir = "~/.local/share/hungry-agents/profiles/grok-work"
-
-  [[accounts.windows]]
-  id = "7d"
-  kind = "rolling"
-  duration_hours = 168
-  target = 0.90
-  hard_limit = 0.90
-  pacing = "corridor"
-  burst_allowance = 0.15
-
-  [accounts.models.max]
-  model = "grok-4.7"
-  effort = "high"
-  role = "primary"
-  optimistic_turn_cost = 0.006
-
-  [accounts.models.high]
-  model = "grok-4.7"
-  effort = "medium"
-  role = "primary"
-  optimistic_turn_cost = 0.003
-
-  [accounts.models.medium]
-  model = "composer-2.5"
-  effort = "medium"
-  role = "primary"
-  optimistic_turn_cost = 0.0015
-
-  [accounts.models.low]
-  model = "composer-2.5"
-  effort = "low"
-  role = "overflow"
-  optimistic_turn_cost = 0.0006
-
-# ---------------------------------------------------------------------------
-# 4. Grok Build Personal
-# ---------------------------------------------------------------------------
-[[accounts]]
-id = "grok-personal"
-cli = "grok"
-overage_capable = false
-collector = "grok-stdio"
-profile_dir = "~/.local/share/hungry-agents/profiles/grok-personal"
-
-  [[accounts.windows]]
-  id = "7d"
-  kind = "rolling"
-  duration_hours = 168
-  target = 0.90
-  hard_limit = 0.92
-  pacing = "corridor"
-  burst_allowance = 0.15
-
-  [accounts.models.max]
-  model = "grok-4.7"
-  effort = "high"
-  role = "primary"
-  optimistic_turn_cost = 0.006
-
-  [accounts.models.high]
-  model = "grok-4.7"
-  effort = "medium"
-  role = "primary"
-  optimistic_turn_cost = 0.003
-
-  [accounts.models.medium]
-  model = "composer-2.5"
-  effort = "medium"
-  role = "primary"
-  optimistic_turn_cost = 0.0015
-
-  [accounts.models.low]
-  model = "composer-2.5"
-  effort = "low"
-  role = "overflow"
-  optimistic_turn_cost = 0.0006
-
-# ---------------------------------------------------------------------------
-# 5. Antigravity Personal (dual Gemini + 3p buckets from \`agy usage --json\`)
-# ---------------------------------------------------------------------------
-[[accounts]]
-id = "agy-personal"
-cli = "agy"
-overage_capable = false
-collector = "agy-cli"
-profile_dir = "~/.local/share/hungry-agents/profiles/agy-personal"
-
-  [[accounts.windows]]
-  id = "gemini-5h"
-  kind = "rolling"
-  duration_hours = 5
-  target = 0.90
-  hard_limit = 0.92
-  pacing = "none"
-
-  [[accounts.windows]]
-  id = "gemini-weekly"
-  kind = "rolling"
-  duration_hours = 168
-  target = 0.90
-  hard_limit = 0.92
-  pacing = "corridor"
-  burst_allowance = 0.15
-
-  [accounts.models.max]
-  effort = "max"
-  role = "primary"
-  windows = ["gemini-5h", "gemini-weekly"]
-  optimistic_turn_cost = 0.006
-
-  [accounts.models.high]
-  effort = "high"
-  role = "primary"
-  windows = ["gemini-5h", "gemini-weekly"]
-  optimistic_turn_cost = 0.003
-
-  [accounts.models.medium]
-  effort = "medium"
-  role = "primary"
-  windows = ["gemini-5h", "gemini-weekly"]
-  optimistic_turn_cost = 0.0015
-
-  [accounts.models.low]
-  effort = "low"
-  role = "overflow"
-  windows = ["gemini-5h", "gemini-weekly"]
-  optimistic_turn_cost = 0.0005
-
-# ---------------------------------------------------------------------------
-# 6. Mac Studio Local Inference (OpenCode + oMLX Qwen3.5-122B-A10B)
-#    Primary for \`low\`, zero-overage overflow for \`medium\`.
-# ---------------------------------------------------------------------------
-[[accounts]]
-id = "mac-studio-opencode"
-cli = "opencode"
-overage_capable = false
-max_concurrency = 2
-collector = "local-http"
-profile_dir = "~/.local/share/hungry-agents/profiles/mac-studio-opencode"
-collector_options = { base_url = "http://mac-studio.local:11435" }
-
-  [accounts.models.medium]
-  model = "omlx/Qwen3.5-122B-A10B-4bit"
-  role = "overflow"
-  optimistic_turn_cost = 0.0
-
-  [accounts.models.low]
-  model = "omlx/Qwen3.5-122B-A10B-4bit"
-  role = "primary"
-  optimistic_turn_cost = 0.0
-`;
+function stripUndefinedDeep(val: unknown): unknown {
+  if (Array.isArray(val)) {
+    return val.map(stripUndefinedDeep);
+  }
+  if (typeof val === "object" && val !== null) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out;
+  }
+  return val;
 }
 
-export function writeStarterConfigIfMissing(
+export function saveConfig(
+  config: HungryConfig,
+  paths: HungryPaths = resolveHungryPaths(),
+): void {
+  const validated = validateConfigObject(stripUndefinedDeep(config), paths);
+  mkdirSync(dirname(paths.configFile), { recursive: true });
+  const header =
+    `# hungry-agents configuration (managed via CLI: \`hungry-agents login\`, \`hungry-agents config\`, \`hungry-agents account\`)\n`;
+  const body = stringifyToml(
+    stripUndefinedDeep(validated) as Record<string, unknown>,
+  );
+  const tmpPath = `${paths.configFile}.${process.pid}.tmp`;
+  writeFileSync(tmpPath, `${header}${body}\n`, "utf8");
+  renameSync(tmpPath, paths.configFile);
+}
+
+export function writeEmptyConfigIfMissing(
   paths: HungryPaths = resolveHungryPaths(),
   force = false,
 ): { path: string; created: boolean } {
   if (existsSync(paths.configFile) && !force) {
     return { path: paths.configFile, created: false };
   }
-  mkdirSync(dirname(paths.configFile), { recursive: true });
-  writeFileSync(paths.configFile, generateStarterConfigToml(), "utf8");
+  saveConfig(createEmptyConfig(), paths);
   return { path: paths.configFile, created: true };
 }

@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HungryPaths } from "../paths.js";
+import { HungryPaths, toSafeFileSlug } from "../paths.js";
 import { AccountSpec, LeaseRecord, ModelTierSpec } from "../types.js";
 
 export interface DistBundlePaths {
@@ -32,16 +32,12 @@ export function resolveDistBundlePaths(): DistBundlePaths {
   };
 }
 
-/**
- * Formats a shell-safe cross-OS command (`sh -c` on POSIX, `cmd /c` on Windows)
- * invoking Node directly without .sh or .bat scripts.
- */
 export function buildCrossPlatformHookCommand(
   bundles: DistBundlePaths,
   harness: "claude" | "grok" | "agy",
   event: "PreToolUse" | "PostToolUse" | "Stop" | "SessionStart",
 ): string {
-  return `"${bundles.nodeExecPath}" --no-warnings=ExperimentalWarning "${bundles.hookMjs}" --harness ${harness} --event ${event}`;
+  return `"${bundles.nodeExecPath}" "${bundles.hookMjs}" --harness ${harness} --event ${event}`;
 }
 
 export function ensureHarnessPluginArtifacts(
@@ -52,7 +48,6 @@ export function ensureHarnessPluginArtifacts(
   grokCompatConfigDir: string;
   agySettingsFile: string;
 } {
-  // 1. Claude Code ephemeral --plugin-dir bundle
   const claudePluginDir = join(paths.pluginsDir, "claude-plugin");
   mkdirSync(join(claudePluginDir, ".claude-plugin"), { recursive: true });
   mkdirSync(join(claudePluginDir, "hooks"), { recursive: true });
@@ -62,7 +57,7 @@ export function ensureHarnessPluginArtifacts(
     JSON.stringify(
       {
         name: "hungry-agents",
-        version: "0.1.0",
+        version: "0.2.0",
         description:
           "Quota-paced 85% drain warning, 90% wrap-up fuse, and budget MCP tools",
       },
@@ -139,7 +134,7 @@ export function ensureHarnessPluginArtifacts(
         mcpServers: {
           "hungry-agents": {
             command: bundles.nodeExecPath,
-            args: ["--no-warnings=ExperimentalWarning", bundles.mcpMjs],
+            args: [bundles.mcpMjs],
           },
         },
       },
@@ -149,7 +144,6 @@ export function ensureHarnessPluginArtifacts(
     "utf8",
   );
 
-  // 2. Grok session-isolated Claude-compat hooks + MCP dir (loaded via CLAUDE_CONFIG_DIR in Grok)
   const grokCompatConfigDir = join(paths.pluginsDir, "grok-compat");
   mkdirSync(grokCompatConfigDir, { recursive: true });
   writeFileSync(
@@ -212,7 +206,6 @@ export function ensureHarnessPluginArtifacts(
     "utf8",
   );
 
-  // 3. Antigravity (`agy`) session-only --settings JSON file
   const agyDir = join(paths.pluginsDir, "agy");
   mkdirSync(agyDir, { recursive: true });
   const agySettingsFile = join(agyDir, "session-settings.json");
@@ -285,10 +278,65 @@ function argvHasFlag(argv: string[], flags: string[]): boolean {
   return false;
 }
 
+export function ensureOpenCodeProviderConfig(
+  profileDir: string,
+  account: AccountSpec,
+  modelSpec: ModelTierSpec,
+): void {
+  const cfgPath = join(profileDir, "opencode.json");
+  if (existsSync(cfgPath) || !account.collector_options.base_url) {
+    return;
+  }
+  const fullModel = modelSpec.model ?? "omlx/Qwen3.5-122B-A10B-4bit";
+  const modelKey = fullModel.includes("/")
+    ? fullModel.split("/").slice(1).join("/")
+    : fullModel;
+  const providerKey = fullModel.includes("/")
+    ? fullModel.split("/")[0]!
+    : "omlx";
+  const baseUrl = `${account.collector_options.base_url.replace(/\/$/, "")}/v1`;
+
+  writeFileSync(
+    cfgPath,
+    JSON.stringify(
+      {
+        $schema: "https://opencode.ai/config.json",
+        model: `${providerKey}/${modelKey}`,
+        small_model: `${providerKey}/${modelKey}`,
+        provider: {
+          [providerKey]: {
+            npm: "@ai-sdk/openai-compatible",
+            name: `Local Inference (${account.id})`,
+            options: {
+              baseURL: baseUrl,
+              apiKey: "local-no-key",
+            },
+            models: {
+              [modelKey]: {
+                name: modelKey,
+                tool_call: true,
+                reasoning: true,
+                limit: {
+                  context: 131072,
+                  output: 16384,
+                },
+              },
+            },
+          },
+        },
+      },
+      null,
+      2,
+    ) + "\n",
+    "utf8",
+  );
+}
+
 export function prepareSessionLaunchConfig(params: {
   account: AccountSpec;
   modelSpec: ModelTierSpec;
   lease: LeaseRecord;
+  handoffFilePath: string;
   userArgv: string[];
   paths: HungryPaths;
   bundles?: DistBundlePaths;
@@ -299,13 +347,13 @@ export function prepareSessionLaunchConfig(params: {
 
   const profileDir =
     params.account.profile_dir ??
-    join(params.paths.profilesDir, params.account.id);
+    join(params.paths.profilesDir, toSafeFileSlug(params.account.id));
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
     try {
       chmodSync(profileDir, 0o700);
     } catch {
-      // ignore on filesystems that do not support chmod
+      // ignore
     }
   }
 
@@ -315,6 +363,7 @@ export function prepareSessionLaunchConfig(params: {
     HUNGRY_AGENTS_LEASE_ID: params.lease.lease_id,
     HUNGRY_AGENTS_ACCOUNT_ID: params.account.id,
     HUNGRY_AGENTS_TIER: params.lease.tier,
+    HUNGRY_AGENTS_HANDOFF_FILE: params.handoffFilePath,
   };
 
   const injectedArgs: string[] = [...params.account.extra_args];
@@ -372,6 +421,11 @@ export function prepareSessionLaunchConfig(params: {
     }
   } else if (cli === "opencode") {
     env.OPENCODE_CONFIG_DIR = env.OPENCODE_CONFIG_DIR ?? profileDir;
+    ensureOpenCodeProviderConfig(
+      env.OPENCODE_CONFIG_DIR,
+      params.account,
+      params.modelSpec,
+    );
     const pluginsFolder = join(env.OPENCODE_CONFIG_DIR, "plugins");
     mkdirSync(pluginsFolder, { recursive: true });
     const wrapperPluginPath = join(pluginsFolder, "hungry-agents.mjs");

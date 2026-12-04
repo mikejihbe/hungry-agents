@@ -1,4 +1,4 @@
-import { StateStore } from "../db/store.js";
+import { FsStateStore } from "../state/fs-store.js";
 import {
   AccountSpec,
   CandidateEvaluation,
@@ -13,7 +13,8 @@ import {
 
 const HOUR_MS = 3600 * 1000;
 const MIN_REMAINING_HOURS = 0.25;
-const MIN_STICKY_HEADROOM = 0.05;
+const MIN_CACHE_STICKY_HEADROOM = 0.03;
+const FULL_WARM_CACHE_TOKENS = 80_000;
 
 export interface ComputedTiming {
   windowStartMs: number;
@@ -52,9 +53,7 @@ export function computeWindowTiming(
     };
   }
 
-  // Rolling window
   if (probedResetsAtMs === null || probedResetsAtMs <= 0) {
-    // Unstarted rolling bucket (e.g., Antigravity returns 1970-01-01T00:00:00Z when remaining = 100%)
     const resetsAtMs = nowMs + durationMs;
     return {
       windowStartMs: nowMs,
@@ -66,7 +65,6 @@ export function computeWindowTiming(
   }
 
   if (probedResetsAtMs <= nowMs) {
-    // Previous rolling window already reset prior to nowMs
     const resetsAtMs = nowMs + durationMs;
     return {
       windowStartMs: probedResetsAtMs,
@@ -103,10 +101,34 @@ export function computeCorridorCeiling(
   return Math.min(spec.hard_limit, linearPlusBurst);
 }
 
+/**
+ * Feature #3 (inspired by QuotaMax): Computes prompt-cache stickiness bonus scaled by
+ * warm cached tokens (`0..80k+`) and time remaining before the 5-minute provider cache TTL expires.
+ * Returns 0 once the cache TTL has expired (`idleMs > cacheTtlMs`).
+ */
+export function computeCacheStickinessBonus(params: {
+  cachedTokens: number;
+  idleMs: number;
+  cacheTtlMs: number;
+  maxBonus: number;
+}): number {
+  if (
+    params.cacheTtlMs <= 0 ||
+    params.maxBonus <= 0 ||
+    params.cachedTokens <= 0 ||
+    params.idleMs > params.cacheTtlMs
+  ) {
+    return 0;
+  }
+  const tokenFactor = Math.min(1.0, params.cachedTokens / FULL_WARM_CACHE_TOKENS);
+  const freshnessFactor = 1.0 - 0.5 * (params.idleMs / params.cacheTtlMs);
+  return params.maxBonus * tokenFactor * freshnessFactor;
+}
+
 export function evaluateAccountWindows(
   account: AccountSpec,
   defaults: DefaultsConfig,
-  store: StateStore,
+  store: FsStateStore,
   nowMs: number,
   filterWindowIds?: string[],
 ): WindowEvaluation[] {
@@ -115,11 +137,15 @@ export function evaluateAccountWindows(
     : account.windows;
 
   return activeSpecs.map((spec) => {
-    const latestAny = store.getLatestSnapshot(account.id, spec.id);
-    const latestOk = store.getLatestOkSnapshot(account.id, spec.id);
-    const optimisticDelta = store.getOptimisticDelta(account.id, spec.id);
+    const quote = store.getWindowQuote(account.id, spec.id);
+    const probedAtForDelta = quote && quote.status === "ok" ? quote.probed_at_ms : 0;
+    const optimisticDelta = store.getOptimisticDelta(
+      account.id,
+      spec.id,
+      probedAtForDelta,
+    );
 
-    if (!latestOk) {
+    if (!quote || quote.status !== "ok") {
       const timing = computeWindowTiming(spec, nowMs, null, null);
       const corridorCeiling = computeCorridorCeiling(
         spec,
@@ -127,8 +153,8 @@ export function evaluateAccountWindows(
       );
 
       if (account.overage_capable) {
-        const statusReason = latestAny
-          ? `probe error (${latestAny.status}: ${latestAny.error_msg ?? "no detail"})`
+        const statusReason = quote
+          ? `probe error (${quote.status}: ${quote.error_msg ?? "no detail"})`
           : "missing authoritative probe";
         return {
           window_id: spec.id,
@@ -141,14 +167,14 @@ export function evaluateAccountWindows(
           resets_at_ms: timing.resetsAtMs,
           remaining_hours: timing.remainingHours,
           elapsed_fraction: timing.elapsedFraction,
-          probe_age_sec: null,
-          probe_status: latestAny ? latestAny.status : "missing",
+          probe_age_sec: quote ? Math.max(0, (nowMs - quote.probed_at_ms) / 1000) : null,
+          probe_status: quote ? quote.status : "missing",
           eligible: false,
           disqualify_reason: `fail-closed on overage_capable account: ${statusReason}`,
         };
       }
 
-      if (latestAny && latestAny.status !== "ok") {
+      if (quote && quote.status !== "ok") {
         return {
           window_id: spec.id,
           probed_utilization: 0,
@@ -160,10 +186,10 @@ export function evaluateAccountWindows(
           resets_at_ms: timing.resetsAtMs,
           remaining_hours: timing.remainingHours,
           elapsed_fraction: timing.elapsedFraction,
-          probe_age_sec: Math.max(0, (nowMs - latestAny.probed_at_ms) / 1000),
-          probe_status: latestAny.status,
+          probe_age_sec: Math.max(0, (nowMs - quote.probed_at_ms) / 1000),
+          probe_status: quote.status,
           eligible: false,
-          disqualify_reason: `latest probe failed (${latestAny.status})`,
+          disqualify_reason: `latest probe failed (${quote.status})`,
         };
       }
 
@@ -186,7 +212,6 @@ export function evaluateAccountWindows(
         };
       }
 
-      // Manual collector with no snapshot starts at 0% + optimistic delta
       const eff = optimisticDelta;
       const eligible = eff < corridorCeiling && eff < spec.hard_limit;
       return {
@@ -209,18 +234,17 @@ export function evaluateAccountWindows(
       };
     }
 
-    const probeAgeSec = Math.max(0, (nowMs - latestOk.probed_at_ms) / 1000);
+    const probeAgeSec = Math.max(0, (nowMs - quote.probed_at_ms) / 1000);
     const timing = computeWindowTiming(
       spec,
       nowMs,
-      latestOk.probed_at_ms,
-      latestOk.resets_at_ms,
+      quote.probed_at_ms,
+      quote.resets_at_ms,
     );
     const corridorCeiling = computeCorridorCeiling(spec, timing.elapsedFraction);
-    const probedUtil = timing.rolledOverSinceProbe ? 0 : latestOk.utilization;
+    const probedUtil = timing.rolledOverSinceProbe ? 0 : quote.utilization;
     const effectiveUtil = probedUtil + optimisticDelta;
 
-    // Fail-closed staleness guard on overage-capable accounts
     if (account.overage_capable && probeAgeSec > defaults.max_probe_staleness_sec) {
       return {
         window_id: spec.id,
@@ -234,34 +258,9 @@ export function evaluateAccountWindows(
         remaining_hours: timing.remainingHours,
         elapsed_fraction: timing.elapsedFraction,
         probe_age_sec: probeAgeSec,
-        probe_status: latestAny ? latestAny.status : latestOk.status,
+        probe_status: quote.status,
         eligible: false,
         disqualify_reason: `stale probe (${Math.round(probeAgeSec)}s > ${defaults.max_probe_staleness_sec}s) on overage_capable account`,
-      };
-    }
-
-    // If a more recent probe explicitly returned auth_err or unreachable on a non-overage account, surface it
-    if (
-      latestAny &&
-      latestAny.id !== latestOk.id &&
-      (latestAny.status === "auth_err" || latestAny.status === "unreachable") &&
-      probeAgeSec > defaults.max_probe_staleness_sec
-    ) {
-      return {
-        window_id: spec.id,
-        probed_utilization: probedUtil,
-        optimistic_delta: optimisticDelta,
-        effective_utilization: effectiveUtil,
-        corridor_ceiling: corridorCeiling,
-        hard_limit: spec.hard_limit,
-        target: spec.target,
-        resets_at_ms: timing.resetsAtMs,
-        remaining_hours: timing.remainingHours,
-        elapsed_fraction: timing.elapsedFraction,
-        probe_age_sec: probeAgeSec,
-        probe_status: latestAny.status,
-        eligible: false,
-        disqualify_reason: `probe unhealthy (${latestAny.status}) and last ok snapshot is stale`,
       };
     }
 
@@ -278,7 +277,7 @@ export function evaluateAccountWindows(
         remaining_hours: timing.remainingHours,
         elapsed_fraction: timing.elapsedFraction,
         probe_age_sec: probeAgeSec,
-        probe_status: latestOk.status,
+        probe_status: quote.status,
         eligible: false,
         disqualify_reason: `window "${spec.id}" at ${(effectiveUtil * 100).toFixed(1)}% >= hard_limit ${(spec.hard_limit * 100).toFixed(1)}%`,
       };
@@ -297,7 +296,7 @@ export function evaluateAccountWindows(
         remaining_hours: timing.remainingHours,
         elapsed_fraction: timing.elapsedFraction,
         probe_age_sec: probeAgeSec,
-        probe_status: latestOk.status,
+        probe_status: quote.status,
         eligible: false,
         disqualify_reason: `window "${spec.id}" at ${(effectiveUtil * 100).toFixed(1)}% >= pace corridor ${(corridorCeiling * 100).toFixed(1)}% (elapsed ${(timing.elapsedFraction * 100).toFixed(0)}%)`,
       };
@@ -315,7 +314,7 @@ export function evaluateAccountWindows(
       remaining_hours: timing.remainingHours,
       elapsed_fraction: timing.elapsedFraction,
       probe_age_sec: probeAgeSec,
-      probe_status: latestOk.status,
+      probe_status: quote.status,
       eligible: true,
     };
   });
@@ -325,44 +324,51 @@ export interface SelectAccountOptions {
   tier?: CapabilityTier;
   cli?: HarnessId;
   worktreePath?: string;
-  surface?: "shim" | "dispatch" | "mcp" | "explain";
-  recordDecision?: boolean;
   nowMs?: number;
 }
 
 export function selectAccount(
   config: HungryConfig,
-  store: StateStore,
+  store: FsStateStore,
   options: SelectAccountOptions = {},
 ): RoutingResult {
   const nowMs = options.nowMs ?? Date.now();
   const tier = options.tier ?? config.defaults.default_tier;
   const reqCli = options.cli;
+  const cacheTtlMs = config.defaults.cache_ttl_sec * 1000;
 
   store.reapDeadLeases(nowMs);
 
-  const stickyAccountId = options.worktreePath
-    ? store.getLastAccountForWorktree(options.worktreePath, reqCli)
+  const warmCache = options.worktreePath
+    ? store.getWarmCacheContextForWorktree({
+        worktreePath: options.worktreePath,
+        nowMs,
+        cacheTtlMs,
+        cli: reqCli,
+      })
     : null;
 
   const candidates: CandidateEvaluation[] = [];
 
   for (const account of config.accounts) {
-    if (!account.enabled) {
-      continue;
-    }
-    if (reqCli && account.cli !== reqCli) {
-      continue;
-    }
+    if (!account.enabled) continue;
+    if (reqCli && account.cli !== reqCli) continue;
+
     const modelSpec = account.models[tier];
-    if (!modelSpec) {
-      continue;
-    }
+    if (!modelSpec) continue;
 
     const activeLeases = store.getActiveLeases(account.id).length;
-    const sticky = stickyAccountId === account.id;
+    const isWarmAccount = warmCache?.accountId === account.id;
+    const warmTokens = isWarmAccount ? warmCache!.cachedTokens : 0;
+    const rawCacheBonus = isWarmAccount
+      ? computeCacheStickinessBonus({
+          cachedTokens: warmTokens,
+          idleMs: warmCache!.idleMs,
+          cacheTtlMs,
+          maxBonus: config.defaults.max_cache_stickiness_bonus,
+        })
+      : 0;
 
-    // Concurrency gate (used especially by local Mac Studio slot)
     if (
       account.max_concurrency !== undefined &&
       activeLeases >= account.max_concurrency
@@ -382,7 +388,8 @@ export function selectAccount(
         model_spec: modelSpec,
         active_leases: activeLeases,
         max_concurrency: account.max_concurrency,
-        sticky,
+        warm_cache_tokens: warmTokens,
+        cache_stickiness_bonus: 0,
         eligible: false,
         disqualify_reason: `active leases (${activeLeases}) >= max_concurrency (${account.max_concurrency})`,
         score: -1,
@@ -392,10 +399,9 @@ export function selectAccount(
       continue;
     }
 
-    // Windowless local/health-probed account (e.g. OpenCode + oMLX)
     if (account.windows.length === 0) {
       if (account.collector === "local-http") {
-        const healthSnap = store.getLatestSnapshot(account.id, "__health__");
+        const healthSnap = store.getWindowQuote(account.id, "__health__");
         if (!healthSnap || healthSnap.status !== "ok") {
           candidates.push({
             account_id: account.id,
@@ -405,7 +411,8 @@ export function selectAccount(
             model_spec: modelSpec,
             active_leases: activeLeases,
             max_concurrency: account.max_concurrency ?? null,
-            sticky,
+            warm_cache_tokens: warmTokens,
+            cache_stickiness_bonus: 0,
             eligible: false,
             disqualify_reason: healthSnap
               ? `local server unhealthy (${healthSnap.status}: ${healthSnap.error_msg ?? "unreachable"})`
@@ -421,7 +428,6 @@ export function selectAccount(
       const freeRatio = account.max_concurrency
         ? (account.max_concurrency - activeLeases) / account.max_concurrency
         : 1.0;
-      const score = freeRatio + (sticky ? config.defaults.sticky_bonus : 0);
       candidates.push({
         account_id: account.id,
         cli: account.cli,
@@ -430,9 +436,10 @@ export function selectAccount(
         model_spec: modelSpec,
         active_leases: activeLeases,
         max_concurrency: account.max_concurrency ?? null,
-        sticky,
+        warm_cache_tokens: warmTokens,
+        cache_stickiness_bonus: rawCacheBonus,
         eligible: true,
-        score,
+        score: freeRatio + rawCacheBonus,
         max_window_ratio: 0,
         windows: [],
       });
@@ -461,7 +468,8 @@ export function selectAccount(
         model_spec: modelSpec,
         active_leases: activeLeases,
         max_concurrency: account.max_concurrency ?? null,
-        sticky,
+        warm_cache_tokens: warmTokens,
+        cache_stickiness_bonus: 0,
         eligible: false,
         disqualify_reason: failedWin.disqualify_reason,
         score: -1,
@@ -471,8 +479,6 @@ export function selectAccount(
       continue;
     }
 
-    // EDF Expiring-Headroom Velocity:
-    // Usable headroom right now across all binding windows divided by hours until soonest window reset.
     const usableHeadroom = windows.reduce(
       (minH, w) => Math.min(minH, w.corridor_ceiling - w.effective_utilization),
       1.0,
@@ -483,10 +489,8 @@ export function selectAccount(
     );
 
     const expiringVelocity = usableHeadroom / soonestResetHours;
-    const stickyAdd =
-      sticky && usableHeadroom >= MIN_STICKY_HEADROOM
-        ? config.defaults.sticky_bonus
-        : 0;
+    const appliedCacheBonus =
+      usableHeadroom >= MIN_CACHE_STICKY_HEADROOM ? rawCacheBonus : 0;
 
     candidates.push({
       account_id: account.id,
@@ -496,15 +500,15 @@ export function selectAccount(
       model_spec: modelSpec,
       active_leases: activeLeases,
       max_concurrency: account.max_concurrency ?? null,
-      sticky,
+      warm_cache_tokens: warmTokens,
+      cache_stickiness_bonus: appliedCacheBonus,
       eligible: true,
-      score: expiringVelocity + stickyAdd,
+      score: expiringVelocity + appliedCacheBonus,
       max_window_ratio: maxWindowRatio,
       windows,
     });
   }
 
-  // Sort eligible primary accounts first by score DESC, then eligible overflow accounts by score DESC
   const eligiblePrimary = candidates
     .filter((c) => c.eligible && c.role === "primary")
     .sort((a, b) => b.score - a.score);
@@ -520,24 +524,6 @@ export function selectAccount(
     ...eligibleOverflow,
     ...candidates.filter((c) => !c.eligible),
   ];
-
-  if (options.recordDecision !== false) {
-    store.recordRoutingDecision({
-      decided_at_ms: nowMs,
-      surface: options.surface ?? "explain",
-      req_cli: reqCli,
-      req_tier: tier,
-      chosen_account_id: chosen?.account_id ?? null,
-      candidates: sortedAll.map((c) => ({
-        account_id: c.account_id,
-        cli: c.cli,
-        role: c.role,
-        eligible: c.eligible,
-        score: Number(c.score.toFixed(5)),
-        disqualify_reason: c.disqualify_reason,
-      })),
-    });
-  }
 
   return {
     decided_at_ms: nowMs,

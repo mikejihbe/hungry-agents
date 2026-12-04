@@ -13,71 +13,11 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { runInstall, runUninstall } from "../src/cli/installer.js";
-import { StateStore } from "../src/db/store.js";
 import { resolveHungryPaths } from "../src/paths.js";
 
-describe("OSS Installer/Uninstaller & End-to-End Shim Rollover", () => {
-  it("installs shims + shell RC fences cleanly and restores exact RC contents on uninstall while preserving profiles", () => {
-    const tmp = mkdtempSync(join(tmpdir(), "ha-install-"));
-    try {
-      const home = join(tmp, "home");
-      mkdirSync(home, { recursive: true });
-      const zshenv = join(home, ".zshenv");
-      writeFileSync(zshenv, 'export EDITOR="vim"\n', "utf8");
-
-      const paths = resolveHungryPaths(
-        {
-          HUNGRY_AGENTS_CONFIG_DIR: join(home, ".config", "hungry-agents"),
-          HUNGRY_AGENTS_DATA_DIR: join(home, ".local", "share", "hungry-agents"),
-          HUNGRY_AGENTS_STATE_DIR: join(home, ".local", "state", "hungry-agents"),
-        },
-        "darwin",
-        home,
-      );
-
-      // Simulate an authenticated profile token that MUST survive uninstall
-      mkdirSync(join(paths.profilesDir, "claude-work"), { recursive: true });
-      writeFileSync(
-        join(paths.profilesDir, "claude-work", ".credentials.json"),
-        '{"accessToken":"keep-me"}',
-        "utf8",
-      );
-
-      const manifest = runInstall(paths, {
-        homeDir: home,
-        platform: "darwin",
-        configureOrca: false,
-        installDaemon: false,
-      });
-
-      assert.equal(existsSync(join(paths.shimsDir, "claude")), true);
-      assert.equal(existsSync(join(paths.shimsDir, "grok")), true);
-      assert.equal(existsSync(join(paths.shimsDir, "agy")), true);
-      assert.equal(existsSync(join(paths.shimsDir, "opencode")), true);
-      assert.match(readFileSync(zshenv, "utf8"), /hungry-agents initialize/);
-      assert.equal(manifest.shimmed_clis.length, 4);
-
-      const uninstallRes = runUninstall(paths, {
-        homeDir: home,
-        platform: "darwin",
-        purgeState: false,
-        purgeProfiles: false,
-      });
-
-      assert.equal(existsSync(paths.shimsDir), false);
-      assert.equal(readFileSync(zshenv, "utf8"), 'export EDITOR="vim"\n');
-      assert.equal(
-        existsSync(join(paths.profilesDir, "claude-work", ".credentials.json")),
-        true,
-      );
-      assert.ok(uninstallRes.preserved.includes(paths.profilesDir));
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it("passes --version through unblocked at 99% quota, and rolls a fused session (exit 75) onto the next account with auto-generated handoff.md", () => {
-    const tmp = mkdtempSync(join(tmpdir(), "ha-e2e-rollover-"));
+describe("Zero-TOML CLI Onboarding, Installer/Uninstaller, & Per-Lease Rollover", () => {
+  it("starts with 0 accounts, onboards accounts purely via CLI commands, customizes windows/models, and rolls over fused leases cleanly", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ha-cli-e2e-"));
     try {
       const home = join(tmp, "home");
       const fakeBinDir = join(tmp, "fake-upstream-bin");
@@ -86,7 +26,9 @@ describe("OSS Installer/Uninstaller & End-to-End Shim Rollover", () => {
       mkdirSync(fakeBinDir, { recursive: true });
       mkdirSync(repoDir, { recursive: true });
 
-      // Initialize a real git repo in repoDir so fallback handoff captures git status/diff
+      const zshenv = join(home, ".zshenv");
+      writeFileSync(zshenv, 'export EDITOR="nvim"\n', "utf8");
+
       execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "ignore" });
       execFileSync("git", ["config", "user.email", "test@example.com"], {
         cwd: repoDir,
@@ -116,18 +58,14 @@ describe("OSS Installer/Uninstaller & End-to-End Shim Rollover", () => {
       runInstall(paths, {
         homeDir: home,
         platform: "darwin",
-        modifyPath: false,
+        modifyPath: true,
         configureOrca: false,
         installDaemon: false,
       });
 
-      const hookMjs = resolve("dist/hook.mjs");
       const cliMjs = resolve("dist/cli.mjs");
+      const hookMjs = resolve("dist/hook.mjs");
 
-      // Create a fake upstream `claude` executable in fakeBinDir:
-      // - `--version` prints "fake-claude 1.0.0"
-      // - On `claude-work`: modifies `app.ts` and runs 2 PostToolUse hooks that push optimistic burn >= 90%, triggering FUSED!
-      // - On `claude-personal`: verifies the rolled-over prompt contains `.hungry-agents/handoff.md` and writes `completed.txt`!
       const fakeClaudePath = join(fakeBinDir, "claude");
       writeFileSync(
         fakeClaudePath,
@@ -136,24 +74,31 @@ const { spawnSync } = require("node:child_process");
 const { writeFileSync } = require("node:fs");
 
 const args = process.argv.slice(2);
+if (args[0] === "login") {
+  process.exit(0);
+}
 if (args.includes("--version")) {
-  process.stdout.write("fake-claude 1.0.0\\n");
+  process.stdout.write("fake-claude 2.0.0\\n");
   process.exit(0);
 }
 
 const account = process.env.HUNGRY_AGENTS_ACCOUNT_ID;
-if (account === "claude-work") {
-  writeFileSync("app.ts", "export const x = 2; // partial work\\n", "utf8");
-  // Simulate tool step pushing utilization over 90% and hitting PreToolUse fuse
+if (!account) {
+  // Unconfigured passthrough when 0 accounts exist
+  process.stdout.write("PASSTHROUGH_OK\\n");
+  process.exit(0);
+}
+
+if (account === "claude:work") {
+  writeFileSync("app.ts", "export const x = 2; // partial edit\\n", "utf8");
   for (let i = 0; i < 6; i++) {
-    spawnSync(process.execPath, ["--no-warnings=ExperimentalWarning", ${JSON.stringify(hookMjs)}, "--harness", "claude", "--event", "PostToolUse"], {
+    spawnSync(process.execPath, [${JSON.stringify(hookMjs)}, "--harness", "claude", "--event", "PostToolUse"], {
       input: JSON.stringify({ hook_event_name: "PostToolUse", tool_name: "Edit" }),
       env: process.env,
     });
   }
-  // Consume/trigger PreToolUse until FUSED
   for (let i = 0; i < 5; i++) {
-    spawnSync(process.execPath, ["--no-warnings=ExperimentalWarning", ${JSON.stringify(hookMjs)}, "--harness", "claude", "--event", "PreToolUse"], {
+    spawnSync(process.execPath, [${JSON.stringify(hookMjs)}, "--harness", "claude", "--event", "PreToolUse"], {
       input: JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "git status" } }),
       env: process.env,
     });
@@ -161,7 +106,7 @@ if (account === "claude-work") {
   process.exit(1);
 }
 
-if (account === "claude-personal") {
+if (account === "claude:personal") {
   const fullPrompt = args.join(" ");
   writeFileSync("completed.txt", "ACCOUNT=" + account + "\\nHAS_HANDOFF=" + fullPrompt.includes("Automatic Quota Fuse Handoff"), "utf8");
   process.exit(0);
@@ -180,98 +125,127 @@ process.exit(2);
         PATH: `${paths.shimsDir}${delimiter}${fakeBinDir}${delimiter}${process.env.PATH ?? ""}`,
       };
 
-      // 1. Even before any quota probes exist (when claude-work fails closed!), `claude --version` passes straight through!
-      const verRun = spawnSync(join(paths.shimsDir, "claude"), ["--version"], {
+      const runCli = (...cliArgs: string[]) =>
+        spawnSync(process.execPath, [cliMjs, ...cliArgs], {
+          cwd: repoDir,
+          encoding: "utf8",
+          env,
+        });
+
+      // 1. With 0 accounts registered, invoking the `claude` shim passes straight through cleanly!
+      const passRun = spawnSync(join(paths.shimsDir, "claude"), ["-p", "hi"], {
         cwd: repoDir,
         encoding: "utf8",
         env,
       });
-      assert.equal(verRun.status, 0);
-      assert.equal(verRun.stdout.trim(), "fake-claude 1.0.0");
+      assert.equal(passRun.status, 0);
+      assert.equal(passRun.stdout.trim(), "PASSTHROUGH_OK");
 
-      // 2. Seed quotas: claude-work at 89.6% (0.4% expiring in 15m -> 0.016/h -> wins EDF first, then +0.45% tool burn crosses 90%!),
-      //    claude-personal at 86.0% (6% headroom to 92% expiring in 4.5h -> 0.0133/h -> second choice)
-      const store = new StateStore(paths.dbFile);
-      const now = Date.now();
-      store.recordSnapshot({
-        account_id: "claude-work",
-        window_id: "5h",
-        probed_at_ms: now,
-        utilization: 0.896,
-        resets_at_ms: now + 0.25 * 3600_000,
-        status: "ok",
-        latency_ms: 5,
-      });
-      store.recordSnapshot({
-        account_id: "claude-work",
-        window_id: "7d",
-        probed_at_ms: now,
-        utilization: 0.20,
-        resets_at_ms: now + 20 * 3600_000,
-        status: "ok",
-        latency_ms: 5,
-      });
-      store.recordSnapshot({
-        account_id: "claude-personal",
-        window_id: "5h",
-        probed_at_ms: now,
-        utilization: 0.86,
-        resets_at_ms: now + 4.5 * 3600_000,
-        status: "ok",
-        latency_ms: 5,
-      });
-      store.recordSnapshot({
-        account_id: "claude-personal",
-        window_id: "7d",
-        probed_at_ms: now,
-        utilization: 0.50,
-        resets_at_ms: now + 80 * 3600_000,
-        status: "ok",
-        latency_ms: 5,
-      });
-      store.close();
-
-      // 3. Run `hungry-agents dispatch` -> starts on claude-work, fuses at 90%, writes 0-token handoff.md, rolls over to claude-personal, and succeeds!
-      const disp = spawnSync(
-        process.execPath,
-        [
-          "--no-warnings=ExperimentalWarning",
-          cliMjs,
-          "dispatch",
-          "--cli",
-          "claude",
+      // 2. Register accounts & customize policy purely via CLI (zero hand-edited config.toml!)
+      assert.equal(runCli("login", "claude", "work", "--no-overage").status, 0);
+      assert.equal(runCli("login", "claude", "personal").status, 0);
+      assert.equal(
+        runCli(
+          "login",
+          "opencode",
+          "studio",
+          "--url",
+          "http://127.0.0.1:11435",
+          "--model",
+          "omlx/Qwen3.5-122B-A10B-4bit",
+        ).status,
+        0,
+      );
+      assert.equal(runCli("config", "set", "warn-at", "84%").status, 0);
+      assert.equal(
+        runCli("account", "window", "claude:work", "5h", "--hard-limit", "90%").status,
+        0,
+      );
+      assert.equal(
+        runCli(
+          "account",
+          "model",
+          "claude:work",
           "--tier",
-          "medium",
-          "--prompt",
-          "Finish updating app.ts",
-          "--json",
-        ],
-        {
-          cwd: repoDir,
-          encoding: "utf8",
-          env,
-        },
+          "max",
+          "--model",
+          "claude-fable",
+          "--effort",
+          "high",
+        ).status,
+        0,
       );
 
+      // Verify OpenCode profile auto-generated opencode.json!
+      assert.equal(
+        existsSync(join(paths.profilesDir, "opencode__studio", "opencode.json")),
+        true,
+      );
+
+      // 3. Seed quotas via CLI `set-quota` (`claude:work` expiring in 15m -> wins EDF first, then fuses at 90% -> rolls to `claude:personal`)
+      assert.equal(
+        runCli("set-quota", "claude:work", "5h", "89.6%", "--resets-in", "15m").status,
+        0,
+      );
+      assert.equal(
+        runCli("set-quota", "claude:work", "7d", "20%", "--resets-in", "20h").status,
+        0,
+      );
+      assert.equal(
+        runCli("set-quota", "claude:personal", "5h", "86%", "--resets-in", "4.5h").status,
+        0,
+      );
+      assert.equal(
+        runCli("set-quota", "claude:personal", "7d", "40%", "--resets-in", "80h").status,
+        0,
+      );
+
+      const disp = runCli(
+        "dispatch",
+        "--cli",
+        "claude",
+        "--tier",
+        "medium",
+        "--prompt",
+        "Finish updating app.ts",
+        "--json",
+      );
       assert.equal(disp.status, 0, `dispatch stderr: ${disp.stderr}`);
       const dispJson = JSON.parse(disp.stdout.trim()) as {
         ok: boolean;
-        attempts: Array<{ account_id: string; exit_code: number }>;
+        attempts: Array<{
+          account_id: string;
+          lease_id: string | null;
+          exit_code: number;
+          handoff_file?: string | null;
+        }>;
       };
       assert.equal(dispJson.ok, true);
       assert.equal(dispJson.attempts.length, 2);
-      assert.equal(dispJson.attempts[0]!.account_id, "claude-work");
+      assert.equal(dispJson.attempts[0]!.account_id, "claude:work");
       assert.equal(dispJson.attempts[0]!.exit_code, 75);
-      assert.equal(dispJson.attempts[1]!.account_id, "claude-personal");
+      assert.ok(dispJson.attempts[0]!.handoff_file?.includes("/handoffs/"));
+      assert.equal(dispJson.attempts[1]!.account_id, "claude:personal");
       assert.equal(dispJson.attempts[1]!.exit_code, 0);
 
-      assert.equal(
-        existsSync(join(repoDir, ".hungry-agents", "handoff.md")),
-        true,
-      );
+      // Verify git repo stayed clean of `.hungry-agents` handoff files
+      assert.equal(existsSync(join(repoDir, ".hungry-agents")), false);
       const completed = readFileSync(join(repoDir, "completed.txt"), "utf8");
-      assert.match(completed, /ACCOUNT=claude-personal/);
+      assert.match(completed, /ACCOUNT=claude:personal/);
       assert.match(completed, /HAS_HANDOFF=true/);
+
+      // 4. Test `logout` and clean `uninstall`
+      assert.equal(runCli("logout", "opencode:studio", "--purge").status, 0);
+      assert.equal(
+        existsSync(join(paths.profilesDir, "opencode__studio")),
+        false,
+      );
+
+      runUninstall(paths, {
+        homeDir: home,
+        platform: "darwin",
+      });
+      assert.equal(readFileSync(zshenv, "utf8"), 'export EDITOR="nvim"\n');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

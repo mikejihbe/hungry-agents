@@ -6,20 +6,18 @@ description: >-
   session and weekly quota corridors without hitting paid overages. Use when
   selecting which agent CLI or capability tier (max, high, medium, low) should
   run a task, when spawning Orca workers under quota pacing, or when rolling a
-  task over after a quota drain/fuse handoff (.hungry-agents/handoff.md).
+  task over after a quota drain/fuse handoff.
 ---
 
 # Quota-Paced Agent Dispatch (`hungry-agents`)
 
-`hungry-agents` enforces 5-hour and 7-day pace corridors, hard 90% overage ceilings, and 4-tier capability routing (`max`, `high`, `medium`, `low`) across `claude`, `grok`, `agy`, and `opencode`.
+`hungry-agents` enforces configurable session and weekly pace corridors, hard 90% overage ceilings, cache-warmth stickiness, and 4-tier capability routing (`max`, `high`, `medium`, `low`) across `claude`, `grok`, `agy`, and `opencode`.
 
 ## Capability Tiers
 
-Pick the lowest tier that matches the cognitive difficulty of the step:
-
 | Tier | When to Use | Default Routing |
 | :--- | :--- | :--- |
-| `max` | Problem definition, thorny architecture, root-cause synthesis | Cloud apex (`fable` / `grok-4.7` high / `agy` max) |
+| `max` | Problem definition, thorny architecture, root-cause synthesis | Cloud apex (`claude-fable` / `grok-4.7` high / `agy` max) |
 | `high` | Spec writing, PR reviews, subtle multi-file refactors | Cloud high (`opus` / `grok-4.7` / `agy` high) |
 | `medium` | Standard feature implementation and bug fixes | Cloud medium (`sonnet` / `composer-2.5`) with automatic overflow to local `opencode` |
 | `low` | Repo mapping, test triage, docs, lint cleanup, handoff prep | Local `opencode` (`Qwen3.5-122B`) primary, fast cloud overflow |
@@ -34,17 +32,13 @@ Ask `hungry-agents` for the optimal healthy slot before calling `orca orchestrat
 hungry-agents pick --tier medium --json
 ```
 
-Use the returned `chosen.cli` (mapped to Orca's `--agent`: `claude`, `grok`, `antigravity` for `agy`, or `opencode`) — or let `hungry-agents dispatch --orca` invoke `orca orchestration worker-start` directly:
+Use the returned `orca_agent_id` (`claude`, `grok`, `antigravity`, or `opencode`), or invoke `hungry-agents dispatch --orca` directly:
 
 ```bash
 hungry-agents dispatch --orca --tier medium --task-title "Implement feature X" --spec-file spec.md
 ```
 
-Because Orca Terminal TUI launches invoke `hungry-agents` PATH shims (`orca account select --account system`), the spawned worker automatically attaches to the leased account profile, hooks, and MCP server.
-
-### 2. Outside Orca (Standalone Shell / Scripts / Rollover Loop)
-
-Run a task with automatic cross-account and cross-harness rollover on exit code `75` (`EX_TEMPFAIL` quota fuse):
+### 2. Outside Orca (Standalone Rollover Loop)
 
 ```bash
 hungry-agents dispatch --tier medium --prompt "Implement feature X and run tests"
@@ -52,9 +46,9 @@ hungry-agents dispatch --tier medium --prompt "Implement feature X and run tests
 
 ## Handling Quota Drain Warnings Inside an Active Session
 
-When your session crosses `warn_watermark` (85%), `hungry-agents` injects a drain notice (or you can query the `budget_status` MCP tool anytime):
+When your session crosses `warn_watermark` (85%), `hungry-agents` injects a drain notice (or call the `budget_status` MCP tool anytime):
 
-1. Finish your current atomic file edit; do not start a new sub-task or spawn subagents.
+1. Finish your current atomic file edit; do not start new sub-tasks or spawn subagents.
 2. Stage/commit or stash cleanly (`git status`, `git add`, `git commit`).
-3. Call `checkpoint_handoff` (or write `.hungry-agents/handoff.md`) summarizing the goal, completed edits, test output, and exact next step.
-4. Stop your turn cleanly so the next healthy account resumes from `.hungry-agents/handoff.md`.
+3. Call the `checkpoint_handoff` MCP tool (or write to `$HUNGRY_AGENTS_HANDOFF_FILE`) summarizing the goal, completed edits, test output, and exact next step. Each lease gets its own isolated handoff file (`handoffs/<lease-id>.md`), keeping the git worktree clean and preventing concurrent session collisions.
+4. End your turn cleanly so the next healthy account resumes from your lease handoff.

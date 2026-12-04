@@ -1,12 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { loadConfig } from "../config/schema.js";
-import { StateStore } from "../db/store.js";
-import { getHandoffPathForWorktree } from "../handoff/fallback.js";
 import { HungryPaths, resolveHungryPaths } from "../paths.js";
 import { selectAccount } from "../scheduler/engine.js";
 import { resolveDistBundlePaths } from "../shims/profile-setup.js";
 import { EXIT_QUOTA_ROLLOVER } from "../shims/shim-entry.js";
+import { FsStateStore } from "../state/fs-store.js";
 import { CapabilityTier, HarnessId } from "../types.js";
 
 export function mapCliToOrcaAgentId(cli: HarnessId): string {
@@ -14,16 +16,15 @@ export function mapCliToOrcaAgentId(cli: HarnessId): string {
   return cli;
 }
 
-function buildEffectivePrompt(
+function buildEffectivePromptWithLeaseHandoff(
   basePrompt: string,
-  worktreePath: string,
+  handoffFilePath: string | null,
 ): string {
-  const handoffPath = getHandoffPathForWorktree(worktreePath);
-  if (!existsSync(handoffPath)) {
+  if (!handoffFilePath || !existsSync(handoffFilePath)) {
     return basePrompt;
   }
-  const handoffBody = readFileSync(handoffPath, "utf8").trim();
-  return `${basePrompt}\n\n---\n## Prior Quota-Rollover Handoff (\`.hungry-agents/handoff.md\`)\n\n${handoffBody}\n`;
+  const handoffBody = readFileSync(handoffFilePath, "utf8").trim();
+  return `${basePrompt}\n\n---\n## Prior Quota-Rollover Handoff (\`${handoffFilePath}\`)\n\n${handoffBody}\n`;
 }
 
 export interface DispatchOptions {
@@ -34,6 +35,7 @@ export interface DispatchOptions {
   specFile?: string;
   taskTitle?: string;
   worktree?: string;
+  resumeLeaseId?: string;
   maxRollovers?: number;
   extraArgs?: string[];
 }
@@ -46,11 +48,14 @@ export function runDispatch(
   attempts: Array<{
     account_id: string;
     cli: HarnessId;
+    lease_id: string | null;
     exit_code: number;
+    handoff_file?: string | null;
     orca_result?: unknown;
   }>;
 } {
   const config = loadConfig(paths);
+  const store = new FsStateStore(paths);
   const tier = opts.tier ?? config.defaults.default_tier;
   const maxRollovers = opts.maxRollovers ?? 3;
   const cwd = process.cwd();
@@ -59,22 +64,27 @@ export function runDispatch(
     ? readFileSync(opts.specFile, "utf8")
     : (opts.prompt ?? "");
 
-  if (!initialPrompt.trim() && (!opts.extraArgs || opts.extraArgs.length === 0)) {
+  if (
+    !initialPrompt.trim() &&
+    !opts.resumeLeaseId &&
+    (!opts.extraArgs || opts.extraArgs.length === 0)
+  ) {
     throw new Error(
-      `dispatch requires --prompt "<text>", --spec-file <path>, or pass-through CLI arguments after "--"`,
+      `dispatch requires --prompt "<text>", --spec-file <path>, --resume-lease <id>, or pass-through CLI arguments after "--"`,
     );
   }
 
-  // Mode A: Orca supervised worker dispatch
+  let activeResumeLeaseId: string | null = opts.resumeLeaseId ?? null;
+  let activeHandoffPath: string | null = activeResumeLeaseId
+    ? store.handoffFilePath(activeResumeLeaseId)
+    : null;
+
   if (opts.orca) {
-    const store = new StateStore(paths.dbFile);
     const routing = selectAccount(config, store, {
       tier,
       cli: opts.cli,
       worktreePath: cwd,
-      surface: "dispatch",
     });
-    store.close();
 
     if (!routing.chosen) {
       throw new Error(
@@ -84,7 +94,10 @@ export function runDispatch(
 
     const orcaBin = process.env.ORCA_CLI_COMMAND || "orca";
     const orcaAgent = mapCliToOrcaAgentId(routing.chosen.cli);
-    const effectiveSpec = buildEffectivePrompt(initialPrompt, cwd);
+    const effectiveSpec = buildEffectivePromptWithLeaseHandoff(
+      initialPrompt || "Continue from the attached quota-rollover handoff.",
+      activeHandoffPath,
+    );
 
     const orcaArgs = [
       "orchestration",
@@ -113,6 +126,9 @@ export function runDispatch(
         ...process.env,
         HUNGRY_AGENTS_FORCE_ACCOUNT: routing.chosen.account_id,
         HUNGRY_AGENTS_TIER: tier,
+        ...(activeResumeLeaseId
+          ? { HUNGRY_AGENTS_RESUME_LEASE: activeResumeLeaseId }
+          : {}),
       },
     });
 
@@ -129,6 +145,7 @@ export function runDispatch(
         {
           account_id: routing.chosen.account_id,
           cli: routing.chosen.cli,
+          lease_id: null,
           exit_code: 0,
           orca_result: parsed,
         },
@@ -136,26 +153,23 @@ export function runDispatch(
     };
   }
 
-  // Mode B: Standalone cross-account & cross-harness rollover loop
   const bundles = resolveDistBundlePaths();
   const attempts: Array<{
     account_id: string;
     cli: HarnessId;
+    lease_id: string | null;
     exit_code: number;
+    handoff_file?: string | null;
   }> = [];
   const triedInBurst = new Set<string>();
 
   for (let attempt = 0; attempt <= maxRollovers; attempt++) {
-    const store = new StateStore(paths.dbFile);
     const routing = selectAccount(config, store, {
       tier,
       cli: opts.cli,
       worktreePath: cwd,
-      surface: "dispatch",
     });
-    store.close();
 
-    // Pick top eligible candidate not already exhausted in this rollover chain if possible
     const candidate =
       routing.candidates.find(
         (c) => c.eligible && !triedInBurst.has(c.account_id),
@@ -168,7 +182,10 @@ export function runDispatch(
     }
 
     triedInBurst.add(candidate.account_id);
-    const effectivePrompt = buildEffectivePrompt(initialPrompt, cwd);
+    const effectivePrompt = buildEffectivePromptWithLeaseHandoff(
+      initialPrompt || "Continue from the attached quota-rollover handoff.",
+      activeHandoffPath,
+    );
 
     const cliArgs = buildHeadlessOrPromptArgs(
       candidate.cli,
@@ -176,39 +193,58 @@ export function runDispatch(
       opts.extraArgs ?? [],
     );
 
+    const leaseOutFile = join(
+      tmpdir(),
+      `ha-lease-${process.pid}-${randomUUID().slice(0, 8)}.txt`,
+    );
+
     const res = spawnSync(
       bundles.nodeExecPath,
-      [
-        "--no-warnings=ExperimentalWarning",
-        bundles.shimMjs,
-        "--shim-cli",
-        candidate.cli,
-        "--",
-        ...cliArgs,
-      ],
+      [bundles.shimMjs, "--shim-cli", candidate.cli, "--", ...cliArgs],
       {
         stdio: "inherit",
         env: {
           ...process.env,
           HUNGRY_AGENTS_FORCE_ACCOUNT: candidate.account_id,
           HUNGRY_AGENTS_TIER: tier,
+          HUNGRY_AGENTS_LEASE_OUT_FILE: leaseOutFile,
+          ...(activeResumeLeaseId
+            ? { HUNGRY_AGENTS_RESUME_LEASE: activeResumeLeaseId }
+            : {}),
         },
       },
     );
 
+    let spawnedLeaseId: string | null = null;
+    if (existsSync(leaseOutFile)) {
+      spawnedLeaseId = readFileSync(leaseOutFile, "utf8").trim() || null;
+      rmSync(leaseOutFile, { force: true });
+    }
+
     const exitCode = res.status ?? 1;
+    const spawnedHandoff = spawnedLeaseId
+      ? store.handoffFilePath(spawnedLeaseId)
+      : null;
+
     attempts.push({
       account_id: candidate.account_id,
       cli: candidate.cli,
+      lease_id: spawnedLeaseId,
       exit_code: exitCode,
+      handoff_file:
+        spawnedHandoff && existsSync(spawnedHandoff) ? spawnedHandoff : null,
     });
 
     if (exitCode !== EXIT_QUOTA_ROLLOVER) {
       return { ok: exitCode === 0, attempts };
     }
 
+    // Chain exact per-lease handoff onto the next rollover attempt
+    activeResumeLeaseId = spawnedLeaseId;
+    activeHandoffPath = spawnedHandoff;
+
     process.stderr.write(
-      `[hungry-agents] Account "${candidate.account_id}" exited for quota rollover (75). Rolling task over to next eligible slot...\n`,
+      `[hungry-agents] Account "${candidate.account_id}" (lease ${spawnedLeaseId ?? "?"}) exited for quota rollover (75). Rolling over to next eligible slot...\n`,
     );
   }
 
