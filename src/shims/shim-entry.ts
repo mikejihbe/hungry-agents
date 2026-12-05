@@ -17,6 +17,7 @@ import { prepareSessionLaunchConfig } from "./profile-setup.js";
 import {
   buildPathWithoutShims,
   resolveUpstreamBinary,
+  upstreamBinaryName,
 } from "./resolve-binary.js";
 
 export const EXIT_QUOTA_ROLLOVER = 75;
@@ -50,6 +51,19 @@ const PASSTHROUGH_FIRST_ARGS = new Set([
   "disk-usage",
   "purge",
   "setup-token",
+  // cursor-agent administrative subcommands (not agent sessions)
+  "status",
+  "whoami",
+  "ls",
+  "team",
+  "about",
+  "create-chat",
+  "generate-rule",
+  "rule",
+  "bedrock",
+  "worker",
+  "install-shell-integration",
+  "uninstall-shell-integration",
 ]);
 
 export function isNonSessionPassthroughArgv(argv: string[]): boolean {
@@ -85,7 +99,7 @@ function detectInvokedCli(argv: string[]): {
   }
 
   throw new Error(
-    `Cannot infer target CLI from argv0 "${invokedName}". Pass --shim-cli <claude|grok|agy|opencode>.`,
+    `Cannot infer target CLI from argv0 "${invokedName}". Pass --shim-cli <claude|grok|agy|opencode|cursor>.`,
   );
 }
 
@@ -100,11 +114,11 @@ async function runShim(): Promise<void> {
 
   const { cli, forwardedArgs } = detectInvokedCli(process.argv.slice(2));
   const paths = resolveHungryPaths();
-  const realBinary = resolveUpstreamBinary(cli, paths.shimsDir);
+  const realBinary = resolveUpstreamBinary(upstreamBinaryName(cli), paths.shimsDir);
 
   if (!realBinary) {
     process.stderr.write(
-      `[hungry-agents] Upstream binary "${cli}" not found on PATH (excluding ${paths.shimsDir}).\n`,
+      `[hungry-agents] Upstream binary "${upstreamBinaryName(cli)}" not found on PATH (excluding ${paths.shimsDir}).\n`,
     );
     process.exit(127);
   }

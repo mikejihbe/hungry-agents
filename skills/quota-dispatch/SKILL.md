@@ -11,7 +11,7 @@ description: >-
 
 # Quota-Paced Agent Dispatch (`hungry-agents`)
 
-`hungry-agents` enforces configurable session and weekly pace corridors, hard 90% overage ceilings, cache-warmth stickiness, and 4-tier capability routing (`max`, `high`, `medium`, `low`) across `claude`, `grok`, `agy`, and `opencode`.
+`hungry-agents` enforces configurable session and weekly pace corridors, hard 90% overage ceilings, cache-warmth stickiness, and 4-tier capability routing (`max`, `high`, `medium`, `low`) across `claude`, `grok`, `agy`, `opencode`, and `cursor`.
 
 ## Capability Tiers
 
@@ -32,7 +32,7 @@ Ask `hungry-agents` for the optimal healthy slot before calling `orca orchestrat
 hungry-agents pick --tier medium --json
 ```
 
-Use the returned `orca_agent_id` (`claude`, `grok`, `antigravity`, or `opencode`), or invoke `hungry-agents dispatch --orca` directly:
+Use the returned `orca_agent_id` (`claude`, `grok`, `antigravity`, `opencode`, or `cursor`), or invoke `hungry-agents dispatch --orca` directly:
 
 ```bash
 hungry-agents dispatch --orca --tier medium --task-title "Implement feature X" --spec-file spec.md

@@ -200,13 +200,22 @@ export function buildDefaultModelsForCli(
         low: { model: m, role: "primary", optimistic_turn_cost: 0.0 },
       };
     }
+    case "cursor": {
+      const m = customModelId ?? "composer-2.5";
+      return {
+        max: { model: m, role: "primary", optimistic_turn_cost: 0.0 },
+        high: { model: m, role: "primary", optimistic_turn_cost: 0.0 },
+        medium: { model: m, role: "primary", optimistic_turn_cost: 0.0 },
+        low: { model: m, role: "primary", optimistic_turn_cost: 0.0 },
+      };
+    }
   }
 }
 
 export function buildDefaultAccountSpec(params: {
   cli: HarnessId;
   name?: string;
-  overageCapable?: boolean;
+  includedOnly?: boolean;
   hardLimit?: number;
   baseUrl?: string;
   model?: string;
@@ -217,10 +226,10 @@ export function buildDefaultAccountSpec(params: {
   const paths = params.paths ?? resolveHungryPaths();
   const id = normalizeAccountId(params.cli, params.name);
   const profileDir = join(paths.profilesDir, toSafeFileSlug(id));
-  const overageCapable = params.overageCapable ?? false;
+  const includedOnly = params.includedOnly ?? false;
   const hardLimit =
     params.hardLimit ??
-    (overageCapable
+    (includedOnly
       ? params.defaults.fuse_watermark
       : Math.min(0.92, params.defaults.fuse_watermark + 0.02));
 
@@ -230,7 +239,7 @@ export function buildDefaultAccountSpec(params: {
       cli: "opencode",
       enabled: true,
       tags: [],
-      overage_capable: false,
+      included_only: false,
       max_overage_usd: null,
       max_concurrency: params.maxConcurrency ?? 2,
       collector: "local-http",
@@ -242,6 +251,27 @@ export function buildDefaultAccountSpec(params: {
       extra_args: [],
       windows: [],
       models: buildDefaultModelsForCli("opencode", params.model),
+    };
+  }
+
+  if (params.cli === "cursor") {
+    return {
+      id,
+      cli: "cursor",
+      enabled: true,
+      tags: [],
+      included_only: false,
+      max_overage_usd: null,
+      max_concurrency: params.maxConcurrency ?? 2,
+      collector: "cursor-usage",
+      collector_options: {},
+      profile_dir: profileDir,
+      env: {},
+      extra_args: [],
+      // Cursor's billing cycle is weekly or monthly depending on plan; the
+      // usage RPC reports the authoritative reset, so one generous window.
+      windows: [buildDefaultWindowSpec("cycle", 720, hardLimit)],
+      models: buildDefaultModelsForCli("cursor", params.model),
     };
   }
 
@@ -270,7 +300,7 @@ export function buildDefaultAccountSpec(params: {
     cli: params.cli,
     enabled: true,
     tags: [],
-    overage_capable: overageCapable,
+    included_only: includedOnly,
     max_overage_usd: null,
     max_concurrency: params.maxConcurrency,
     collector,
@@ -286,7 +316,7 @@ export function buildDefaultAccountSpec(params: {
 /**
  * Feature #1 (inspired by QuotaMax): Automatically discovers reported quota windows
  * (including separate per-model limits like `7d-fable` / `7d-opus` or Antigravity buckets)
- * and auto-enables `overage_capable` when the provider reports `extra_usage_enabled = true`.
+ * and auto-enables `included_only` when the provider reports `extra_usage_enabled = true`.
  */
 export function applyAutoDiscoveryToAccount(params: {
   account: AccountSpec;
@@ -302,9 +332,9 @@ export function applyAutoDiscoveryToAccount(params: {
   if (
     !params.explicitOverageFlagPassed &&
     probeResult.extra_usage_enabled === true &&
-    !account.overage_capable
+    !account.included_only
   ) {
-    account.overage_capable = true;
+    account.included_only = true;
     for (const w of account.windows) {
       if (w.hard_limit > defaults.fuse_watermark) {
         w.hard_limit = defaults.fuse_watermark;
@@ -313,7 +343,7 @@ export function applyAutoDiscoveryToAccount(params: {
     }
     changed = true;
     notes.push(
-      `detected extra_usage=enabled -> auto-enabled overage_capable=true (hard_limit=${Math.round(defaults.fuse_watermark * 100)}%)`,
+      `detected extra_usage=enabled -> auto-enabled included_only=true (hard_limit=${Math.round(defaults.fuse_watermark * 100)}%)`,
     );
   }
 
@@ -323,7 +353,7 @@ export function applyAutoDiscoveryToAccount(params: {
   }
 
   const existingById = new Map(account.windows.map((w) => [w.id, w]));
-  const baseHardLimit = account.overage_capable
+  const baseHardLimit = account.included_only
     ? defaults.fuse_watermark
     : Math.min(0.92, defaults.fuse_watermark + 0.02);
 

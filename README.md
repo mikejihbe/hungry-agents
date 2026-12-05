@@ -2,7 +2,7 @@
 
 AI coding subscriptions reset on rolling 5-hour and 7-day clocks. Unused quota disappears at reset, while pushing a single work account past 100% triggers paid overages.
 
-Hungry Agents routes your sessions across multiple accounts and harnesses (`claude`, `grok`, `agy`, and local `opencode`) to spend your next-to-expire quota first, pace weekly pools across the full week, and wrap up work at 90% before extra-usage billing starts.
+Hungry Agents routes your sessions across multiple accounts and harnesses (`claude`, `grok`, `agy`, local `opencode`, and `cursor`) to spend your next-to-expire quota first, pace weekly pools across the full week, and wrap up work at 90% before extra-usage billing starts.
 
 ![Hungry Agents scheduling logic](assets/scheduling-logic.svg)
 
@@ -25,7 +25,12 @@ hungry-agents login grok work --no-overage
 hungry-agents login grok personal
 hungry-agents login agy
 hungry-agents login opencode studio --url http://mac-studio.local:11435 --model omlx/Qwen3.5-122B-A10B-4bit
+hungry-agents login cursor work
 ```
+
+Notes: `login opencode` without `--url` auto-detects the endpoint (and API key) from your local `~/.config/opencode/opencode.json`, so a working local `opencode` setup registers with one command; `--url`/`--api-key`/`--model` override. `login cursor` runs `cursor-agent login` and probes Cursor's Dashboard usage RPC with the CLI's stored token — cursor-agent keeps credentials machine-wide (macOS Keychain), so Cursor accounts are not profile-isolated like the others.
+
+You can also set the monthly paid-overflow budget at login time with `--max-overage <usd>` (see [Paid overflow budget](#paid-overflow-budget---max-overage)). A positive cap implies `--allow-overage`; `--max-overage 0` means included-quota-only with `--no-overage` strictness.
 
 Check your live meters and setup health:
 
@@ -81,6 +86,8 @@ hungry-agents account set claude:work --max-overage 0
 hungry-agents account set claude:work --max-overage 25
 ```
 
+`login` accepts the same flag (`hungry-agents login claude work --max-overage 25`). In both commands a positive cap implies `--allow-overage`, and `--max-overage 0` implies `--no-overage` strictness with included quota only.
+
 Behavior:
 
 1. **Included stage (primary):** The account competes normally until it hits the configured `hard_limit` (usually 90%). Other accounts with headroom always win scheduling.
@@ -100,18 +107,18 @@ This is **API-list-price attribution for your profile's sessions**, not a guaran
 
 Tasks request one of four capability tiers (`max`, `high`, `medium`, or `low`):
 
-| Tier | Typical Work | Claude (`claude`) | Grok Build (`grok`) | Antigravity (`agy`) | Local Inference (`opencode`) |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `max` | Problem definition, architecture | `claude-fable` (`high`) | `grok-4.7` (`high`) | `gemini-4-neon-high` | Not eligible |
-| `high` | Spec writing, code review, deep bugs | `opus` (`high`) | `grok-4.7` (`medium`) | `gemini-4-carbon-high` | Not eligible |
-| `medium` | Feature implementation, standard fixes | `sonnet` (`medium`) | `composer-2.5` (`medium`) | `gemini-4-carbon-medium` | Overflow when cloud corridors fill |
-| `low` | Repo exploration, test triage, docs, lint | `haiku` (overflow) | `composer-2.5` (`low`, overflow) | `gemini-4-hydrogen-low` (overflow) | Primary target (`Qwen3.5-122B`) |
+| Tier | Typical Work | Claude (`claude`) | Grok Build (`grok`) | Antigravity (`agy`) | Local Inference (`opencode`) | Cursor (`cursor`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `max` | Problem definition, architecture | `claude-fable` (`high`) | `grok-4.7` (`high`) | `gemini-4-neon-high` | Not eligible | `composer-2.5` |
+| `high` | Spec writing, code review, deep bugs | `opus` (`high`) | `grok-4.7` (`medium`) | `gemini-4-carbon-high` | Not eligible | `composer-2.5` |
+| `medium` | Feature implementation, standard fixes | `sonnet` (`medium`) | `composer-2.5` (`medium`) | `gemini-4-carbon-medium` | Overflow when cloud corridors fill | `composer-2.5` |
+| `low` | Repo exploration, test triage, docs, lint | `haiku` (overflow) | `composer-2.5` (`low`, overflow) | `gemini-4-hydrogen-low` (overflow) | Primary target (`Qwen3.5-122B`) | `composer-2.5` |
 
 Model tiers across providers are lossy compression — `opus`, `grok-4.7`, and `gemini-4-carbon-high` have different strengths on a given codebase, and some plans enforce separate weekly sub-caps by model family (Claude's separate Fable limit `7d-fable`, or Antigravity's separate `3p-5h` / `3p-weekly` pool if you map a tier to `claude-opus-5-5-high` or `claude-sonnet-5-5-medium`). Override any tier's model, effort, or window binding per account with `hungry-agents account model`.
 
 ## Dispatch and resume work
 
-Your existing commands (`claude`, `grok`, `agy`, `opencode`) work unchanged in any terminal, multiplexer, or editor terminal pane. When you haven't registered an account for a tool yet, its wrapper passes straight through untouched.
+Your existing commands (`claude`, `grok`, `agy`, `opencode`, `cursor`) work unchanged in any terminal, multiplexer, or editor terminal pane. When you haven't registered an account for a tool yet, its wrapper passes straight through untouched. (The `cursor` wrapper targets the `cursor-agent` CLI, not the IDE launcher.)
 
 To route across harnesses automatically or roll long tasks across accounts when one hits `90%`:
 

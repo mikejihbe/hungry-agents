@@ -1,4 +1,10 @@
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HungryPaths, toSafeFileSlug } from "../paths.js";
@@ -284,7 +290,22 @@ export function ensureOpenCodeProviderConfig(
   modelSpec: ModelTierSpec,
 ): void {
   const cfgPath = join(profileDir, "opencode.json");
-  if (existsSync(cfgPath) || !account.collector_options.base_url) {
+  if (existsSync(cfgPath)) {
+    // Regenerate configs hungry-agents generated (endpoint or key may have
+    // changed); never touch a hand-edited profile config.
+    try {
+      const existing = JSON.parse(readFileSync(cfgPath, "utf8")) as {
+        provider?: Record<string, { name?: string }>;
+      };
+      const generated = Object.values(existing.provider ?? {}).some((p) =>
+        String(p?.name ?? "").startsWith("Local Inference ("),
+      );
+      if (!generated) return;
+    } catch {
+      return;
+    }
+  }
+  if (!account.collector_options.base_url) {
     return;
   }
   const fullModel = modelSpec.model ?? "omlx/Qwen3.5-122B-A10B-4bit";
@@ -294,7 +315,11 @@ export function ensureOpenCodeProviderConfig(
   const providerKey = fullModel.includes("/")
     ? fullModel.split("/")[0]!
     : "omlx";
-  const baseUrl = `${account.collector_options.base_url.replace(/\/$/, "")}/v1`;
+  const baseUrlRoot = account.collector_options.base_url
+    .replace(/\/+$/, "")
+    .replace(/\/v1$/i, "");
+  const baseUrl = `${baseUrlRoot}/v1`;
+  const apiKey = account.collector_options.api_key ?? "local-no-key";
 
   writeFileSync(
     cfgPath,
@@ -309,7 +334,7 @@ export function ensureOpenCodeProviderConfig(
             name: `Local Inference (${account.id})`,
             options: {
               baseURL: baseUrl,
-              apiKey: "local-no-key",
+              apiKey,
             },
             models: {
               [modelKey]: {
@@ -439,6 +464,15 @@ export function prepareSessionLaunchConfig(params: {
     if (
       params.modelSpec.model &&
       !argvHasFlag(params.userArgv, ["--model", "-m"])
+    ) {
+      injectedArgs.push("--model", params.modelSpec.model);
+    }
+  } else if (cli === "cursor") {
+    // cursor-agent authenticates machine-wide (Keychain); no profile env
+    // isolation is available, so only the model is injected.
+    if (
+      params.modelSpec.model &&
+      !argvHasFlag(params.userArgv, ["--model"])
     ) {
       injectedArgs.push("--model", params.modelSpec.model);
     }

@@ -32,6 +32,18 @@ export function buildPathWithoutShims(
 }
 
 /**
+ * Harness ids whose upstream binary differs from the harness name: the
+ * `cursor` on PATH is the IDE launcher; the agent CLI is `cursor-agent`.
+ */
+const UPSTREAM_BINARY_OVERRIDES: Record<string, string> = {
+  cursor: "cursor-agent",
+};
+
+export function upstreamBinaryName(cli: string): string {
+  return UPSTREAM_BINARY_OVERRIDES[cli] ?? cli;
+}
+
+/**
  * Resolves the real upstream CLI executable on PATH while strictly skipping
  * hungry-agents' own shims directory so recursive shim loops cannot happen.
  */

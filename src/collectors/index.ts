@@ -5,6 +5,7 @@ import { FsStateStore } from "../state/fs-store.js";
 import { AccountSpec, HungryConfig } from "../types.js";
 import { collectAntigravityQuota } from "./antigravity.js";
 import { collectClaudeQuota } from "./claude.js";
+import { collectCursorQuota } from "./cursor.js";
 import { collectGrokQuota } from "./grok.js";
 import { collectLocalHttpHealth } from "./local-http.js";
 import type { CollectorRunResult } from "./types.js";
@@ -27,6 +28,8 @@ export async function probeSingleAccount(
       return await collectGrokQuota(account, paths);
     case "agy-cli":
       return await collectAntigravityQuota(account, paths, nowMs);
+    case "cursor-usage":
+      return await collectCursorQuota(account);
     case "local-http":
       return await collectLocalHttpHealth(account);
     case "manual":

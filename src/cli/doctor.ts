@@ -7,7 +7,10 @@ import {
   normalizePathForComparison,
   resolveHungryPaths,
 } from "../paths.js";
-import { resolveUpstreamBinary } from "../shims/resolve-binary.js";
+import {
+  resolveUpstreamBinary,
+  upstreamBinaryName,
+} from "../shims/resolve-binary.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { anyAccountTagged, formatScopeWarning } from "../project/scope.js";
 import { resolveProjectScope } from "../project/resolve.js";
@@ -122,7 +125,7 @@ export function runDoctor(paths: HungryPaths = resolveHungryPaths()): {
     configLoaded?.accounts.filter((a) => a.enabled).map((a) => a.cli) ?? [],
   );
   for (const cli of HARNESS_IDS) {
-    const realBin = resolveUpstreamBinary(cli, paths.shimsDir);
+    const realBin = resolveUpstreamBinary(upstreamBinaryName(cli), paths.shimsDir);
     if (realBin) {
       checks.push({
         name: `upstream_cli:${cli}`,
