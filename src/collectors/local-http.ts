@@ -11,13 +11,22 @@ export async function collectLocalHttpHealth(
   const start = Date.now();
   const baseUrl =
     account.collector_options.base_url ?? "http://127.0.0.1:11435";
-  const url = `${baseUrl.replace(/\/$/, "")}/v1/models`;
+  // Accept both a provider root (http://host:2222) and an OpenAI-compatible
+  // full base (http://host:2222/v1) without doubling the /v1 segment.
+  const normalizedBase = baseUrl.replace(/\/+$/, "");
+  const modelsUrl = normalizedBase.endsWith("/v1")
+    ? `${normalizedBase}/models`
+    : `${normalizedBase}/v1/models`;
+  const apiKey = account.collector_options.api_key;
   const timeoutMs = account.collector_options.timeout_ms ?? 3500;
 
   try {
-    const res = await fetch(url, {
+    const res = await fetch(modelsUrl, {
       method: "GET",
-      headers: { Accept: "application/json" },
+      headers: {
+        Accept: "application/json",
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      },
       signal: AbortSignal.timeout(timeoutMs),
     });
     const latency = Date.now() - start;
@@ -28,7 +37,7 @@ export async function collectLocalHttpHealth(
         ok: false,
         status: "unreachable",
         latency_ms: latency,
-        error_msg: `${url} returned HTTP ${res.status}`,
+        error_msg: `${modelsUrl} returned HTTP ${res.status}${res.status === 401 || res.status === 403 ? " (server requires an API key; re-run login with --api-key or fix the opencode config)" : ""}`,
         readings: [
           {
             window_id: "__health__",
@@ -61,7 +70,7 @@ export async function collectLocalHttpHealth(
         },
       ],
       debug_payload: {
-        endpoint: url,
+        endpoint: modelsUrl,
         available_models: modelIds,
       },
     };
@@ -73,7 +82,7 @@ export async function collectLocalHttpHealth(
       ok: false,
       status: "unreachable",
       latency_ms: latency,
-      error_msg: `Cannot reach local inference server at ${url}: ${msg}`,
+      error_msg: `Cannot reach local inference server at ${modelsUrl}: ${msg}`,
       readings: [
         {
           window_id: "__health__",

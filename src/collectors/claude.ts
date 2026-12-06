@@ -56,7 +56,7 @@ export function computeClaudeKeychainServiceName(
   return `Claude Code-credentials-${suffix}`;
 }
 
-function extractTokenFromJson(rawText: string): string | null {
+export function extractClaudeCredentialToken(rawText: string): string | null {
   try {
     const parsed = JSON.parse(rawText.trim()) as ClaudeCredentialsJson;
     const tok = parsed?.claudeAiOauth?.accessToken ?? parsed?.accessToken;
@@ -75,7 +75,7 @@ export async function resolveClaudeOAuthToken(
   const envToken =
     account.env.CLAUDE_CODE_OAUTH_TOKEN ?? process.env.CLAUDE_CODE_OAUTH_TOKEN;
   if (envToken) {
-    const tok = extractTokenFromJson(envToken);
+    const tok = extractClaudeCredentialToken(envToken);
     if (tok) return { token: tok, source: "env:CLAUDE_CODE_OAUTH_TOKEN" };
   }
 
@@ -90,7 +90,7 @@ export async function resolveClaudeOAuthToken(
 
   const credFile = join(configDir, ".credentials.json");
   if (existsSync(credFile)) {
-    const tok = extractTokenFromJson(readFileSync(credFile, "utf8"));
+    const tok = extractClaudeCredentialToken(readFileSync(credFile, "utf8"));
     if (tok) return { token: tok, source: `file:${credFile}` };
   }
 
@@ -102,7 +102,7 @@ export async function resolveClaudeOAuthToken(
         ["find-generic-password", "-s", service, "-w"],
         { timeout: 4000 },
       );
-      const tok = extractTokenFromJson(stdout);
+      const tok = extractClaudeCredentialToken(stdout);
       if (tok) return { token: tok, source: `keychain:${service}` };
     } catch {
       // Keychain entry missing for this profile
