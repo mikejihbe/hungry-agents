@@ -100,7 +100,7 @@ describe("Three-Stage Fuse, Per-Lease Handoff Isolation, & Cross-Harness Hooks",
       const acct = buildDefaultAccountSpec({
         cli: "claude",
         name: "work",
-        overageCapable: true,
+        includedOnly: true,
         defaults: cfg.defaults,
         paths,
       });

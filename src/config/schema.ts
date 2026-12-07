@@ -419,10 +419,11 @@ export function validateConfigObject(
       return parsed;
     });
 
-    const overageCapable = Boolean(obj.overage_capable ?? false);
-    if (overageCapable && windows.length === 0) {
+    // Legacy `overage_capable` keeps the same polarity and migrates on next save.
+    const includedOnly = Boolean(obj.included_only ?? obj.overage_capable ?? false);
+    if (includedOnly && windows.length === 0) {
       throw new ConfigValidationError(
-        `${ctx} ("${obj.id}") has overage_capable = true and must declare at least one quota window`,
+        `${ctx} ("${obj.id}") has included_only = true and must declare at least one quota window`,
       );
     }
 
@@ -496,7 +497,7 @@ export function validateConfigObject(
       cli,
       enabled: obj.enabled === undefined ? true : Boolean(obj.enabled),
       tags,
-      overage_capable: overageCapable,
+      included_only: includedOnly,
       max_overage_usd: maxOverageUsd,
       max_concurrency: maxConcurrency,
       collector,
@@ -504,6 +505,10 @@ export function validateConfigObject(
         base_url:
           typeof rawCollectorOpts.base_url === "string"
             ? rawCollectorOpts.base_url
+            : undefined,
+        api_key:
+          typeof rawCollectorOpts.api_key === "string"
+            ? rawCollectorOpts.api_key
             : undefined,
         bucket_group:
           typeof rawCollectorOpts.bucket_group === "string"

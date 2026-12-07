@@ -15,14 +15,95 @@ interface JsonRpcResponse {
   };
 }
 
-function extractGrokBillingMetrics(result: Record<string, unknown>): {
+interface CentValue {
+  val?: unknown;
+}
+
+function centToNumber(value: unknown): number | null {
+  if (value && typeof value === "object") {
+    const val = (value as CentValue).val;
+    if (typeof val === "number" && Number.isFinite(val)) return val;
+  }
+  return null;
+}
+
+function toFiniteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function parseResetsAt(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function resetsFromCreditsConfig(config: Record<string, unknown>): number | null {
+  const period = config.currentPeriod as Record<string, unknown> | undefined;
+  return (
+    parseResetsAt(period?.end) ??
+    parseResetsAt(config.billingPeriodEnd) ??
+    parseResetsAt(period?.start)
+  );
+}
+
+function clampFraction(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+export function extractGrokBillingMetrics(result: Record<string, unknown>): {
   usedFraction: number | null;
   resetsAtMs: number | null;
 } {
-  // Support CodexBar-documented `_x.ai/billing` shape (`usage.primary.usedPercent` / `resetsAt`)
-  // as well as flat `usedPercent` / `remainingPercent` / `utilization` shapes.
-  const usage = (result.usage ?? result) as Record<string, unknown>;
-  const primary = ((usage.primary ?? usage.weekly ?? usage) as Record<
+  // Newer nested credits config (grok 1.x `_x.ai/billing`): prefer
+  // creditUsagePercent (0-100), then the deprecated monthlyLimit/used cents
+  // pair, then the on-demand spend ratio for unified-billing accounts.
+  const config = (result.config ?? result) as Record<string, unknown>;
+
+  const creditUsagePercent =
+    toFiniteNumber(config.creditUsagePercent) ??
+    toFiniteNumber(config.credit_usage_percent);
+  if (creditUsagePercent !== null) {
+    return {
+      usedFraction: clampFraction(creditUsagePercent / 100.0),
+      resetsAtMs: resetsFromCreditsConfig(config),
+    };
+  }
+
+  const monthlyLimit = centToNumber(config.monthlyLimit);
+  const used = centToNumber(config.used);
+  if (monthlyLimit !== null && monthlyLimit > 0 && used !== null) {
+    return {
+      usedFraction: clampFraction(used / monthlyLimit),
+      resetsAtMs: resetsFromCreditsConfig(config),
+    };
+  }
+
+  const onDemandCap = centToNumber(config.onDemandCap);
+  const onDemandUsed = centToNumber(config.onDemandUsed);
+  if (onDemandCap !== null && onDemandCap > 0 && onDemandUsed !== null) {
+    return {
+      usedFraction: clampFraction(onDemandUsed / onDemandCap),
+      resetsAtMs: resetsFromCreditsConfig(config),
+    };
+  }
+
+  // Older flat payload: usage.totalUsed.val / monthlyLimit.val with
+  // billingCycle.billingPeriodEnd as the reset.
+  const usage = result.usage as Record<string, unknown> | undefined;
+  const flatLimit = centToNumber(result.monthlyLimit);
+  const totalUsed = centToNumber(usage?.totalUsed);
+  if (flatLimit !== null && flatLimit > 0 && totalUsed !== null) {
+    const cycle = result.billingCycle as Record<string, unknown> | undefined;
+    return {
+      usedFraction: clampFraction(totalUsed / flatLimit),
+      resetsAtMs:
+        parseResetsAt(cycle?.billingPeriodEnd) ??
+        parseResetsAt(cycle?.billingPeriodStart),
+    };
+  }
+
+  // Legacy generic shapes (CodexBar-documented `usage.primary` style).
+  const primary = ((usage?.primary ?? usage?.weekly ?? usage) as Record<
     string,
     unknown
   >) ?? {};
@@ -43,12 +124,12 @@ function extractGrokBillingMetrics(result: Record<string, unknown>): {
     usedFraction = 1 - primary.remainingPercent / 100.0;
   }
 
-  let resetsAtMs: number | null = null;
   const rawReset =
     primary.resetsAt ??
     primary.resets_at ??
     primary.resetTime ??
     primary.reset_time;
+  let resetsAtMs: number | null = null;
   if (typeof rawReset === "string") {
     const parsed = Date.parse(rawReset);
     if (!Number.isNaN(parsed) && parsed > 0) resetsAtMs = parsed;
@@ -56,7 +137,10 @@ function extractGrokBillingMetrics(result: Record<string, unknown>): {
     resetsAtMs = rawReset < 1e12 ? rawReset * 1000 : rawReset;
   }
 
-  return { usedFraction, resetsAtMs };
+  return {
+    usedFraction: usedFraction === null ? null : clampFraction(usedFraction),
+    resetsAtMs,
+  };
 }
 
 export async function collectGrokQuota(
@@ -108,7 +192,9 @@ export async function collectGrokQuota(
   return await new Promise<CollectorRunResult>((resolvePromise) => {
     const child = spawn(
       binary,
-      ["agent", "stdio", "--no-leader", "--leader-socket", sockPath],
+      // grok 1.0.100 removed `--no-leader`; `--leader-socket` alone keeps the
+      // probe off the default ~/.grok/leader.sock without colliding.
+      ["agent", "stdio", "--leader-socket", sockPath],
       {
         env: childEnv,
         stdio: ["pipe", "pipe", "pipe"],
@@ -185,13 +271,19 @@ export async function collectGrokQuota(
                 msg.result,
               );
               if (usedFraction === null) {
+                const tier =
+                  typeof msg.result.subscription_tier === "string"
+                    ? msg.result.subscription_tier
+                    : null;
+                const tierNote = tier
+                  ? ` (subscription_tier=${tier}; free-tier accounts have no quota to pace)`
+                  : "";
                 finish({
                   account_id: account.id,
                   ok: false,
                   status: "parse_err",
                   latency_ms: latency,
-                  error_msg:
-                    "grok _x.ai/billing response did not include recognizable usage percentage",
+                  error_msg: `grok _x.ai/billing response did not include recognizable usage percentage.${tierNote} Set quota manually via: hungry-agents set-quota ${account.id} <window> <pct>`,
                   readings: [],
                   debug_payload: msg.result,
                 });

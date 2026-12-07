@@ -17,6 +17,10 @@ import {
   writeEmptyConfigIfMissing,
 } from "../config/schema.js";
 import {
+  detectOpenCodeEndpoint,
+  OpenCodeEndpoint,
+} from "../config/opencode-endpoint.js";
+import {
   normalizePathForComparison,
   resolveHungryPaths,
   toSafeFileSlug,
@@ -60,6 +64,11 @@ import { accountMaxOverageUsd } from "../overage/account.js";
 import { mapCliToOrcaAgentId, runDispatch } from "./dispatch.js";
 import { runDoctor } from "./doctor.js";
 import {
+  claudeProfileCredentialsChanged,
+  runInteractiveLogin,
+  snapshotClaudeProfileCredentials,
+} from "./interactive-login.js";
+import {
   runInstall,
   runOrcaInstall,
   runOrcaUninstall,
@@ -72,10 +81,13 @@ Usage:
   hungry-agents <command> [options]
 
 Account Onboarding & Lifecycle (Zero Manual Config Editing):
-  login <cli> [name] [--no-overage | --allow-overage] [--tags work,personal] [--hard-limit <pct>]
-                     [--url <http-url>] [--model <id>] [--concurrency <n>] [--register-only]
+  login <cli> [name] [--no-overage | --allow-overage | --max-overage <usd>]
+                     [--tags work,personal] [--hard-limit <pct>]
+                     [--url <http-url>] [--api-key <key>] [--model <id>] [--concurrency <n>] [--register-only]
         Sign in to an isolated profile (<cli> = claude|grok|agy|cursor|opencode), auto-discover
         its quota windows & extra_usage status, and save it to config.toml.
+        (opencode auto-detects your local opencode.json endpoint; cursor shares
+        the machine-wide cursor-agent credentials rather than an isolated profile.)
   logout <account> [--purge]             Remove an account from config (and delete auth dir with --purge)
   install [--no-modify-path] [--daemon] [--clis a,b]
                                          Install PATH shims, hooks, skill, and optional poller
@@ -175,6 +187,14 @@ function isCursorAgentAuthenticated(realBin: string): boolean {
   }
 }
 
+function parseMaxOverageUsd(val: unknown): number {
+  const usd = Number(String(val).trim().replace(/^\$/, ""));
+  if (!Number.isFinite(usd) || usd < 0) {
+    throw new Error(`--max-overage must be a non-negative dollar amount`);
+  }
+  return usd;
+}
+
 async function runCli(): Promise<void> {
   const rawArgv = process.argv.slice(2);
   const subcmd = rawArgv[0];
@@ -246,7 +266,8 @@ async function runCli(): Promise<void> {
         `  hungry-agents login grok work --no-overage\n` +
         `  hungry-agents login grok personal\n` +
         `  hungry-agents login agy\n` +
-        `  hungry-agents login opencode studio --url http://mac-studio.local:11435\n`,
+        `  hungry-agents login opencode studio --url http://mac-studio.local:11435\n` +
+        `  hungry-agents login cursor work\n`,
     );
     return;
   }
@@ -351,8 +372,10 @@ async function runCli(): Promise<void> {
       options: {
         "no-overage": { type: "boolean", default: false },
         "allow-overage": { type: "boolean", default: false },
+        "max-overage": { type: "string" },
         "hard-limit": { type: "string" },
         url: { type: "string" },
+        "api-key": { type: "string" },
         model: { type: "string" },
         concurrency: { type: "string" },
         "register-only": { type: "boolean", default: false },
@@ -404,8 +427,22 @@ async function runCli(): Promise<void> {
     if (values["no-overage"] && values["allow-overage"]) {
       throw new Error(`Cannot pass both --no-overage and --allow-overage`);
     }
+    const maxOverageUsd =
+      values["max-overage"] !== undefined
+        ? parseMaxOverageUsd(values["max-overage"])
+        : undefined;
+    if (maxOverageUsd !== undefined && values["no-overage"]) {
+      throw new Error(
+        `Cannot pass both --no-overage and --max-overage; --max-overage 0 means included-quota-only`,
+      );
+    }
+    // A positive budget implies allow-overage; 0 means included-quota-only (strict).
+    const impliedIncludedOnly =
+      maxOverageUsd === undefined ? undefined : maxOverageUsd === 0;
     const explicitOverageFlag =
-      Boolean(values["no-overage"]) || Boolean(values["allow-overage"]);
+      Boolean(values["no-overage"]) ||
+      Boolean(values["allow-overage"]) ||
+      maxOverageUsd !== undefined;
 
     const hardLimit = values["hard-limit"]
       ? parseFlexibleFraction(String(values["hard-limit"]), "--hard-limit")
@@ -417,7 +454,7 @@ async function runCli(): Promise<void> {
     const draftAccount = buildDefaultAccountSpec({
       cli,
       name: profileName,
-      overageCapable: Boolean(values["no-overage"]),
+      includedOnly: impliedIncludedOnly ?? Boolean(values["no-overage"]),
       hardLimit,
       baseUrl: typeof values.url === "string" ? values.url : undefined,
       model: typeof values.model === "string" ? values.model : undefined,
@@ -425,6 +462,9 @@ async function runCli(): Promise<void> {
       defaults: config.defaults,
       paths,
     });
+    if (maxOverageUsd !== undefined) {
+      draftAccount.max_overage_usd = maxOverageUsd === 0 ? null : maxOverageUsd;
+    }
 
     const existingIdx = config.accounts.findIndex(
       (a) => a.id === draftAccount.id,
@@ -435,8 +475,16 @@ async function runCli(): Promise<void> {
       existingIdx >= 0
         ? {
             ...config.accounts[existingIdx]!,
-            ...(values["no-overage"] ? { overage_capable: true } : {}),
-            ...(values["allow-overage"] ? { overage_capable: false } : {}),
+            ...(values["no-overage"] ? { included_only: true } : {}),
+            ...(values["allow-overage"] ? { included_only: false } : {}),
+            ...(impliedIncludedOnly !== undefined
+              ? { included_only: impliedIncludedOnly }
+              : {}),
+            ...(maxOverageUsd !== undefined
+              ? {
+                  max_overage_usd: maxOverageUsd === 0 ? null : maxOverageUsd,
+                }
+              : {}),
             ...(values.url
               ? {
                   collector_options: {
@@ -452,6 +500,90 @@ async function runCli(): Promise<void> {
           }
         : { ...draftAccount, ...tagsOverride };
 
+    // opencode: without an explicit --url, consult the user's opencode
+    // config for the endpoint a bare `opencode` run would use. Adoption
+    // rules: the detected base URL replaces unset/placeholder endpoints;
+    // the detected API key and model sync when the stored endpoint is
+    // unset, a placeholder, or already matches the config's endpoint.
+    // A deliberately different endpoint is never clobbered.
+    const OPENCODE_PLACEHOLDER_URL = "http://127.0.0.1:11435";
+    const OPENCODE_PLACEHOLDER_MODEL = "omlx/Qwen3.5-122B-A10B-4bit";
+    const normalizeOpenCodeUrl = (u: string) =>
+      u.replace(/\/+$/, "").replace(/\/v1$/i, "");
+    let detectedOpenCode: OpenCodeEndpoint | null = null;
+    if (cli === "opencode") {
+      const existingBase =
+        existingIdx >= 0
+          ? config.accounts[existingIdx]!.collector_options.base_url
+          : undefined;
+      const baseIsPlaceholder =
+        existingIdx < 0 ||
+        !existingBase ||
+        existingBase === OPENCODE_PLACEHOLDER_URL;
+      if (!values.url) {
+        detectedOpenCode = detectOpenCodeEndpoint();
+      }
+      const endpointMatchesConfig =
+        detectedOpenCode && existingBase
+          ? normalizeOpenCodeUrl(detectedOpenCode.baseUrl) ===
+            normalizeOpenCodeUrl(existingBase)
+          : false;
+      const adoptDetected = baseIsPlaceholder || endpointMatchesConfig;
+      const effectiveBaseUrl =
+        typeof values.url === "string"
+          ? values.url
+          : baseIsPlaceholder
+            ? detectedOpenCode?.baseUrl
+            : undefined;
+      const effectiveApiKey =
+        typeof values["api-key"] === "string"
+          ? values["api-key"]
+          : adoptDetected
+            ? detectedOpenCode?.apiKey
+            : undefined;
+      const effectiveModel =
+        typeof values.model === "string"
+          ? values.model
+          : adoptDetected
+            ? detectedOpenCode?.model
+            : undefined;
+      if (detectedOpenCode && adoptDetected) {
+        process.stderr.write(
+          `Using local opencode config: endpoint ${detectedOpenCode.baseUrl}` +
+            (detectedOpenCode.model
+              ? `, model ${detectedOpenCode.model}`
+              : "") +
+            "; pass --url/--api-key/--model to override.\n",
+        );
+      }
+      const collectorOptions = { ...account.collector_options };
+      let collectorTouched = false;
+      if (effectiveBaseUrl && collectorOptions.base_url !== effectiveBaseUrl) {
+        collectorOptions.base_url = effectiveBaseUrl;
+        collectorTouched = true;
+      }
+      if (effectiveApiKey && collectorOptions.api_key !== effectiveApiKey) {
+        collectorOptions.api_key = effectiveApiKey;
+        collectorTouched = true;
+      }
+      if (collectorTouched) {
+        account.collector_options = collectorOptions;
+      }
+      // Adopt the local config's default model when the account still carries
+      // the built-in placeholder model.
+      if (effectiveModel) {
+        for (const tier of CAPABILITY_TIERS) {
+          const spec = account.models[tier];
+          if (
+            spec &&
+            (!spec.model || spec.model === OPENCODE_PLACEHOLDER_MODEL)
+          ) {
+            account.models[tier] = { ...spec, model: effectiveModel };
+          }
+        }
+      }
+    }
+
     const profileDir =
       account.profile_dir ??
       join(paths.profilesDir, toSafeFileSlug(account.id));
@@ -461,8 +593,11 @@ async function runCli(): Promise<void> {
       const lowModel =
         account.models.low ??
         account.models.medium ?? {
-          model: String(values.model ?? "omlx/Qwen3.5-122B-A10B-4bit"),
-          role: "primary",
+          model:
+            (typeof values.model === "string" ? values.model : undefined) ??
+            detectedOpenCode?.model ??
+            OPENCODE_PLACEHOLDER_MODEL,
+          role: "primary" as const,
           optimistic_turn_cost: 0,
         };
       ensureOpenCodeProviderConfig(profileDir, account, lowModel);
@@ -500,6 +635,13 @@ async function runCli(): Promise<void> {
         let loginArgs: string[] = [];
         if (cli === "claude") {
           env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR ?? profileDir;
+          // `claude login` is not an auth subcommand in current Claude Code:
+          // it boots the interactive REPL with "login" as the prompt text.
+          // `claude auth login` runs the browser OAuth flow and exits.
+          loginArgs = ["auth", "login"];
+        } else if (cli === "cursor") {
+          // cursor-agent stores credentials machine-wide (Keychain); login
+          // runs the browser flow and exits.
           loginArgs = ["login"];
         } else if (cli === "grok") {
           env.GROK_AUTH_PATH =
@@ -509,22 +651,36 @@ async function runCli(): Promise<void> {
             "--leader-socket",
             join(profileDir, "leader.sock"),
           ];
-        } else if (cli === "cursor") {
-          loginArgs = ["login"];
         }
 
         process.stderr.write(
-          `Launching "${cli} ${loginArgs[0]}" for isolated profile "${account.id}" (${profileDir})...\n`,
+          `Launching "${cli} ${loginArgs.join(" ")}" for isolated profile "${account.id}" (${profileDir})...\n`,
         );
-        const exitCode = await new Promise<number>((resolvePromise) => {
-          const child = spawn(realBin, loginArgs, { stdio: "inherit", env });
-          child.on("close", (code) => resolvePromise(code ?? 1));
-          child.on("error", () => resolvePromise(1));
+        // Claude Code may hand off to an interactive session after the
+        // browser login instead of exiting; poll the profile's own
+        // credentials so we can close that session and finish registration.
+        const credsBefore =
+          cli === "claude"
+            ? await snapshotClaudeProfileCredentials(profileDir)
+            : null;
+        const loginResult = await runInteractiveLogin({
+          bin: realBin,
+          args: loginArgs,
+          env,
+          // Run the auth flow inside the profile dir: no folder-trust prompt
+          // for the user's repo, and no project config leakage.
+          cwd:
+            cli === "claude" || cli === "cursor" ? profileDir : undefined,
+          detectSuccess:
+            cli === "claude"
+              ? () =>
+                  claudeProfileCredentialsChanged(credsBefore, profileDir)
+              : undefined,
         });
 
-        if (exitCode !== 0) {
+        if (!loginResult.success) {
           throw new Error(
-            `Interactive login exited with code ${exitCode}; "${account.id}" was not added to config.`,
+            `Interactive login exited with code ${loginResult.exitCode}; "${account.id}" was not added to config.`,
           );
         }
       }
@@ -576,8 +732,13 @@ async function runCli(): Promise<void> {
     }
 
     process.stdout.write(
-      `Registered "${account.id}" (cli=${account.cli}, overage_capable=${account.overage_capable}, profile=${profileDir})\n`,
+      `Registered "${account.id}" (cli=${account.cli}, included_only=${account.included_only}, profile=${profileDir})\n`,
     );
+    if (account.max_overage_usd !== null && account.max_overage_usd !== undefined) {
+      process.stdout.write(
+        `  paid-overflow cap: $${account.max_overage_usd}/mo (last-resort stage only)\n`,
+      );
+    }
     for (const note of discoveryNotes) {
       process.stdout.write(`  auto-discovered: ${note}\n`);
     }
@@ -747,15 +908,17 @@ async function runCli(): Promise<void> {
 
       if (values.enable) acct.enabled = true;
       if (values.disable) acct.enabled = false;
-      if (values["no-overage"]) acct.overage_capable = true;
-      if (values["allow-overage"]) acct.overage_capable = false;
+      if (values["no-overage"]) acct.included_only = true;
+      if (values["allow-overage"]) acct.included_only = false;
       if (values["max-overage"] !== undefined) {
-        const raw = String(values["max-overage"]).trim().replace(/^\$/, "");
-        const usd = Number(raw);
-        if (!Number.isFinite(usd) || usd < 0) {
-          throw new Error(`--max-overage must be a non-negative dollar amount`);
+        if (values["no-overage"]) {
+          throw new Error(
+            `Cannot pass both --no-overage and --max-overage; --max-overage 0 means included-quota-only`,
+          );
         }
+        const usd = parseMaxOverageUsd(values["max-overage"]);
         acct.max_overage_usd = usd === 0 ? null : usd;
+        acct.included_only = usd === 0;
       }
       if (values.concurrency !== undefined) {
         acct.max_concurrency = Number(values.concurrency);
@@ -1133,7 +1296,7 @@ async function runCli(): Promise<void> {
         id: acct.id,
         cli: acct.cli,
         enabled: acct.enabled,
-        overage_capable: acct.overage_capable,
+        included_only: acct.included_only,
         max_overage_usd: maxOverage,
         overage_attributed_usd: overageLedger?.attributed_usd ?? null,
         overage_period: overageLedger?.period ?? null,
@@ -1158,7 +1321,7 @@ async function runCli(): Promise<void> {
     }
 
     for (const r of rows) {
-      const capTag = r.overage_capable ? "HARD-CAP(no-overage)" : "SOFT-CAP";
+      const capTag = r.included_only ? "HARD-CAP(included-only)" : "SOFT-CAP";
       const overageTag =
         r.max_overage_usd !== null
           ? `paid-overflow=$${(r.overage_attributed_usd ?? 0).toFixed(2)}/$${r.max_overage_usd.toFixed(0)} (${r.overage_period ?? "?"})`

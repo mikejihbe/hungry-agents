@@ -28,6 +28,8 @@ hungry-agents login cursor team
 hungry-agents login opencode studio --url http://mac-studio.local:11435 --model omlx/Qwen3.5-122B-A10B-4bit
 ```
 
+Notes: `login opencode` without `--url` auto-detects the endpoint (and API key) from your local `~/.config/opencode/opencode.json`, so a working local `opencode` setup registers with one command; `--url`/`--api-key`/`--model` override. `cursor` accounts share the machine-wide `cursor-agent` sign-in (OS keychain) rather than an isolated profile.
+
 Check your live meters and setup health:
 
 ```bash

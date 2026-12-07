@@ -61,6 +61,7 @@ export interface ModelTierSpec {
 
 export interface CollectorOptions {
   base_url?: string;
+  api_key?: string;
   bucket_group?: string;
   timeout_ms?: number;
   binary?: string;
@@ -85,7 +86,13 @@ export interface AccountSpec {
   enabled: boolean;
   /** Scheduling tags; empty = eligible for any project (universal). */
   tags: string[];
-  overage_capable: boolean;
+  /**
+   * Strict included-quota mode: fuse at `hard_limit` and fail closed on
+   * stale/missing probes so the account never drifts into paid overage.
+   * `false` = allow overage (soft cap; pair with `max_overage_usd` for a budget).
+   * Legacy config key `overage_capable` (same polarity) is still accepted.
+   */
+  included_only: boolean;
   /**
    * Max attributed API-list-price USD per calendar month (UTC) for paid overflow
    * on this account. `null`/unset = included-quota only (fuse at hard_limit).

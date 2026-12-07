@@ -40,7 +40,7 @@ describe("Scheduler Engine (FsStateStore + Auto-Discovery + Cache TTL Stickiness
       defaults: cfg.defaults,
     });
     assert.equal(acct.id, "claude:work");
-    assert.equal(acct.overage_capable, false);
+    assert.equal(acct.included_only, false);
 
     const parsed = parseAnthropicUsageBody(
       {
@@ -69,7 +69,7 @@ describe("Scheduler Engine (FsStateStore + Auto-Discovery + Cache TTL Stickiness
     });
 
     assert.equal(disc.changed, true);
-    assert.equal(acct.overage_capable, true); // auto-detected extra_usage.is_enabled!
+    assert.equal(acct.included_only, true); // auto-detected extra_usage.is_enabled!
     assert.ok(acct.windows.some((w) => w.id === "7d-fable"));
     assert.ok(acct.windows.every((w) => w.hard_limit === 0.90));
     assert.deepEqual(acct.models.max?.windows, ["5h", "7d", "7d-fable"]);
@@ -81,7 +81,7 @@ describe("Scheduler Engine (FsStateStore + Auto-Discovery + Cache TTL Stickiness
       const work = buildDefaultAccountSpec({
         cli: "claude",
         name: "work",
-        overageCapable: true,
+        includedOnly: true,
         defaults: cfg.defaults,
         paths: store.paths,
       });
@@ -181,13 +181,13 @@ describe("Scheduler Engine (FsStateStore + Auto-Discovery + Cache TTL Stickiness
     });
   });
 
-  it("enforces 7d pace corridors, fails closed on stale overage_capable accounts, and routes low/medium/max tiers with local overflow", () => {
+  it("enforces 7d pace corridors, fails closed on stale included_only accounts, and routes low/medium/max tiers with local overflow", () => {
     withTempStore((store) => {
       const cfg = createEmptyConfig();
       const claudeWork = buildDefaultAccountSpec({
         cli: "claude",
         name: "work",
-        overageCapable: true,
+        includedOnly: true,
         defaults: cfg.defaults,
         paths: store.paths,
       });
@@ -211,7 +211,7 @@ describe("Scheduler Engine (FsStateStore + Auto-Discovery + Cache TTL Stickiness
         latency_ms: 4,
       });
 
-      // Before probing claude:work, `overage_capable` fails closed -> `medium` overflows to `opencode:studio`, while `max` refuses downgrade!
+      // Before probing claude:work, `included_only` fails closed -> `medium` overflows to `opencode:studio`, while `max` refuses downgrade!
       const medOverflow = selectAccount(cfg, store, {
         tier: "medium",
         nowMs: now,

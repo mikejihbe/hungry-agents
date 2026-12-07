@@ -16,7 +16,7 @@ import { StoreEvaluationContext } from "./evaluation-context.js";
 export interface AccountQuotaView {
   windows: WindowEvaluation[];
   inOverageSpendState: boolean;
-  /** True when an overage_capable account must not route on stale/bad probes. */
+  /** True when an included_only account must not route on stale/bad probes. */
   probeFailClosed: boolean;
 }
 
@@ -77,7 +77,7 @@ function evaluateWindowWithoutProbe(
       verdict,
     );
 
-  if (account.overage_capable) {
+  if (account.included_only) {
     const statusReason = quote
       ? `probe error (${quote.status}: ${quote.error_msg ?? "no detail"})`
       : "missing authoritative probe";
@@ -88,7 +88,7 @@ function evaluateWindowWithoutProbe(
         : null,
       probeStatus: quote ? quote.status : "missing",
       eligible: false,
-      disqualifyReason: `fail-closed on overage_capable account: ${statusReason}`,
+      disqualifyReason: `fail-closed on included_only account: ${statusReason}`,
     });
   }
 
@@ -152,12 +152,12 @@ function evaluateWindowWithProbe(
     });
 
   if (
-    account.overage_capable &&
+    account.included_only &&
     probeAgeSec > defaults.max_probe_staleness_sec
   ) {
     return build({
       eligible: false,
-      disqualifyReason: `stale probe (${Math.round(probeAgeSec)}s > ${defaults.max_probe_staleness_sec}s) on overage_capable account`,
+      disqualifyReason: `stale probe (${Math.round(probeAgeSec)}s > ${defaults.max_probe_staleness_sec}s) on included_only account`,
     });
   }
 
@@ -218,7 +218,7 @@ export function evaluateAccountQuota(
   });
 
   const probeFailClosed =
-    account.overage_capable &&
+    account.included_only &&
     windows.some(
       (w) =>
         w.probe_status !== "ok" ||

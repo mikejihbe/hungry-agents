@@ -52,6 +52,19 @@ const PASSTHROUGH_FIRST_ARGS = new Set([
   "disk-usage",
   "purge",
   "setup-token",
+  // cursor-agent administrative subcommands (not agent sessions)
+  "status",
+  "whoami",
+  "ls",
+  "team",
+  "about",
+  "create-chat",
+  "generate-rule",
+  "rule",
+  "bedrock",
+  "worker",
+  "install-shell-integration",
+  "uninstall-shell-integration",
 ]);
 
 export function isNonSessionPassthroughArgv(argv: string[]): boolean {
@@ -113,7 +126,7 @@ async function runShim(): Promise<void> {
 
   if (!realBinary) {
     process.stderr.write(
-      `[hungry-agents] Upstream binary "${cli}" not found on PATH (excluding ${paths.shimsDir}).\n`,
+      `[hungry-agents] Upstream binary "${HARNESS_BINARY_NAMES[cli]}" not found on PATH (excluding ${paths.shimsDir}).\n`,
     );
     process.exit(127);
   }
