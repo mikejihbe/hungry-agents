@@ -192,7 +192,6 @@ export interface LeaseRecord {
   pid: number;
   host: string;
   worktree_path: string;
-  orca_handle: string | null;
   state: LeaseState;
   grace_remaining: number;
   started_at_ms: number;

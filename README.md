@@ -8,13 +8,19 @@ Hungry Agents routes your sessions across multiple accounts and harnesses (`clau
 
 ## Install and sign in
 
-Install globally from npm (requires Node.js 20 or newer):
+Install globally from npm (requires Node.js 22 or newer for orchestration SQLite):
 
 ```bash
 npm install -g hungry-agents
 ```
 
-Global installation places `hungry-agents` and per-harness wrappers (`~/.local/share/hungry-agents/shims`) onto your `PATH` and links the `quota-dispatch` skill into `~/.agents/skills/`. (If your package manager blocks install scripts, run `hungry-agents install` once.) If you use [Orca](https://orca.dev) as your workspace host, optionally hand its account picker to Hungry Agents with `hungry-agents orca install` (see [Use with Orca](#use-with-orca)).
+From a source checkout, install dependencies first: `npm install` runs the `prepare` build that produces `dist/`. Then run `npm install -g .`, which links the checkout globally, followed by `hungry-agents install` (npm does not run install scripts for a linked folder):
+
+```bash
+npm install && npm install -g . && hungry-agents install
+```
+
+Global installation places `hungry-agents` and per-harness wrappers (`~/.local/share/hungry-agents/shims`) onto your `PATH` and links the `quota-dispatch` skill into `~/.agents/skills/`. (If your package manager blocks install scripts, run `hungry-agents install` once.)
 
 Sign in to each account you pay for. Each login runs inside an isolated profile directory, polls your live usage immediately, discovers that account's active quota windows, and turns on strict overage protection automatically when paid extra usage is enabled on the account:
 
@@ -41,7 +47,7 @@ hungry-agents doctor
 
 Every launch runs through three checks:
 
-- **Gate on the weekly pace corridor.** Hungry Agents tracks a linear burndown line from `0%` to `90%` across long windows (such as 7-day pools), plus a configurable `+15%` burst allowance for heavy sprint days. An account burning ahead of that corridor rests until its elapsed clock catches up, preserving budget for later in the week. Accounts flagged with `--no-overage` fail closed whenever quota data is missing or older than 10 minutes.
+- **Gate on the weekly pace corridor.** Hungry Agents tracks a linear burndown line from `0%` to `90%` across long windows (such as 7-day pools), plus a configurable `+15%` burst allowance for heavy sprint days. An account burning ahead of that corridor rests until its elapsed clock catches up, preserving budget for later in the week. Accounts flagged with `--no-overage` fail closed whenever quota data is missing or unreadable; before routing a session (`pick`, `dispatch`, or a shim launch), Hungry Agents automatically re-probes stale meters (older than 10 minutes by default) and only refuses routing if that live fetch fails.
 - **Pick the fastest-expiring headroom.** Among eligible accounts, Hungry Agents divides usable headroom by the hours left until that account's soonest reset. An account with `35%` left resetting in 45 minutes (`46.7%` per hour) runs ahead of an account with `40%` left resetting in 4 hours (`10.0%` per hour). One exception applies: if your current directory already holds a warm prompt cache from the last 5 minutes (up to ~80k tokens), Hungry Agents stays on that account while below `90%` rather than paying full token weight to re-read the codebase on a cold account.
 - **Wrap up at 90% and roll over.** Lifecycle hooks attach to each session at launch and add a pessimistic burn estimate on every tool step between live polls:
   - **Below 85% (`ACTIVE`):** All tools run normally.
@@ -132,26 +138,22 @@ hungry-agents handoffs
 hungry-agents resume <lease-id>
 ```
 
-Inside a running session, Hungry Agents also exposes three Model Context Protocol (`MCP`) tools (`budget_status`, `checkpoint_handoff`, and `recommend_next`) for agents that check their own meter directly.
+Inside a running session, Hungry Agents exposes MCP tools for quota (`budget_status`, `checkpoint_handoff`, `recommend_next`) and, for parent/child sessions, orchestration IPC (`spawn_child`, `post_to_parent`, `send_to_child`, `children_status`).
 
-## Use with Orca
+## Spawn and IPC (multi-session, no task DAG)
 
-Hungry Agents runs standalone without [Orca](https://orca.dev). The Orca integration is optional and explicit — base `install` never touches Orca:
-
-```bash
-hungry-agents orca install
-hungry-agents orca uninstall
-```
-
-- **Terminal mode:** Configure Orca to open agents as terminal tabs (`--surface terminal`) so launches invoke the `PATH` wrappers in `~/.local/share/hungry-agents/shims`.
-- **Account delegation:** `hungry-agents orca install` sets the Orca account picker for the harnesses Orca manages (`claude`, `opencode`, and Antigravity's `antigravity`) to `--account system`, so Hungry Agents controls profile rotation instead of Orca's single-account picker. `hungry-agents orca uninstall` restores your prior selections. Two boundaries: Orca's picker does not manage `grok` or Cursor accounts at all (Orca launches those CLIs with their own sign-in, and the PATH shims already quota-route them), and Orca refuses the `system` default for Antigravity — that agent is skipped with a note rather than failing the whole delegation.
-- **Supervised workers:** Dispatch Orca workers directly onto whichever harness has the highest expiring headroom:
+When work should run on **another leased session** (different account or harness), use the **mailbox** under a shared orchestration root — not in-process subagents. Messages live in SQLite per root lease; **hooks** deliver unread mail into `additionalContext` so agents do not poll in a loop. This works **without Rex, Orca, or any multiplexer** (`hooks_only` is the default). Optional [terminal backends](docs/TERMINAL-BACKENDS.md) add pane/PTY wake and tail fallback later. `mailbox status` reports suspicion heuristics; `mailbox tail` is only when a backend writes a ring log.
 
 ```bash
-hungry-agents dispatch --orca --tier high --task-title "Write auth spec" --spec-file prompt.md
+hungry-agents spawn --tier medium --prompt "Implement X" --detach   # parent lease in env
+hungry-agents mailbox send --to <child-lease> --body "Implement X" --kind context
+hungry-agents mailbox post --body "Tests green, opening PR" --kind status
+hungry-agents mailbox status --json
 ```
 
-**Where routing happens:** at process launch — a shimmed CLI, `hungry-agents dispatch`, or an Orca worker. Subagents spawned *inside* a running session inherit the parent's account; there is no per-subagent routing hook, because they run under the parent CLI's own process and sign-in. To land a task on a different harness, dispatch it as a new session or Orca worker — the `quota-dispatch` skill tells agents to do exactly that.
+Design rationale and roadmap: [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md). Agent skill: `orchestration` (installed with `hungry-agents install` when linked from a checkout).
+
+**Where routing happens:** at **new process launch** — a PATH shim, `hungry-agents dispatch`, or `hungry-agents pick` followed by a fresh CLI invocation. In-process subagents (Claude Code `Task`, Cursor subagents, and similar) run on the **parent session's account and credentials**; they do not get a separate Hungry Agents lease. To spend the next account or harness, start a **new** shimmed session (`hungry-agents dispatch`, another terminal, or shell out to `hungry-agents pick --json` and launch the chosen CLI). Shared state between those sessions is the git worktree plus optional handoff files under `~/.local/state/hungry-agents/handoffs/`, not a live channel between CLIs.
 
 ## Tune policy and windows
 
@@ -192,7 +194,6 @@ Configuration and runtime state live in plain files you can inspect with `cat` o
 - `~/.local/state/hungry-agents/leases/<lease-id>.json` — Active session process IDs, fuse state, remaining wrap-up calls, and turn deltas recorded since the last poll.
 - `~/.local/state/hungry-agents/handoffs/<lease-id>.md` — Per-session rollover handoffs (kept outside git worktrees so `git status` stays untouched).
 - `~/.local/state/hungry-agents/overage/<account>.json` — Month-to-date attributed paid-overflow spend for `--max-overage`.
-- `~/.local/state/hungry-agents/orca-delegation.json` — Orca account selections recorded by `hungry-agents orca install`, restored by `hungry-agents orca uninstall`.
 - `~/.local/state/hungry-agents/pricing-cache.json` — Optional refreshed API price catalog (weekly TTL).
 
 To remove the `PATH` wrappers, shell startup block, and background poller while keeping your saved logins in `profiles/`:

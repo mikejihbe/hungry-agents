@@ -21,11 +21,10 @@
     "cursor",
     "opencode",
     "quota",
-    "scheduler",
-    "orca"
+    "scheduler"
   ],
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "bin": {
     "hungry-agents": "./dist/cli.mjs"
@@ -40,7 +39,7 @@
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
-    "prepack": "npm run build",
+    "prepare": "npm run build",
     "postinstall": "node scripts/postinstall.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test dist-test/**/*.test.mjs",

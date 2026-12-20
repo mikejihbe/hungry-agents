@@ -12,10 +12,10 @@ export interface HungryPaths {
   quotasDir: string;
   leasesDir: string;
   handoffsDir: string;
+  orchestrationDir: string;
   overageDir: string;
   pricingCacheFile: string;
   installManifestFile: string;
-  orcaDelegationFile: string;
   daemonLogFile: string;
 }
 
@@ -101,10 +101,10 @@ export function resolveHungryPaths(
     quotasDir: join(stateDir, "quotas"),
     leasesDir: join(stateDir, "leases"),
     handoffsDir: join(stateDir, "handoffs"),
+    orchestrationDir: join(stateDir, "orchestration"),
     overageDir: join(stateDir, "overage"),
     pricingCacheFile: join(stateDir, "pricing-cache.json"),
     installManifestFile: join(stateDir, "install-manifest.json"),
-    orcaDelegationFile: join(stateDir, "orca-delegation.json"),
     daemonLogFile: join(stateDir, "poller.log"),
   };
 }

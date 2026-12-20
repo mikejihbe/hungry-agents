@@ -5,8 +5,8 @@ description: >-
   (Claude Code, Grok Build, Antigravity, Cursor, and local OpenCode/oMLX) within
   session and weekly quota corridors without hitting paid overages. Use when
   selecting which agent CLI or capability tier (max, high, medium, low) should
-  run a task, when spawning Orca workers under quota pacing, or when rolling a
-  task over after a quota drain/fuse handoff.
+  run a task, when spawning a new quota-routed session for sub-work, or when
+  rolling a task over after a quota drain/fuse handoff.
 ---
 
 # Quota-Paced Agent Dispatch (`hungry-agents`)
@@ -26,25 +26,14 @@ Cursor runs Grok 4.7 at max/high and Composer 2.5 at medium/low, all drawn from 
 
 ## Dispatching Work
 
-### 1. Inside Orca (Coordinator Launching Supervised Workers)
-
-Ask `hungry-agents` for the optimal healthy slot before calling `orca orchestration worker-start`:
+Query the scheduler, then start a **new** session (routing happens at process launch, not inside in-process subagents):
 
 ```bash
 hungry-agents pick --tier medium --json
-```
-
-Use the returned `orca_agent_id` (`claude`, `grok`, `antigravity`, `cursor`, or `opencode`), or invoke `hungry-agents dispatch --orca` directly:
-
-```bash
-hungry-agents dispatch --orca --tier medium --task-title "Implement feature X" --spec-file spec.md
-```
-
-### 2. Outside Orca (Standalone Rollover Loop)
-
-```bash
 hungry-agents dispatch --tier medium --prompt "Implement feature X and run tests"
 ```
+
+For sub-tasks that should use a different account or harness, prefer `dispatch` or an explicit shell launch on the shimmed CLI after `pick`, not the host's built-in `Task` / subagent tool if quota routing matters.
 
 ## Handling Quota Drain Warnings Inside an Active Session
 
@@ -53,4 +42,4 @@ When your session crosses `warn_watermark` (85%), `hungry-agents` injects a drai
 1. Finish your current atomic file edit; do not start new sub-tasks or spawn subagents.
 2. Stage/commit or stash cleanly (`git status`, `git add`, `git commit`).
 3. Call the `checkpoint_handoff` MCP tool (or write to `$HUNGRY_AGENTS_HANDOFF_FILE`) summarizing the goal, completed edits, test output, and exact next step. Each lease gets its own isolated handoff file (`handoffs/<lease-id>.md`), keeping the git worktree clean and preventing concurrent session collisions.
-4. End your turn cleanly so the next healthy account resumes from your lease handoff.
+4. End your turn cleanly so the next healthy account resumes from your lease handoff via `hungry-agents resume` or `dispatch`.

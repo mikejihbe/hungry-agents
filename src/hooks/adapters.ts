@@ -68,16 +68,15 @@ export function renderHookOutcome(
     if (input.event === "PreToolUse") {
       return jsonOutcome(decisionPayload(verdict));
     }
-    if (
-      harness === "agy" &&
-      input.event === "SessionStart" &&
-      verdict.systemNotice
-    ) {
-      return jsonOutcome({
-        injectSteps: [
-          { systemMessage: { systemMessage: verdict.systemNotice } },
-        ],
-      });
+    if (input.event === "SessionStart" && verdict.systemNotice) {
+      if (harness === "agy") {
+        return jsonOutcome({
+          injectSteps: [
+            { systemMessage: { systemMessage: verdict.systemNotice } },
+          ],
+        });
+      }
+      return jsonOutcome({ additionalContext: verdict.systemNotice });
     }
     if (harness === "agy") {
       return { exitCode: 0, stdout: "{}\n", stderr: "" };

@@ -76,7 +76,6 @@ export interface CreateLeaseInput {
   pid: number;
   host?: string;
   worktree_path: string;
-  orca_handle?: string | null;
   grace_remaining: number;
   now_ms?: number;
 }
@@ -176,7 +175,6 @@ export class FsStateStore {
       pid: input.pid,
       host: input.host ?? hostname(),
       worktree_path: input.worktree_path,
-      orca_handle: input.orca_handle ?? null,
       state: "ACTIVE",
       grace_remaining: input.grace_remaining,
       started_at_ms: now,

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,15 +7,11 @@ import { loadConfig } from "../config/schema.js";
 import { HungryPaths, resolveHungryPaths } from "../paths.js";
 import { emitScopeWarning } from "../project/scope.js";
 import { selectAccount } from "../scheduler/engine.js";
+import { ensureFreshProbesForRouting } from "../scheduler/probe-refresh.js";
 import { resolveDistBundlePaths } from "../shims/profile-setup.js";
 import { EXIT_QUOTA_ROLLOVER } from "../shims/shim-entry.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { CapabilityTier, HarnessId } from "../types.js";
-
-export function mapCliToOrcaAgentId(cli: HarnessId): string {
-  if (cli === "agy") return "antigravity";
-  return cli;
-}
 
 function buildEffectivePromptWithLeaseHandoff(
   basePrompt: string,
@@ -31,20 +27,17 @@ function buildEffectivePromptWithLeaseHandoff(
 export interface DispatchOptions {
   tier?: CapabilityTier;
   cli?: HarnessId;
-  orca?: boolean;
   prompt?: string;
   specFile?: string;
-  taskTitle?: string;
-  worktree?: string;
   resumeLeaseId?: string;
   maxRollovers?: number;
   extraArgs?: string[];
 }
 
-export function runDispatch(
+export async function runDispatch(
   opts: DispatchOptions,
   paths: HungryPaths = resolveHungryPaths(),
-): {
+): Promise<{
   ok: boolean;
   attempts: Array<{
     account_id: string;
@@ -52,9 +45,8 @@ export function runDispatch(
     lease_id: string | null;
     exit_code: number;
     handoff_file?: string | null;
-    orca_result?: unknown;
   }>;
-} {
+}> {
   const config = loadConfig(paths);
   const store = new FsStateStore(paths);
   const tier = opts.tier ?? config.defaults.default_tier;
@@ -65,95 +57,17 @@ export function runDispatch(
     ? readFileSync(opts.specFile, "utf8")
     : (opts.prompt ?? "");
 
-  if (
+  // No prompt, spec, resume lease, or pass-through args: open an interactive
+  // session on the best account instead of a headless `-p` run.
+  const interactive =
     !initialPrompt.trim() &&
     !opts.resumeLeaseId &&
-    (!opts.extraArgs || opts.extraArgs.length === 0)
-  ) {
-    throw new Error(
-      `dispatch requires --prompt "<text>", --spec-file <path>, --resume-lease <id>, or pass-through CLI arguments after "--"`,
-    );
-  }
+    (!opts.extraArgs || opts.extraArgs.length === 0);
 
   let activeResumeLeaseId: string | null = opts.resumeLeaseId ?? null;
   let activeHandoffPath: string | null = activeResumeLeaseId
     ? store.handoffFilePath(activeResumeLeaseId)
     : null;
-
-  if (opts.orca) {
-    const routing = selectAccount(config, store, {
-      tier,
-      cli: opts.cli,
-      worktreePath: cwd,
-    });
-    emitScopeWarning((line) => process.stderr.write(line), routing.scope_warning);
-
-    if (!routing.chosen) {
-      throw new Error(
-        `No eligible account available for tier "${tier}". Run "hungry-agents explain --tier ${tier}" for details.`,
-      );
-    }
-
-    const orcaBin = process.env.ORCA_CLI_COMMAND || "orca";
-    const orcaAgent = mapCliToOrcaAgentId(routing.chosen.cli);
-    const effectiveSpec = buildEffectivePromptWithLeaseHandoff(
-      initialPrompt || "Continue from the attached quota-rollover handoff.",
-      activeHandoffPath,
-    );
-
-    const orcaArgs = [
-      "orchestration",
-      "worker-start",
-      "--agent",
-      orcaAgent,
-      "--worktree",
-      opts.worktree ?? "new-child",
-      "--spec",
-      effectiveSpec,
-      "--json",
-    ];
-    if (opts.taskTitle) {
-      orcaArgs.push("--task-title", opts.taskTitle);
-    }
-    if (routing.chosen.model_spec.model) {
-      orcaArgs.push("--model", routing.chosen.model_spec.model);
-    }
-    if (routing.chosen.model_spec.effort && routing.chosen.model_spec.model) {
-      orcaArgs.push("--effort", routing.chosen.model_spec.effort);
-    }
-
-    const out = execFileSync(orcaBin, orcaArgs, {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        HUNGRY_AGENTS_FORCE_ACCOUNT: routing.chosen.account_id,
-        HUNGRY_AGENTS_TIER: tier,
-        ...(activeResumeLeaseId
-          ? { HUNGRY_AGENTS_RESUME_LEASE: activeResumeLeaseId }
-          : {}),
-      },
-    });
-
-    let parsed: unknown = out;
-    try {
-      parsed = JSON.parse(out);
-    } catch {
-      // keep raw
-    }
-
-    return {
-      ok: true,
-      attempts: [
-        {
-          account_id: routing.chosen.account_id,
-          cli: routing.chosen.cli,
-          lease_id: null,
-          exit_code: 0,
-          orca_result: parsed,
-        },
-      ],
-    };
-  }
 
   const bundles = resolveDistBundlePaths();
   const attempts: Array<{
@@ -166,6 +80,7 @@ export function runDispatch(
   const triedInBurst = new Set<string>();
 
   for (let attempt = 0; attempt <= maxRollovers; attempt++) {
+    await ensureFreshProbesForRouting(config, store, paths, { cli: opts.cli });
     const routing = selectAccount(config, store, {
       tier,
       cli: opts.cli,
@@ -190,16 +105,29 @@ export function runDispatch(
     }
 
     triedInBurst.add(candidate.account_id);
-    const effectivePrompt = buildEffectivePromptWithLeaseHandoff(
-      initialPrompt || "Continue from the attached quota-rollover handoff.",
-      activeHandoffPath,
-    );
-
-    const cliArgs = buildHeadlessOrPromptArgs(
-      candidate.cli,
-      effectivePrompt,
-      opts.extraArgs ?? [],
-    );
+    let cliArgs: string[];
+    if (interactive) {
+      // First launch: bare session. After a rollover: seed the new session
+      // with the prior lease's handoff so the user picks up where they left off.
+      const seed =
+        activeHandoffPath && existsSync(activeHandoffPath)
+          ? buildEffectivePromptWithLeaseHandoff(
+              "Continue from the attached quota-rollover handoff.",
+              activeHandoffPath,
+            )
+          : "";
+      cliArgs = buildInteractiveArgs(candidate.cli, seed);
+    } else {
+      const effectivePrompt = buildEffectivePromptWithLeaseHandoff(
+        initialPrompt || "Continue from the attached quota-rollover handoff.",
+        activeHandoffPath,
+      );
+      cliArgs = buildHeadlessOrPromptArgs(
+        candidate.cli,
+        effectivePrompt,
+        opts.extraArgs ?? [],
+      );
+    }
 
     const leaseOutFile = join(
       tmpdir(),
@@ -259,7 +187,22 @@ export function runDispatch(
   return { ok: false, attempts };
 }
 
-function buildHeadlessOrPromptArgs(
+/** Args that open a CLI's interactive TUI, optionally seeded with a first prompt. */
+export function buildInteractiveArgs(cli: HarnessId, prompt: string): string[] {
+  if (!prompt) return [];
+  switch (cli) {
+    case "claude":
+    case "grok":
+    case "cursor":
+      return [prompt];
+    case "agy":
+      return ["-i", prompt];
+    case "opencode":
+      return ["--prompt", prompt];
+  }
+}
+
+export function buildHeadlessOrPromptArgs(
   cli: HarnessId,
   prompt: string,
   extraArgs: string[],

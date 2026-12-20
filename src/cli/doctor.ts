@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { delimiter } from "node:path";
 import { loadConfig } from "../config/schema.js";
@@ -141,29 +140,6 @@ export function runDoctor(paths: HungryPaths = resolveHungryPaths()): {
           : `Not installed (optional)`,
       });
     }
-  }
-
-  const orcaBin = process.env.ORCA_CLI_COMMAND || "orca";
-  try {
-    const out = execFileSync(orcaBin, ["status", "--json"], {
-      encoding: "utf8",
-      timeout: 3000,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const parsed = JSON.parse(out) as { ok?: boolean };
-    checks.push({
-      name: "orca_integration",
-      status: parsed.ok ? "pass" : "warn",
-      detail: parsed.ok
-        ? "Orca runtime reachable"
-        : "Orca CLI present, runtime not ready",
-    });
-  } catch {
-    checks.push({
-      name: "orca_integration",
-      status: "pass",
-      detail: "Orca CLI not active in current shell (standalone mode ok)",
-    });
   }
 
   const ok = checks.every((c) => c.status !== "fail");

@@ -61,7 +61,8 @@ import {
 import { maybeRefreshPricingCatalog } from "../pricing/refresh.js";
 import { loadOverageLedger } from "../overage/ledger.js";
 import { accountMaxOverageUsd } from "../overage/account.js";
-import { mapCliToOrcaAgentId, runDispatch } from "./dispatch.js";
+import { runDispatch } from "./dispatch.js";
+import { ensureFreshProbesForRouting } from "../scheduler/probe-refresh.js";
 import { runDoctor } from "./doctor.js";
 import {
   claudeProfileCredentialsChanged,
@@ -70,10 +71,18 @@ import {
 } from "./interactive-login.js";
 import {
   runInstall,
-  runOrcaInstall,
-  runOrcaUninstall,
   runUninstall,
 } from "./installer.js";
+import {
+  runMailboxPost,
+  runMailboxSend,
+  runMailboxStatus,
+  runMailboxTail,
+  runMailboxVacuum,
+} from "../orchestration/mailbox-cli.js";
+import { runSpawn } from "../orchestration/spawn.js";
+import { listTerminalBackends } from "../orchestration/terminal-backends/registry.js";
+import { MessageKind, MESSAGE_KINDS, ResultOutcome } from "../orchestration/types.js";
 
 const HELP_TEXT = `hungry-agents v0.4.0 — Quota-paced multi-account agent scheduler & CLI shim
 
@@ -93,9 +102,6 @@ Account Onboarding & Lifecycle (Zero Manual Config Editing):
                                          Install PATH shims, hooks, skill, and optional poller
   uninstall [--purge-state] [--purge-profiles]
                                          Cleanly remove shims, RC PATH block, and hooks
-  orca install                           Optional: hand Orca's account picker (claude, opencode,
-                                         antigravity) to Hungry Agents so it controls rotation
-  orca uninstall                         Restore the Orca account selections from before delegation
 
 CLI Policy & Window Configuration:
   config [show] [--json]                 Print effective defaults, accounts, and XDG paths
@@ -124,12 +130,22 @@ Telemetry, Scheduling & Debugging:
                                          Manually record a quota reading (0..100%)
   explain [--tier <t>] [--cli <c>] [--json]
                                          Explain EDF scores, cache bonus, and disqualifications
-  pick [--tier <t>] [--cli <c>] [--json] Output top healthy account & Orca agent ID as JSON
-  dispatch [--tier <t>] [--cli <c>] [--orca] [--prompt <text>] [--spec-file <path>] [--resume-lease <id>]
-                                         Dispatch work (via Orca worker-start or standalone rollover)
+  pick [--tier <t>] [--cli <c>] [--json] Output top healthy account as JSON
+  dispatch [--tier <t>] [--cli <c>] [--prompt <text>] [--spec-file <path>] [--resume-lease <id>]
+                                         (no prompt: open an interactive session on the best account)
+                                         Dispatch work with automatic cross-account rollover
+  spawn [--tier <t>] [--cli <c>] [--prompt <text>] [--spec-file <path>] [--parent-lease <id>]
+        [--terminal-backend hooks_only|…] [--detach] [--json]
+                                        Quota-routed child session under parent lease (orchestration)
   handoffs [--all] [--json]              List unclaimed per-lease rollover handoffs
-  resume [<lease-id>] [--tier <t>] [--orca]
+  resume [<lease-id>] [--tier <t>] [--cli <c>]
                                          Resume an unclaimed per-lease handoff
+  mailbox send --to <lease> --body <text> [--kind nudge|context|...] [--json]
+  mailbox post --body <text> [--kind status|result] [--outcome succeeded|failed|abandoned] [--json]
+  mailbox status [--root <lease-id>] [--json]  Child health, unread counts, suspicion signals
+  mailbox tail --child <lease-id> [--lines N]   Fallback ring log when a backend provides one
+  mailbox backends [--json]                   List terminal backends (add-ons optional)
+  mailbox vacuum --root <lease-id> [--older-than-days 90] [--no-compact]
   which <cli> [--tier <t>] [--json]      Show [shim] -> [account + env + args] -> [real binary]
   doctor [--json]                        Verify Node, config, JSON state dirs, PATH shims, and CLIs
   daemon [--once]                        Run periodic background probe loop
@@ -301,69 +317,6 @@ async function runCli(): Promise<void> {
       );
     }
     return;
-  }
-
-  if (subcmd === "orca") {
-    const { values, positionals } = parseArgs({
-      args: rawArgv.slice(1),
-      options: { json: { type: "boolean", default: false } },
-      allowPositionals: true,
-    });
-    const action = positionals[0];
-    if (action === "install") {
-      const res = runOrcaInstall(paths);
-      if (values.json) {
-        process.stdout.write(JSON.stringify(res, null, 2) + "\n");
-        return;
-      }
-      process.stdout.write(
-        `Delegated Orca account picker to Hungry Agents:\n` +
-          res.delegated
-            .map(
-              (d) =>
-                `  - ${d.cli} (Orca agent "${d.orca_agent_id}" -> system${
-                  d.previous_account
-                    ? `, previous: ${d.previous_account}`
-                    : ", no prior selection"
-                })`,
-            )
-            .join("\n") +
-          "\n",
-      );
-      for (const s of res.skipped) {
-        process.stdout.write(`  - skipped ${s.cli}: ${s.reason}\n`);
-      }
-      process.stdout.write(
-        `\nRestore with: hungry-agents orca uninstall\n`,
-      );
-      return;
-    }
-    if (action === "uninstall") {
-      const res = runOrcaUninstall(paths);
-      if (values.json) {
-        process.stdout.write(JSON.stringify(res, null, 2) + "\n");
-        return;
-      }
-      if (res.restored.length === 0 && res.warnings.length === 0) {
-        process.stdout.write(
-          `No Orca delegation recorded at ${paths.orcaDelegationFile} — nothing to restore.\n`,
-        );
-        return;
-      }
-      for (const r of res.restored) {
-        process.stdout.write(
-          `Restored Orca agent "${r.orca_agent_id}" to "${r.previous_account}".\n`,
-        );
-      }
-      for (const w of res.warnings) {
-        process.stderr.write(`Warning: ${w}\n`);
-      }
-      return;
-    }
-    throw new Error(
-      `Usage: hungry-agents orca install|uninstall [--json]\n` +
-        `\`orca install\` delegates Orca's account picker for claude, opencode, and antigravity to Hungry Agents.`,
-    );
   }
 
   if (subcmd === "login") {
@@ -1496,6 +1449,7 @@ async function runCli(): Promise<void> {
     const store = new FsStateStore(paths);
     const tier = parseTierFlag(values.tier, config.defaults.default_tier);
     const cli = parseCliFlag(values.cli);
+    await ensureFreshProbesForRouting(config, store, paths, { cli });
     const res = selectAccount(config, store, {
       tier,
       cli,
@@ -1504,13 +1458,7 @@ async function runCli(): Promise<void> {
     emitScopeWarning((line) => process.stderr.write(line), res.scope_warning);
 
     if (subcmd === "pick" || values.json) {
-      const payload = {
-        ...res,
-        orca_agent_id: res.chosen
-          ? mapCliToOrcaAgentId(res.chosen.cli)
-          : null,
-      };
-      process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
+      process.stdout.write(JSON.stringify(res, null, 2) + "\n");
       if (!res.chosen) process.exitCode = 1;
       return;
     }
@@ -1582,7 +1530,6 @@ async function runCli(): Promise<void> {
       options: {
         tier: { type: "string" },
         cli: { type: "string" },
-        orca: { type: "boolean", default: false },
         prompt: { type: "string" },
         json: { type: "boolean", default: false },
       },
@@ -1612,11 +1559,10 @@ async function runCli(): Promise<void> {
 
     const fromLease = store.getLease(leaseId)!;
     const config = loadConfig(paths);
-    const res = runDispatch(
+    const res = await runDispatch(
       {
         tier: parseTierFlag(values.tier, fromLease.tier),
         cli: parseCliFlag(values.cli),
-        orca: Boolean(values.orca),
         prompt:
           typeof values.prompt === "string"
             ? values.prompt
@@ -1650,6 +1596,7 @@ async function runCli(): Promise<void> {
     const config = loadConfig(paths);
     const tier = parseTierFlag(values.tier, config.defaults.default_tier);
     const store = new FsStateStore(paths);
+    await ensureFreshProbesForRouting(config, store, paths, { cli });
     const routing = selectAccount(config, store, {
       cli,
       tier,
@@ -1690,7 +1637,6 @@ async function runCli(): Promise<void> {
         pid: process.pid,
         host: "local",
         worktree_path: process.cwd(),
-        orca_handle: null,
         state: "ACTIVE" as const,
         grace_remaining: config.defaults.wrap_up_grace_calls,
         started_at_ms: Date.now(),
@@ -1766,6 +1712,278 @@ async function runCli(): Promise<void> {
     return;
   }
 
+  if (subcmd === "mailbox") {
+    const mbSub = rawArgv[1];
+    if (!mbSub) {
+      throw new Error(
+        `Usage: hungry-agents mailbox <send|post|status|tail|vacuum> ...`,
+      );
+    }
+    const store = new FsStateStore(paths);
+
+    if (mbSub === "send") {
+      const { values } = parseArgs({
+        args: rawArgv.slice(2),
+        options: {
+          to: { type: "string" },
+          body: { type: "string" },
+          kind: { type: "string" },
+          deliver: { type: "string" },
+          "from-lease": { type: "string" },
+          "metadata-json": { type: "string" },
+          json: { type: "boolean", default: false },
+        },
+      });
+      const to = values.to;
+      const body = values.body;
+      if (typeof to !== "string" || typeof body !== "string") {
+        throw new Error(`mailbox send requires --to <lease> --body <text>`);
+      }
+      const kind =
+        typeof values.kind === "string"
+          ? (values.kind as MessageKind)
+          : undefined;
+      if (kind && !MESSAGE_KINDS.includes(kind)) {
+        throw new Error(`Invalid --kind (expected ${MESSAGE_KINDS.join(", ")})`);
+      }
+      const res = await runMailboxSend(store, paths, {
+        to_lease_id: to,
+        body,
+        kind,
+        deliver:
+          typeof values.deliver === "string" ? values.deliver : undefined,
+        from_lease_id:
+          typeof values["from-lease"] === "string"
+            ? values["from-lease"]
+            : undefined,
+        metadata_json:
+          typeof values["metadata-json"] === "string"
+            ? values["metadata-json"]
+            : undefined,
+      });
+      if (values.json) {
+        process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+      } else {
+        let line = `Sent ${res.message_id} (root=${res.root_lease_id})`;
+        if (res.terminal_deliver) {
+          line += res.terminal_deliver.delivered
+            ? " [terminal wake ok]"
+            : ` [terminal: ${res.terminal_deliver.detail}]`;
+        }
+        process.stdout.write(line + "\n");
+      }
+      return;
+    }
+
+    if (mbSub === "post") {
+      const { values } = parseArgs({
+        args: rawArgv.slice(2),
+        options: {
+          body: { type: "string" },
+          kind: { type: "string" },
+          outcome: { type: "string" },
+          "spawn-id": { type: "string" },
+          "from-lease": { type: "string" },
+          "metadata-json": { type: "string" },
+          json: { type: "boolean", default: false },
+        },
+      });
+      if (typeof values.body !== "string") {
+        throw new Error(`mailbox post requires --body <text>`);
+      }
+      const kind =
+        typeof values.kind === "string"
+          ? (values.kind as MessageKind)
+          : undefined;
+      const res = runMailboxPost(store, paths, {
+        body: values.body,
+        kind,
+        outcome:
+          typeof values.outcome === "string"
+            ? (values.outcome as ResultOutcome)
+            : undefined,
+        spawn_id:
+          typeof values["spawn-id"] === "string"
+            ? values["spawn-id"]
+            : undefined,
+        from_lease_id:
+          typeof values["from-lease"] === "string"
+            ? values["from-lease"]
+            : undefined,
+        metadata_json:
+          typeof values["metadata-json"] === "string"
+            ? values["metadata-json"]
+            : undefined,
+      });
+      if (values.json) {
+        process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+      } else {
+        process.stdout.write(
+          `Posted ${res.message_id} (root=${res.root_lease_id})\n`,
+        );
+      }
+      return;
+    }
+
+    if (mbSub === "status") {
+      const { values } = parseArgs({
+        args: rawArgv.slice(2),
+        options: {
+          root: { type: "string" },
+          json: { type: "boolean", default: false },
+        },
+      });
+      const res = runMailboxStatus(store, paths, {
+        root_lease_id:
+          typeof values.root === "string" ? values.root : undefined,
+      });
+      if (values.json) {
+        process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+      } else if (res.children.length === 0) {
+        process.stdout.write(`No child sessions under root ${res.root_lease_id}.\n`);
+      } else {
+        for (const c of res.children) {
+          process.stdout.write(
+            `* ${c.child_lease_id.slice(0, 8)}… ${c.cli}/${c.tier}@${c.account_id} ` +
+              `pid=${c.pid} alive=${c.process_alive} suspicion=${c.suspicion}\n` +
+              `    unread→child=${c.unread_to_child} unread→parent=${c.unread_to_parent} ` +
+              `result=${c.has_result} tail_fallback=${c.tail_available}\n` +
+              `    ${c.suspicion_detail}\n`,
+          );
+        }
+      }
+      return;
+    }
+
+    if (mbSub === "tail") {
+      const { values } = parseArgs({
+        args: rawArgv.slice(2),
+        options: {
+          child: { type: "string" },
+          lines: { type: "string" },
+          root: { type: "string" },
+          json: { type: "boolean", default: false },
+        },
+      });
+      if (typeof values.child !== "string") {
+        throw new Error(`mailbox tail requires --child <lease-id>`);
+      }
+      const res = runMailboxTail(store, paths, {
+        child_lease_id: values.child,
+        lines: values.lines ? Number(values.lines) : undefined,
+        root_lease_id:
+          typeof values.root === "string" ? values.root : undefined,
+      });
+      if (values.json) {
+        process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+      } else {
+        if (res.path) process.stderr.write(`# ${res.source}: ${res.path}\n`);
+        process.stdout.write(res.text + "\n");
+      }
+      return;
+    }
+
+    if (mbSub === "backends") {
+      const { values } = parseArgs({
+        args: rawArgv.slice(2),
+        options: { json: { type: "boolean", default: false } },
+      });
+      const list = listTerminalBackends(paths);
+      if (values.json) {
+        process.stdout.write(JSON.stringify({ backends: list }, null, 2) + "\n");
+      } else {
+        for (const b of list) {
+          process.stdout.write(
+            `${b.available ? "[on]" : "[--]"} ${b.id.padEnd(12)} ${b.label}\n`,
+          );
+        }
+      }
+      return;
+    }
+
+    if (mbSub === "vacuum") {
+      const { values } = parseArgs({
+        args: rawArgv.slice(2),
+        options: {
+          root: { type: "string" },
+          "older-than-days": { type: "string" },
+          "no-compact": { type: "boolean", default: false },
+          json: { type: "boolean", default: false },
+        },
+      });
+      if (typeof values.root !== "string") {
+        throw new Error(`mailbox vacuum requires --root <lease-id>`);
+      }
+      const res = runMailboxVacuum(paths, {
+        root_lease_id: values.root,
+        older_than_days: values["older-than-days"]
+          ? Number(values["older-than-days"])
+          : undefined,
+        compact: values["no-compact"] !== true,
+      });
+      if (values.json) {
+        process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+      } else {
+        process.stdout.write(
+          `Vacuumed ${res.messages} message(s) and ${res.acks} ack(s) older than ${res.cutoff_ms}.\n`,
+        );
+      }
+      return;
+    }
+
+    throw new Error(`Unknown mailbox subcommand "${mbSub}"`);
+  }
+
+  if (subcmd === "spawn") {
+    const dashDashIdx = rawArgv.indexOf("--");
+    const ownArgs =
+      dashDashIdx === -1 ? rawArgv.slice(1) : rawArgv.slice(1, dashDashIdx);
+    const passthrough =
+      dashDashIdx === -1 ? [] : rawArgv.slice(dashDashIdx + 1);
+
+    const { values } = parseArgs({
+      args: ownArgs,
+      options: {
+        tier: { type: "string" },
+        cli: { type: "string" },
+        prompt: { type: "string" },
+        "spec-file": { type: "string" },
+        "parent-lease": { type: "string" },
+        "terminal-backend": { type: "string" },
+        detach: { type: "boolean", default: false },
+        json: { type: "boolean", default: false },
+      },
+    });
+    const config = loadConfig(paths);
+    const res = await runSpawn(
+      {
+        tier: parseTierFlag(values.tier, config.defaults.default_tier),
+        cli: parseCliFlag(values.cli),
+        prompt: typeof values.prompt === "string" ? values.prompt : undefined,
+        specFile:
+          typeof values["spec-file"] === "string"
+            ? values["spec-file"]
+            : undefined,
+        parent_lease_id:
+          typeof values["parent-lease"] === "string"
+            ? values["parent-lease"]
+            : undefined,
+        terminal_backend:
+          typeof values["terminal-backend"] === "string"
+            ? values["terminal-backend"]
+            : undefined,
+        detach: values.detach === true,
+        extraArgs: passthrough,
+      },
+      paths,
+    );
+    if (values.json) {
+      process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+    }
+    if (!res.ok) process.exitCode = 1;
+    return;
+  }
+
   if (subcmd === "dispatch") {
     const dashDashIdx = rawArgv.indexOf("--");
     const ownArgs =
@@ -1778,33 +1996,23 @@ async function runCli(): Promise<void> {
       options: {
         tier: { type: "string" },
         cli: { type: "string" },
-        orca: { type: "boolean", default: false },
         prompt: { type: "string" },
         "spec-file": { type: "string" },
-        "task-title": { type: "string" },
-        worktree: { type: "string" },
         "resume-lease": { type: "string" },
         "max-rollovers": { type: "string" },
         json: { type: "boolean", default: false },
       },
     });
     const config = loadConfig(paths);
-    const res = runDispatch(
+    const res = await runDispatch(
       {
         tier: parseTierFlag(values.tier, config.defaults.default_tier),
         cli: parseCliFlag(values.cli),
-        orca: Boolean(values.orca),
         prompt: typeof values.prompt === "string" ? values.prompt : undefined,
         specFile:
           typeof values["spec-file"] === "string"
             ? values["spec-file"]
             : undefined,
-        taskTitle:
-          typeof values["task-title"] === "string"
-            ? values["task-title"]
-            : undefined,
-        worktree:
-          typeof values.worktree === "string" ? values.worktree : undefined,
         resumeLeaseId:
           typeof values["resume-lease"] === "string"
             ? values["resume-lease"]
