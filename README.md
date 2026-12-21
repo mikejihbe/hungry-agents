@@ -142,13 +142,13 @@ Inside a running session, Hungry Agents exposes MCP tools for quota (`budget_sta
 
 ## Spawn and IPC (multi-session, no task DAG)
 
-When work should run on **another leased session** (different account or harness), use **spawn + mailbox** — not in-process subagents. All workstreams share `{stateDir}/orchestration/agents.sqlite` (indexed by `root_lease_id`); **hooks** deliver unread mail into `additionalContext`. Default is `hooks_only` (no multiplexer). Optional [terminal backends](docs/TERMINAL-BACKENDS.md) add PTY wake later. `mailbox status --all` is the global operator view. Continuation on another account uses **handoff + resume/dispatch**, not replay from `agents.sqlite` — see [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md).
+When work should run on **another leased session** (different account or harness), use **spawn + agents** — not in-process subagents. All workstreams share `{stateDir}/orchestration/agents.sqlite` (indexed by `root_lease_id`); **hooks** deliver unread mail into `additionalContext`. Default is `hooks_only` (no multiplexer). Optional [terminal backends](docs/TERMINAL-BACKENDS.md) add PTY wake later. `agents status --all` is the global operator view. Continuation on another account uses **handoff + resume/dispatch**, not replay from `agents.sqlite` — see [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md).
 
 ```bash
 hungry-agents spawn --tier medium --prompt "Implement X" --detach   # parent lease in env
-hungry-agents mailbox send --to <child-lease> --body "Implement X" --kind context
-hungry-agents mailbox post --body "Tests green, opening PR" --kind status
-hungry-agents mailbox status --json
+hungry-agents agents send --to <child-lease> --body "Implement X" --kind context
+hungry-agents agents post --body "Tests green, opening PR" --kind status
+hungry-agents agents status --json
 ```
 
 Design rationale and roadmap: [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md). Agent skill: `orchestration` (installed with `hungry-agents install` when linked from a checkout).

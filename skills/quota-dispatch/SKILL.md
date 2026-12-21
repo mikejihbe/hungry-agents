@@ -29,7 +29,7 @@ hungry-agents pick --tier medium --json
 hungry-agents dispatch --tier medium --prompt "Implement feature X and run tests"
 ```
 
-**Subtasks and parallel workers:** use the **orchestration** skill (`spawn` / mailbox), not in-process subagents.
+**Subtasks and parallel workers:** use the **orchestration** skill (`spawn` / `agents`), not in-process subagents.
 
 ## Fuse and drain inside a session
 

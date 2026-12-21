@@ -6,10 +6,10 @@ import {
   TerminalSpawnHandle,
 } from "./types.js";
 
-/** Default: mailbox + hooks only; child is launched like any normal shell session. */
+/** Default: agents.sqlite + hooks only; child is launched like any normal shell session. */
 export const hooksOnlyBackend: TerminalBackend = {
   id: "hooks_only",
-  label: "Mailbox and hooks only (no PTY integration)",
+  label: "Agents store and hooks only (no PTY integration)",
   available() {
     return true;
   },
@@ -21,7 +21,7 @@ export const hooksOnlyBackend: TerminalBackend = {
     return {
       delivered: false,
       detail:
-        "hooks_only backend does not inject terminal input; nudge is stored in the mailbox and delivered on the next hook (or start a backend that supports wake).",
+        "hooks_only backend does not inject terminal input; nudge is stored in agents.sqlite and delivered on the next hook (or start a backend that supports wake).",
     };
   },
 };

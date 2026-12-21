@@ -4,10 +4,10 @@ Hungry Agents orchestration is **complete without any terminal integration**.
 
 | Layer | Required? | What it does |
 |-------|-----------|--------------|
-| **SQLite mailbox + hooks** | Yes (core) | Parent↔child messages, drain into `additionalContext`, `mailbox status` |
+| **agents.sqlite + hooks** | Yes (core) | Parent↔child messages, drain into `additionalContext`, `agents status` |
 | **Terminal backend** | No (add-on) | Where the child TUI runs, PTY nudge wake, optional tail ring log |
 
-Default backend id: **`hooks_only`** — you launch the child yourself (`dispatch`, shim, tmux, etc.); HA only tracks leases and mail.
+Default backend id: **`hooks_only`** — you launch the child yourself (`dispatch`, shim, tmux, etc.); HA only tracks leases and IPC messages.
 
 ## Built-in backends
 
@@ -26,11 +26,11 @@ These ids are reserved in the registry. They register as **unavailable** until a
 | `cmux` | Community / TBD | Same contract as Rex; no Rex dependency |
 | `orca` | [Orca](https://orca.dev) | Optional terminal/orchestration host; not bundled in HA |
 
-Add-ons must **not** replace the mailbox — they only implement:
+Add-ons must **not** replace **agents.sqlite** — they only implement:
 
 - `spawn` (optional): return `TerminalSpawnHandle` + opaque `handle_json`
 - `deliverNudge`: short terminal wake for `kind: nudge`
-- `readTail` (optional): fallback bytes when core `mailbox tail` is empty
+- `readTail` (optional): fallback bytes when core `agents tail` is empty
 - Telemetry → `activity_state` / `activity_at_ms` on the spawn row (e.g. program status / idle)
 
 ## `TerminalBackend` contract
@@ -56,6 +56,6 @@ registerTerminalBackend(myRexBackend);
 
 ## Validation order
 
-1. Mailbox + hooks + status + MCP without any backend  
+1. agents.sqlite + hooks + status + MCP without any backend  
 2. `internal` supervisor + nudge deliver  
 3. Optional add-on packages (Rex first when you choose to prioritize UI)

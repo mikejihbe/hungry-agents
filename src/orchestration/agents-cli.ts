@@ -3,20 +3,20 @@ import { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   defaultDeliverForKind,
-  MailboxStore,
-  openMailbox,
+  AgentsStore,
+  openAgentsStore,
   tailLogPath,
 } from "./db.js";
 import { leasesOnPath, resolveRootLeaseId } from "./root-lease.js";
 import {
-  buildGlobalMailboxStatusReport,
-  buildMailboxStatusReport,
-  resolveMailboxContext,
+  buildGlobalAgentsStatusReport,
+  buildAgentsStatusReport,
+  resolveAgentsContext,
 } from "./status.js";
 import { deliverNudgeForSpawn, recordPtyAck } from "./deliver.js";
 import { DeliverMode, MessageKind, RESULT_OUTCOMES, ResultOutcome } from "./types.js";
 
-export interface MailboxSendOptions {
+export interface AgentsSendOptions {
   to_lease_id: string;
   body: string;
   kind?: MessageKind;
@@ -25,7 +25,7 @@ export interface MailboxSendOptions {
   metadata_json?: string;
 }
 
-export interface MailboxPostOptions {
+export interface AgentsPostOptions {
   body: string;
   kind?: MessageKind;
   from_lease_id?: string;
@@ -34,10 +34,10 @@ export interface MailboxPostOptions {
   metadata_json?: string;
 }
 
-export async function runMailboxSend(
+export async function runAgentsSend(
   store: FsStateStore,
   paths: HungryPaths,
-  opts: MailboxSendOptions,
+  opts: AgentsSendOptions,
 ): Promise<{
   ok: boolean;
   message_id: string;
@@ -48,7 +48,7 @@ export async function runMailboxSend(
     opts.from_lease_id ?? process.env.HUNGRY_AGENTS_LEASE_ID ?? null;
   if (!from) {
     throw new Error(
-      "mailbox send requires HUNGRY_AGENTS_LEASE_ID or --from-lease",
+      "agents send requires HUNGRY_AGENTS_LEASE_ID or --from-lease",
     );
   }
   const root = resolveRootLeaseId(store, from);
@@ -69,9 +69,9 @@ export async function runMailboxSend(
     metadata = JSON.parse(opts.metadata_json) as Record<string, unknown>;
   }
 
-  const mailbox = openMailbox(paths);
+  const agents = openAgentsStore(paths);
   try {
-    const row = mailbox.insertMessage({
+    const row = agents.insertMessage({
       root_lease_id: root,
       from_lease_id: from,
       to_lease_id: opts.to_lease_id,
@@ -86,14 +86,14 @@ export async function runMailboxSend(
       kind === "nudge" &&
       (deliver === "pty" || deliver === "pty_then_hook")
     ) {
-      const spawn = mailbox.getSpawnByChild(opts.to_lease_id);
+      const spawn = agents.getSpawnByChild(opts.to_lease_id);
       if (spawn) {
         terminal_deliver = await deliverNudgeForSpawn(paths, spawn, {
           body: opts.body,
           submit: true,
         });
         recordPtyAck(
-          mailbox,
+          agents,
           row.id,
           terminal_deliver.delivered,
           terminal_deliver.detail,
@@ -113,20 +113,20 @@ export async function runMailboxSend(
       terminal_deliver,
     };
   } finally {
-    mailbox.close();
+    agents.close();
   }
 }
 
-export function runMailboxPost(
+export function runAgentsPost(
   store: FsStateStore,
   paths: HungryPaths,
-  opts: MailboxPostOptions,
+  opts: AgentsPostOptions,
 ): { ok: boolean; message_id: string; root_lease_id: string } {
   const from =
     opts.from_lease_id ?? process.env.HUNGRY_AGENTS_LEASE_ID ?? null;
   if (!from) {
     throw new Error(
-      "mailbox post requires HUNGRY_AGENTS_LEASE_ID or --from-lease",
+      "agents post requires HUNGRY_AGENTS_LEASE_ID or --from-lease",
     );
   }
   const lease = store.getLease(from);
@@ -151,12 +151,12 @@ export function runMailboxPost(
   }
   if (opts.outcome) metadata.outcome = opts.outcome;
 
-  const mailbox = openMailbox(paths);
+  const agents = openAgentsStore(paths);
   try {
-    const spawn = mailbox.getSpawnByChild(from);
+    const spawn = agents.getSpawnByChild(from);
     if (opts.spawn_id) metadata.spawn_id = opts.spawn_id;
     else if (spawn) metadata.spawn_id = spawn.spawn_id;
-    const row = mailbox.insertMessage({
+    const row = agents.insertMessage({
       root_lease_id: root,
       from_lease_id: from,
       to_lease_id: lease.parent_lease_id,
@@ -167,11 +167,11 @@ export function runMailboxPost(
     });
     return { ok: true, message_id: row.id, root_lease_id: root };
   } finally {
-    mailbox.close();
+    agents.close();
   }
 }
 
-export function runMailboxStatus(
+export function runAgentsStatus(
   store: FsStateStore,
   paths: HungryPaths,
   opts: {
@@ -180,31 +180,31 @@ export function runMailboxStatus(
     all?: boolean;
   },
 ) {
-  const mailbox = openMailbox(paths);
+  const agents = openAgentsStore(paths);
   try {
     if (opts.all) {
-      return buildGlobalMailboxStatusReport({ store, paths, mailbox });
+      return buildGlobalAgentsStatusReport({ store, paths, agents });
     }
-    const ctx = resolveMailboxContext(
+    const ctx = resolveAgentsContext(
       store,
       opts.actor_lease_id ?? process.env.HUNGRY_AGENTS_LEASE_ID ?? null,
       opts.root_lease_id ?? null,
     );
     const parentForUnread = ctx.actor_lease_id ?? ctx.root_lease_id;
-    const stream = buildMailboxStatusReport({
+    const stream = buildAgentsStatusReport({
       store,
       paths,
-      mailbox,
+      agents,
       root_lease_id: ctx.root_lease_id,
       parent_lease_id_for_unread: parentForUnread,
     });
     return { scope: "root" as const, ...stream };
   } finally {
-    mailbox.close();
+    agents.close();
   }
 }
 
-export function runMailboxTail(
+export function runAgentsTail(
   store: FsStateStore,
   paths: HungryPaths,
   opts: { child_lease_id: string; lines?: number; root_lease_id?: string },
@@ -220,15 +220,15 @@ export function runMailboxTail(
       throw new Error("Could not resolve root lease for child");
     })();
 
-  const mailbox = openMailbox(paths);
+  const agents = openAgentsStore(paths);
   let path: string | null;
   try {
-    const spawn = mailbox.getSpawnByChild(opts.child_lease_id);
+    const spawn = agents.getSpawnByChild(opts.child_lease_id);
     path =
       spawn?.tail_log_path ??
       tailLogPath(paths, root, opts.child_lease_id);
   } finally {
-    mailbox.close();
+    agents.close();
   }
 
   if (!existsSync(path)) {
@@ -248,7 +248,7 @@ export function runMailboxTail(
   return { source: "tail_log", path, text: tail };
 }
 
-export function runMailboxVacuum(
+export function runAgentsVacuum(
   paths: HungryPaths,
   opts: {
     root_lease_id?: string;
@@ -258,15 +258,15 @@ export function runMailboxVacuum(
 ): { messages: number; acks: number; cutoff_ms: number; compacted: boolean } {
   const days = opts.older_than_days ?? 90;
   const cutoff = Date.now() - days * 24 * 3600 * 1000;
-  const mailbox = openMailbox(paths);
+  const agents = openAgentsStore(paths);
   try {
-    const result = mailbox.vacuumOlderThan(cutoff, opts.root_lease_id);
+    const result = agents.vacuumOlderThan(cutoff, opts.root_lease_id);
     const shouldCompact = opts.compact !== false;
     if (shouldCompact && (result.messages > 0 || result.acks > 0)) {
-      mailbox.compactStore();
+      agents.compactStore();
     }
     return { ...result, cutoff_ms: cutoff, compacted: shouldCompact };
   } finally {
-    mailbox.close();
+    agents.close();
   }
 }

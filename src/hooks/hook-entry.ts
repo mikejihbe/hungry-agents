@@ -11,7 +11,7 @@ import {
   renderHookOutcome,
   renderNoLeaseOutcome,
 } from "./adapters.js";
-import { drainMailboxForHook } from "../orchestration/hook-drain.js";
+import { drainAgentsForHook } from "../orchestration/hook-drain.js";
 import { parseStdinHookPayload } from "./normalize.js";
 
 export { classifyTool, parseStdinHookPayload } from "./normalize.js";
@@ -48,16 +48,16 @@ function main(): void {
     const input = parseStdinHookPayload(stdinText, explicitEvent);
     let verdict = evaluateHookEvent(config, store, input, paths);
 
-    const mailboxContext = drainMailboxForHook({
+    const agentsContext = drainAgentsForHook({
       leaseId: leaseId!,
       event: input.event,
       store,
       paths,
     });
-    if (mailboxContext) {
+    if (agentsContext) {
       verdict = {
         ...verdict,
-        systemNotice: [verdict.systemNotice, mailboxContext]
+        systemNotice: [verdict.systemNotice, agentsContext]
           .filter(Boolean)
           .join("\n\n"),
       };

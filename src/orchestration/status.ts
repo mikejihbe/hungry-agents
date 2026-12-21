@@ -88,7 +88,7 @@ export function evaluateChildSuspicion(input: {
 export function buildChildStatus(input: {
   lease: LeaseRecord;
   parent_lease_id: string | null;
-  mailbox: AgentsStore;
+  agents: AgentsStore;
   paths: HungryPaths;
   root_lease_id: string;
   parent_lease_id_for_unread: string;
@@ -96,14 +96,14 @@ export function buildChildStatus(input: {
   thresholds?: StatusThresholds;
 }): ChildSessionStatus {
   const now = input.now_ms ?? Date.now();
-  const spawn = input.mailbox.getSpawnByChild(input.lease.lease_id);
+  const spawn = input.agents.getSpawnByChild(input.lease.lease_id);
   const alive = isProcessAlive(input.lease.pid);
-  const has_result = input.mailbox.hasResultForChild(input.lease.lease_id);
-  const last_ipc_out = input.mailbox.lastMessageAtMs(
+  const has_result = input.agents.hasResultForChild(input.lease.lease_id);
+  const last_ipc_out = input.agents.lastMessageAtMs(
     input.lease.lease_id,
     "from",
   );
-  const last_ipc_in = input.mailbox.lastMessageAtMs(
+  const last_ipc_in = input.agents.lastMessageAtMs(
     input.lease.lease_id,
     "to",
   );
@@ -139,8 +139,8 @@ export function buildChildStatus(input: {
     last_heartbeat_ms: input.lease.heartbeat_at_ms,
     last_ipc_out_ms: last_ipc_out,
     last_ipc_in_ms: last_ipc_in,
-    unread_to_child: input.mailbox.countUnread(input.lease.lease_id),
-    unread_to_parent: input.mailbox.countUnread(
+    unread_to_child: input.agents.countUnread(input.lease.lease_id),
+    unread_to_parent: input.agents.countUnread(
       input.parent_lease_id_for_unread,
     ),
     has_result,
@@ -152,26 +152,26 @@ export function buildChildStatus(input: {
   };
 }
 
-export type MailboxStatusStream = {
+export type AgentsStatusStream = {
   root_lease_id: string;
   children: ChildSessionStatus[];
 };
 
-export function buildMailboxStatusReport(input: {
+export function buildAgentsStatusReport(input: {
   store: FsStateStore;
   paths: HungryPaths;
-  mailbox: AgentsStore;
+  agents: AgentsStore;
   root_lease_id: string;
   parent_lease_id_for_unread: string;
   now_ms?: number;
   thresholds?: StatusThresholds;
-}): MailboxStatusStream {
+}): AgentsStatusStream {
   const descendants = listDescendantLeases(input.store, input.root_lease_id);
   const children = descendants.map((lease) =>
     buildChildStatus({
       lease,
       parent_lease_id: lease.parent_lease_id,
-      mailbox: input.mailbox,
+      agents: input.agents,
       paths: input.paths,
       root_lease_id: input.root_lease_id,
       parent_lease_id_for_unread: input.parent_lease_id_for_unread,
@@ -182,23 +182,23 @@ export function buildMailboxStatusReport(input: {
   return { root_lease_id: input.root_lease_id, children };
 }
 
-export function buildGlobalMailboxStatusReport(input: {
+export function buildGlobalAgentsStatusReport(input: {
   store: FsStateStore;
   paths: HungryPaths;
-  mailbox: AgentsStore;
+  agents: AgentsStore;
   now_ms?: number;
   thresholds?: StatusThresholds;
 }): {
   scope: "global";
   agents_db: string;
-  streams: MailboxStatusStream[];
+  streams: AgentsStatusStream[];
 } {
-  const roots = input.mailbox.listRootLeaseIds();
+  const roots = input.agents.listRootLeaseIds();
   const streams = roots.map((root) =>
-    buildMailboxStatusReport({
+    buildAgentsStatusReport({
       store: input.store,
       paths: input.paths,
-      mailbox: input.mailbox,
+      agents: input.agents,
       root_lease_id: root,
       parent_lease_id_for_unread: root,
       now_ms: input.now_ms,
@@ -212,7 +212,7 @@ export function buildGlobalMailboxStatusReport(input: {
   };
 }
 
-export function resolveMailboxContext(
+export function resolveAgentsContext(
   store: FsStateStore,
   actorLeaseId: string | null,
   explicitRoot: string | null,
@@ -226,7 +226,7 @@ export function resolveMailboxContext(
   }
   if (!actorLeaseId) {
     throw new Error(
-      "Set HUNGRY_AGENTS_LEASE_ID, pass --root <lease-id>, or use mailbox status --all",
+      "Set HUNGRY_AGENTS_LEASE_ID, pass --root <lease-id>, or use agents status --all",
     );
   }
   const root = resolveRootLeaseId(store, actorLeaseId);

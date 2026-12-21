@@ -4,10 +4,10 @@ import { resolveHungryPaths } from "../paths.js";
 import { evaluateAccountWindows, selectAccount } from "../scheduler/engine.js";
 import { ensureFreshProbesForRouting } from "../scheduler/probe-refresh.js";
 import {
-  runMailboxPost,
-  runMailboxSend,
-  runMailboxStatus,
-} from "../orchestration/mailbox-cli.js";
+  runAgentsPost,
+  runAgentsSend,
+  runAgentsStatus,
+} from "../orchestration/agents-cli.js";
 import { MESSAGE_KINDS, RESULT_OUTCOMES } from "../orchestration/types.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { CAPABILITY_TIERS, CapabilityTier } from "../types.js";
@@ -210,7 +210,7 @@ async function handleToolCall(
     const body = String(args.body ?? "").trim();
     if (!body) throw new Error("body must be non-empty");
     const kind = args.kind as (typeof MESSAGE_KINDS)[number] | undefined;
-    return runMailboxPost(store, paths, {
+    return runAgentsPost(store, paths, {
       body,
       kind: kind ?? "status",
       outcome: args.outcome as (typeof RESULT_OUTCOMES)[number] | undefined,
@@ -224,7 +224,7 @@ async function handleToolCall(
       throw new Error("child_lease_id and body are required");
     }
     const kind = args.kind as (typeof MESSAGE_KINDS)[number] | undefined;
-    return runMailboxSend(store, paths, {
+    return runAgentsSend(store, paths, {
       to_lease_id: child,
       body,
       kind: kind ?? "context",
@@ -253,7 +253,7 @@ async function handleToolCall(
   }
 
   if (name === "children_status") {
-    return runMailboxStatus(store, paths, {});
+    return runAgentsStatus(store, paths, {});
   }
 
   throw new Error(`Unknown tool: ${name}`);

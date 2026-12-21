@@ -1,29 +1,29 @@
 import { parseArgs } from "node:util";
-import { HungryPaths } from "../paths.js";
-import { FsStateStore } from "../state/fs-store.js";
-import { listTerminalBackends } from "./terminal-backends/registry.js";
-import { MessageKind, MESSAGE_KINDS, ResultOutcome } from "./types.js";
+import { HungryPaths } from "../../paths.js";
+import { FsStateStore } from "../../state/fs-store.js";
+import { listTerminalBackends } from "../../orchestration/terminal-backends/registry.js";
+import { MessageKind, MESSAGE_KINDS, ResultOutcome } from "../../orchestration/types.js";
 import {
-  runMailboxPost,
-  runMailboxSend,
-  runMailboxStatus,
-  runMailboxTail,
-  runMailboxVacuum,
-} from "./mailbox-cli.js";
+  runAgentsPost,
+  runAgentsSend,
+  runAgentsStatus,
+  runAgentsTail,
+  runAgentsVacuum,
+} from "../../orchestration/agents-cli.js";
 
-export async function runMailboxMain(
+export async function runAgentsCommand(
   paths: HungryPaths,
   argv: string[],
 ): Promise<void> {
-  const mbSub = argv[0];
-  if (!mbSub) {
+  const sub = argv[0];
+  if (!sub) {
     throw new Error(
-      `Usage: hungry-agents mailbox <send|post|status|tail|vacuum|backends> ...`,
+      `Usage: hungry-agents agents <send|post|status|tail|vacuum|backends> ...`,
     );
   }
   const store = new FsStateStore(paths);
 
-  if (mbSub === "send") {
+  if (sub === "send") {
     const { values } = parseArgs({
       args: argv.slice(1),
       options: {
@@ -39,7 +39,7 @@ export async function runMailboxMain(
     const to = values.to;
     const body = values.body;
     if (typeof to !== "string" || typeof body !== "string") {
-      throw new Error(`mailbox send requires --to <lease> --body <text>`);
+      throw new Error(`agents send requires --to <lease> --body <text>`);
     }
     const kind =
       typeof values.kind === "string"
@@ -48,7 +48,7 @@ export async function runMailboxMain(
     if (kind && !MESSAGE_KINDS.includes(kind)) {
       throw new Error(`Invalid --kind (expected ${MESSAGE_KINDS.join(", ")})`);
     }
-    const res = await runMailboxSend(store, paths, {
+    const res = await runAgentsSend(store, paths, {
       to_lease_id: to,
       body,
       kind,
@@ -77,7 +77,7 @@ export async function runMailboxMain(
     return;
   }
 
-  if (mbSub === "post") {
+  if (sub === "post") {
     const { values } = parseArgs({
       args: argv.slice(1),
       options: {
@@ -91,13 +91,13 @@ export async function runMailboxMain(
       },
     });
     if (typeof values.body !== "string") {
-      throw new Error(`mailbox post requires --body <text>`);
+      throw new Error(`agents post requires --body <text>`);
     }
     const kind =
       typeof values.kind === "string"
         ? (values.kind as MessageKind)
         : undefined;
-    const res = runMailboxPost(store, paths, {
+    const res = runAgentsPost(store, paths, {
       body: values.body,
       kind,
       outcome:
@@ -127,7 +127,7 @@ export async function runMailboxMain(
     return;
   }
 
-  if (mbSub === "status") {
+  if (sub === "status") {
     const { values } = parseArgs({
       args: argv.slice(1),
       options: {
@@ -136,7 +136,7 @@ export async function runMailboxMain(
         json: { type: "boolean", default: false },
       },
     });
-    const res = runMailboxStatus(store, paths, {
+    const res = runAgentsStatus(store, paths, {
       root_lease_id:
         typeof values.root === "string" ? values.root : undefined,
       all: values.all === true,
@@ -184,7 +184,7 @@ export async function runMailboxMain(
     return;
   }
 
-  if (mbSub === "tail") {
+  if (sub === "tail") {
     const { values } = parseArgs({
       args: argv.slice(1),
       options: {
@@ -195,9 +195,9 @@ export async function runMailboxMain(
       },
     });
     if (typeof values.child !== "string") {
-      throw new Error(`mailbox tail requires --child <lease-id>`);
+      throw new Error(`agents tail requires --child <lease-id>`);
     }
-    const res = runMailboxTail(store, paths, {
+    const res = runAgentsTail(store, paths, {
       child_lease_id: values.child,
       lines: values.lines ? Number(values.lines) : undefined,
       root_lease_id:
@@ -212,7 +212,7 @@ export async function runMailboxMain(
     return;
   }
 
-  if (mbSub === "backends") {
+  if (sub === "backends") {
     const { values } = parseArgs({
       args: argv.slice(1),
       options: { json: { type: "boolean", default: false } },
@@ -230,7 +230,7 @@ export async function runMailboxMain(
     return;
   }
 
-  if (mbSub === "vacuum") {
+  if (sub === "vacuum") {
     const { values } = parseArgs({
       args: argv.slice(1),
       options: {
@@ -240,7 +240,7 @@ export async function runMailboxMain(
         json: { type: "boolean", default: false },
       },
     });
-    const res = runMailboxVacuum(paths, {
+    const res = runAgentsVacuum(paths, {
       root_lease_id:
         typeof values.root === "string" ? values.root : undefined,
       older_than_days: values["older-than-days"]
@@ -258,5 +258,5 @@ export async function runMailboxMain(
     return;
   }
 
-  throw new Error(`Unknown mailbox subcommand "${mbSub}"`);
+  throw new Error(`Unknown agents subcommand "${sub}"`);
 }

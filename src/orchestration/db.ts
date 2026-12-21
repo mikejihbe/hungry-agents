@@ -19,9 +19,6 @@ export function agentsDbPath(paths: HungryPaths): string {
   return join(paths.orchestrationDir, "agents.sqlite");
 }
 
-/** @deprecated Use agentsDbPath */
-export const mailboxDbPath = agentsDbPath;
-
 export function tailLogPath(
   paths: HungryPaths,
   rootLeaseId: string,
@@ -377,15 +374,9 @@ export class AgentsStore {
   }
 }
 
-/** @deprecated Use AgentsStore */
-export type MailboxStore = AgentsStore;
-
 export function openAgentsStore(paths: HungryPaths): AgentsStore {
   return new AgentsStore(agentsDbPath(paths));
 }
-
-/** @deprecated Use openAgentsStore */
-export const openMailbox = openAgentsStore;
 
 export function defaultDeliverForKind(kind: MessageKind): DeliverMode {
   switch (kind) {

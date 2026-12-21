@@ -11,11 +11,11 @@ import {
 } from "../src/orchestration/root-lease.js";
 import {
   evaluateChildSuspicion,
-  buildMailboxStatusReport,
+  buildAgentsStatusReport,
 } from "../src/orchestration/status.js";
 import {
-  drainMailboxForHook,
-  mailboxContextBlock,
+  drainAgentsForHook,
+  agentsContextBlock,
 } from "../src/orchestration/hook-drain.js";
 import {
   DEFAULT_TERMINAL_BACKEND_ID,
@@ -45,7 +45,7 @@ function writeLease(paths: ReturnType<typeof makePaths>, lease: LeaseRecord): vo
   );
 }
 
-test("mailbox insert, unread, ack, vacuum", () => {
+test("agents store insert, unread, ack, vacuum", () => {
   const tmp = mkdtempSync(join(tmpdir(), "ha-orch-"));
   const paths = makePaths(tmp);
   const root = "root-aaa";
@@ -187,12 +187,12 @@ test("suspicion signals and status report", () => {
   });
   assert.equal(stale.suspicion, "heartbeat_stale");
 
-  const mailbox = openAgentsStore(paths);
+  const agents = openAgentsStore(paths);
   try {
-    const report = buildMailboxStatusReport({
+    const report = buildAgentsStatusReport({
       store,
       paths,
-      mailbox,
+      agents,
       root_lease_id: parent.lease_id,
       parent_lease_id_for_unread: parent.lease_id,
       now_ms: now,
@@ -200,7 +200,7 @@ test("suspicion signals and status report", () => {
     assert.equal(report.children.length, 1);
     assert.equal(report.children[0]!.suspicion, "heartbeat_stale");
   } finally {
-    mailbox.close();
+    agents.close();
   }
 });
 
@@ -227,9 +227,9 @@ test("hook drain presents mail once", () => {
     worktree_path: tmp,
     grace_remaining: 3,
   });
-  const mailbox = openAgentsStore(paths);
+  const agents = openAgentsStore(paths);
   try {
-    mailbox.insertMessage({
+    agents.insertMessage({
       root_lease_id: parent.lease_id,
       from_lease_id: parent.lease_id,
       to_lease_id: child.lease_id,
@@ -238,19 +238,19 @@ test("hook drain presents mail once", () => {
       body: "finish the tests",
     });
   } finally {
-    mailbox.close();
+    agents.close();
   }
 
   process.env.HUNGRY_AGENTS_AGENTS_DB = agentsDbPath(paths);
   process.env.HUNGRY_AGENTS_ROOT_LEASE_ID = parent.lease_id;
-  const first = drainMailboxForHook({
+  const first = drainAgentsForHook({
     leaseId: child.lease_id,
     event: "PreToolUse",
     store,
     paths,
   });
   assert.ok(first?.includes("finish the tests"));
-  const second = drainMailboxForHook({
+  const second = drainAgentsForHook({
     leaseId: child.lease_id,
     event: "PreToolUse",
     store,
@@ -281,8 +281,8 @@ test("hooks_only is default terminal backend", () => {
   assert.equal(rex?.available, false);
 });
 
-test("mailboxContextBlock formats overseer prefix", () => {
-  const block = mailboxContextBlock([
+test("agentsContextBlock formats overseer prefix", () => {
+  const block = agentsContextBlock([
     {
       id: "1",
       root_lease_id: "r",

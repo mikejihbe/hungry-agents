@@ -1,5 +1,5 @@
 import { HungryPaths } from "../paths.js";
-import { MailboxStore } from "./db.js";
+import { AgentsStore } from "./db.js";
 import { resolveTerminalBackend } from "./terminal-backends/registry.js";
 import { TerminalSpawnHandle } from "./terminal-backends/types.js";
 import { SpawnRow } from "./types.js";
@@ -19,7 +19,7 @@ export function spawnRowToHandle(row: SpawnRow): TerminalSpawnHandle | null {
 }
 
 /**
- * Attempt PTY/nudge delivery for a message already inserted in the mailbox.
+ * Attempt PTY/nudge delivery for a message already inserted in agents.sqlite.
  */
 export async function deliverNudgeForSpawn(
   paths: HungryPaths,
@@ -48,12 +48,12 @@ export async function deliverNudgeForSpawn(
 }
 
 export function recordPtyAck(
-  mailbox: MailboxStore,
+  agents: AgentsStore,
   messageId: string,
   delivered: boolean,
   detail?: string,
 ): void {
-  mailbox.insertAck({
+  agents.insertAck({
     message_id: messageId,
     ack_type: delivered ? "pty_injected" : "pty_failed",
     detail: detail ?? null,

@@ -32,7 +32,7 @@ export interface TerminalActivityUpdate {
  */
 export interface TerminalBackend {
   id: TerminalBackendId;
-  /** Shown in doctor / `mailbox status`. */
+  /** Shown in doctor / `agents status`. */
   label: string;
   /** When false, spawn falls back or refuses PTY features only — IPC still works. */
   available(paths: HungryPaths): boolean;

@@ -16,7 +16,7 @@ import { ensureFreshProbesForRouting } from "../scheduler/probe-refresh.js";
 import { resolveDistBundlePaths } from "../shims/profile-setup.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { HarnessId, CapabilityTier } from "../types.js";
-import { openMailbox } from "./db.js";
+import { openAgentsStore } from "./db.js";
 import { resolveRootLeaseId } from "./root-lease.js";
 import {
   DEFAULT_TERMINAL_BACKEND_ID,
@@ -209,10 +209,10 @@ export async function runSpawn(
   }
 
   const spawnId = randomUUID();
-  const mailbox = openMailbox(paths);
+  const agents = openAgentsStore(paths);
   try {
-    const spawnSeq = mailbox.nextSpawnSeq(rootLeaseId);
-    mailbox.upsertSpawn({
+    const spawnSeq = agents.nextSpawnSeq(rootLeaseId);
+    agents.upsertSpawn({
       spawn_id: spawnId,
       root_lease_id: rootLeaseId,
       parent_lease_id: parentLeaseId,
@@ -223,7 +223,7 @@ export async function runSpawn(
       tail_log_path: null,
     });
   } finally {
-    mailbox.close();
+    agents.close();
   }
 
   if (!process.env.HUNGRY_AGENTS_QUIET) {

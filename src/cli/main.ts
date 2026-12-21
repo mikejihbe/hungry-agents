@@ -73,8 +73,8 @@ import {
   runInstall,
   runUninstall,
 } from "./installer.js";
-import { runMailboxMain } from "../orchestration/mailbox-main.js";
-import { runSpawn } from "../orchestration/spawn.js";
+import { parseCliFlag, parseTierFlag } from "./flags.js";
+import { tryOrchestrationCli } from "./orchestration-route.js";
 
 const HELP_TEXT = `hungry-agents v0.4.0 — Quota-paced multi-account agent scheduler & CLI shim
 
@@ -132,12 +132,12 @@ Telemetry, Scheduling & Debugging:
   handoffs [--all] [--json]              List unclaimed per-lease rollover handoffs
   resume [<lease-id>] [--tier <t>] [--cli <c>]
                                          Resume an unclaimed per-lease handoff
-  mailbox send --to <lease> --body <text> [--kind nudge|context|...] [--json]
-  mailbox post --body <text> [--kind status|result] [--outcome succeeded|failed|abandoned] [--json]
-  mailbox status [--root <lease-id>] [--all] [--json]  Child health (or global view with --all)
-  mailbox tail --child <lease-id> [--lines N]   Fallback ring log when a backend provides one
-  mailbox backends [--json]                   List terminal backends (add-ons optional)
-  mailbox vacuum [--root <lease-id>] [--older-than-days 90] [--no-compact]
+  agents send --to <lease> --body <text> [--kind nudge|context|...] [--json]
+  agents post --body <text> [--kind status|result] [--outcome succeeded|failed|abandoned] [--json]
+  agents status [--root <lease-id>] [--all] [--json]  Child health (or global view with --all)
+  agents tail --child <lease-id> [--lines N]   Fallback ring log when a backend provides one
+  agents backends [--json]                   List terminal backends (add-ons optional)
+  agents vacuum [--root <lease-id>] [--older-than-days 90] [--no-compact]
   which <cli> [--tier <t>] [--json]      Show [shim] -> [account + env + args] -> [real binary]
   doctor [--json]                        Verify Node, config, JSON state dirs, PATH shims, and CLIs
   daemon [--once]                        Run periodic background probe loop
@@ -152,26 +152,6 @@ function formatHours(hours: number): string {
 
 function pct(val: number): string {
   return `${(val * 100).toFixed(1)}%`;
-}
-
-function parseTierFlag(val: unknown, fallback: CapabilityTier): CapabilityTier {
-  if (typeof val !== "string" || val === "") return fallback;
-  if (!CAPABILITY_TIERS.includes(val as CapabilityTier)) {
-    throw new Error(
-      `Invalid --tier "${val}". Expected one of: ${CAPABILITY_TIERS.join(", ")}`,
-    );
-  }
-  return val as CapabilityTier;
-}
-
-function parseCliFlag(val: unknown): HarnessId | undefined {
-  if (typeof val !== "string" || val === "") return undefined;
-  if (!HARNESS_IDS.includes(val as HarnessId)) {
-    throw new Error(
-      `Invalid CLI "${val}". Expected one of: ${HARNESS_IDS.join(", ")}`,
-    );
-  }
-  return val as HarnessId;
 }
 
 function parseBoolValue(val: string, key: string): boolean {
@@ -1704,105 +1684,7 @@ async function runCli(): Promise<void> {
     return;
   }
 
-  if (subcmd === "mailbox") {
-    await runMailboxMain(paths, rawArgv.slice(1));
-    return;
-  }
-
-  if (subcmd === "spawn") {
-    const dashDashIdx = rawArgv.indexOf("--");
-    const ownArgs =
-      dashDashIdx === -1 ? rawArgv.slice(1) : rawArgv.slice(1, dashDashIdx);
-    const passthrough =
-      dashDashIdx === -1 ? [] : rawArgv.slice(dashDashIdx + 1);
-
-    const { values } = parseArgs({
-      args: ownArgs,
-      options: {
-        tier: { type: "string" },
-        cli: { type: "string" },
-        prompt: { type: "string" },
-        "spec-file": { type: "string" },
-        "parent-lease": { type: "string" },
-        "terminal-backend": { type: "string" },
-        detach: { type: "boolean", default: false },
-        json: { type: "boolean", default: false },
-      },
-    });
-    const config = loadConfig(paths);
-    const res = await runSpawn(
-      {
-        tier: parseTierFlag(values.tier, config.defaults.default_tier),
-        cli: parseCliFlag(values.cli),
-        prompt: typeof values.prompt === "string" ? values.prompt : undefined,
-        specFile:
-          typeof values["spec-file"] === "string"
-            ? values["spec-file"]
-            : undefined,
-        parent_lease_id:
-          typeof values["parent-lease"] === "string"
-            ? values["parent-lease"]
-            : undefined,
-        terminal_backend:
-          typeof values["terminal-backend"] === "string"
-            ? values["terminal-backend"]
-            : undefined,
-        detach: values.detach === true,
-        extraArgs: passthrough,
-      },
-      paths,
-    );
-    if (values.json) {
-      process.stdout.write(JSON.stringify(res, null, 2) + "\n");
-    }
-    if (!res.ok) process.exitCode = 1;
-    return;
-  }
-
-  if (subcmd === "dispatch") {
-    const dashDashIdx = rawArgv.indexOf("--");
-    const ownArgs =
-      dashDashIdx === -1 ? rawArgv.slice(1) : rawArgv.slice(1, dashDashIdx);
-    const passthrough =
-      dashDashIdx === -1 ? [] : rawArgv.slice(dashDashIdx + 1);
-
-    const { values } = parseArgs({
-      args: ownArgs,
-      options: {
-        tier: { type: "string" },
-        cli: { type: "string" },
-        prompt: { type: "string" },
-        "spec-file": { type: "string" },
-        "resume-lease": { type: "string" },
-        "max-rollovers": { type: "string" },
-        json: { type: "boolean", default: false },
-      },
-    });
-    const config = loadConfig(paths);
-    const res = await runDispatch(
-      {
-        tier: parseTierFlag(values.tier, config.defaults.default_tier),
-        cli: parseCliFlag(values.cli),
-        prompt: typeof values.prompt === "string" ? values.prompt : undefined,
-        specFile:
-          typeof values["spec-file"] === "string"
-            ? values["spec-file"]
-            : undefined,
-        resumeLeaseId:
-          typeof values["resume-lease"] === "string"
-            ? values["resume-lease"]
-            : undefined,
-        maxRollovers: values["max-rollovers"]
-          ? Number(values["max-rollovers"])
-          : undefined,
-        extraArgs: passthrough,
-      },
-      paths,
-    );
-    if (values.json) {
-      process.stdout.write(JSON.stringify(res, null, 2) + "\n");
-    }
-    if (!res.ok) process.exitCode = 1;
+  if (await tryOrchestrationCli(subcmd, paths, rawArgv)) {
     return;
   }
 

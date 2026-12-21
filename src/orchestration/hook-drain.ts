@@ -12,7 +12,7 @@ const DRAIN_EVENTS = new Set([
   "Stop",
 ]);
 
-export function mailboxContextBlock(messages: MessageRow[]): string {
+export function agentsContextBlock(messages: MessageRow[]): string {
   if (messages.length === 0) return "";
   const lines = messages.map((m) => {
     const meta =
@@ -27,11 +27,11 @@ export function mailboxContextBlock(messages: MessageRow[]): string {
   );
 }
 
-function openMailboxForLease(
+function openAgentsStoreForLease(
   store: FsStateStore,
   paths: HungryPaths,
   leaseId: string,
-): { root: string; mailbox: AgentsStore } | null {
+): { root: string; agents: AgentsStore } | null {
   const envDb = process.env.HUNGRY_AGENTS_AGENTS_DB;
   const root =
     process.env.HUNGRY_AGENTS_ROOT_LEASE_ID ??
@@ -45,7 +45,7 @@ function openMailboxForLease(
   }
   return {
     root,
-    mailbox:
+    agents:
       dbPath === agentsDbPath(paths)
         ? openAgentsStore(paths)
         : new AgentsStore(dbPath),
@@ -55,7 +55,7 @@ function openMailboxForLease(
 /**
  * Drains inbox for `leaseId` on hook events. Fast no-op when no DB or no unread mail.
  */
-export function drainMailboxForHook(input: {
+export function drainAgentsForHook(input: {
   leaseId: string;
   event: string;
   store: FsStateStore;
@@ -66,19 +66,19 @@ export function drainMailboxForHook(input: {
   const paths = input.paths;
   if (!paths) return undefined;
 
-  const opened = openMailboxForLease(input.store, paths, input.leaseId);
+  const opened = openAgentsStoreForLease(input.store, paths, input.leaseId);
   if (!opened) return undefined;
 
-  const { mailbox } = opened;
+  const { agents } = opened;
   try {
-    if (mailbox.countUnread(input.leaseId) === 0) {
+    if (agents.countUnread(input.leaseId) === 0) {
       return undefined;
     }
-    const pending = mailbox.listPendingForHook(input.leaseId);
+    const pending = agents.listPendingForHook(input.leaseId);
     if (pending.length === 0) return undefined;
-    mailbox.markHookPresented(pending.map((m) => m.id));
-    return mailboxContextBlock(pending);
+    agents.markHookPresented(pending.map((m) => m.id));
+    return agentsContextBlock(pending);
   } finally {
-    mailbox.close();
+    agents.close();
   }
 }
