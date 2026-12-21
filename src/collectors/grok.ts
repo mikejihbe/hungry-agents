@@ -166,11 +166,16 @@ export async function collectGrokQuota(
   const profileDir = account.profile_dir ?? join(paths.profilesDir, account.id);
   mkdirSync(profileDir, { recursive: true });
 
-  // Isolate Grok auth via GROK_AUTH_PATH without overriding HOME (preserving ~/.gitconfig and ~/.ssh)
+  // Isolate Grok auth + sessions via GROK_HOME/GROK_AUTH_PATH without
+  // overriding HOME (preserving ~/.gitconfig and ~/.ssh). The unified Grok
+  // Build CLI (2.x) roots its login store at $GROK_HOME/auth.json.
+  const grokHome =
+    account.env.GROK_HOME ?? join(profileDir, "grok");
   const profileAuth =
-    account.env.GROK_AUTH_PATH ?? join(profileDir, "auth.json");
+    account.env.GROK_AUTH_PATH ?? join(grokHome, "auth.json");
   const childEnv: NodeJS.ProcessEnv = {
     ...process.env,
+    GROK_HOME: grokHome,
     GROK_AUTH_PATH: profileAuth,
     ...account.env,
   };
@@ -260,7 +265,9 @@ export async function collectGrokQuota(
                 ok: false,
                 status: isUnsupported ? "unsupported" : "parse_err",
                 latency_ms: latency,
-                error_msg: `grok _x.ai/billing RPC error (${msg.error.code ?? "?"}): ${msg.error.message ?? "unknown"}. Update manually via: hungry-agents set-quota ${account.id} <window> <pct>`,
+                error_msg: isUnsupported
+                  ? `grok billing RPC is unavailable — the unified Grok Build CLI (2.x) removed the _x.ai/billing ACP extension. Record usage manually via: hungry-agents set-quota ${account.id} <window> <pct>`
+                  : `grok _x.ai/billing RPC error (${msg.error.code ?? "?"}): ${msg.error.message ?? "unknown"}. Update manually via: hungry-agents set-quota ${account.id} <window> <pct>`,
                 readings: [],
                 debug_payload: msg,
               });

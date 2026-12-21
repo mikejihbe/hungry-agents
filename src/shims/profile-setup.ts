@@ -302,6 +302,45 @@ function argvHasFlag(argv: string[], flags: string[]): boolean {
   return false;
 }
 
+/**
+ * Writes the hungry-agents fuse hooks into a Grok profile's `GROK_HOME`.
+ *
+ * The unified Grok Build CLI (2.x) discovers Claude-format `hooks.json`
+ * files under `$GROK_HOME/hooks/` but no longer honors `CLAUDE_CONFIG_DIR`,
+ * so the per-launch hook injection the legacy 1.x CLI used is dead there.
+ * Regenerated on every session launch: the hook commands embed the node
+ * executable and bundle paths, which move between installs.
+ */
+export function ensureGrokProfileHooks(
+  grokHome: string,
+  bundles: DistBundlePaths = resolveDistBundlePaths(),
+): string {
+  const hooksDir = join(grokHome, "hooks");
+  mkdirSync(hooksDir, { recursive: true });
+  const hooksFile = join(hooksDir, "hungry-agents.json");
+  const hookEntry = (event: "PreToolUse" | "PostToolUse" | "Stop") => ({
+    type: "command",
+    command: buildCrossPlatformHookCommand(bundles, "grok", event),
+    timeout: 5,
+  });
+  writeFileSync(
+    hooksFile,
+    JSON.stringify(
+      {
+        hooks: {
+          PreToolUse: [{ matcher: ".*", hooks: [hookEntry("PreToolUse")] }],
+          PostToolUse: [{ matcher: ".*", hooks: [hookEntry("PostToolUse")] }],
+          Stop: [{ matcher: ".*", hooks: [hookEntry("Stop")] }],
+        },
+      },
+      null,
+      2,
+    ) + "\n",
+    "utf8",
+  );
+  return hooksFile;
+}
+
 export function ensureOpenCodeProviderConfig(
   profileDir: string,
   account: AccountSpec,
@@ -437,9 +476,17 @@ export function prepareSessionLaunchConfig(params: {
       injectedArgs.push("--effort", params.modelSpec.effort);
     }
   } else if (cli === "grok") {
-    env.GROK_AUTH_PATH =
-      env.GROK_AUTH_PATH ?? join(profileDir, "auth.json");
-    env.CLAUDE_CONFIG_DIR = artifacts.grokCompatConfigDir;
+    // Unified Grok Build CLI (2.x): per-account isolation via GROK_HOME —
+    // auth ($GROK_HOME/auth.json), hooks ($GROK_HOME/hooks), and sessions all
+    // live inside the profile. The legacy 1.x CLAUDE_CONFIG_DIR hook injection
+    // is ignored by the unified CLI (verified); it stays as a harmless
+    // fallback for anyone still running a 1.x binary.
+    const grokHome = env.GROK_HOME ?? join(profileDir, "grok");
+    env.GROK_HOME = grokHome;
+    env.GROK_AUTH_PATH = env.GROK_AUTH_PATH ?? join(grokHome, "auth.json");
+    mkdirSync(grokHome, { recursive: true, mode: 0o700 });
+    ensureGrokProfileHooks(grokHome, bundles);
+    env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR ?? artifacts.grokCompatConfigDir;
     if (!argvHasFlag(params.userArgv, ["--leader-socket"])) {
       injectedArgs.push("--leader-socket", join(profileDir, "leader.sock"));
     }
@@ -473,7 +520,10 @@ export function prepareSessionLaunchConfig(params: {
     }
   } else if (cli === "cursor") {
     // cursor-agent encodes effort in the model id (e.g. `claude-opus-5-thinking-high`);
-    // it has no separate --effort flag. Sign-in is global (OS keychain), not per profile.
+    // it has no separate --effort flag. Isolated (named) accounts carry their
+    // file-store sign-in via account.env (AGENT_CLI_CREDENTIAL_STORE=file plus a
+    // redirected home/config dir — see shims/cursor-isolation.ts), which is
+    // merged above; unnamed accounts share the machine-wide keychain sign-in.
     if (
       params.modelSpec.model &&
       !argvHasFlag(params.userArgv, ["--model", "-m"])

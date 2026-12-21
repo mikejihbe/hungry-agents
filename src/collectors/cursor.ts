@@ -146,8 +146,9 @@ export async function collectCursorQuota(
       ok: false,
       status: "auth_err",
       latency_ms: Date.now() - started,
-      error_msg:
-        "Cursor is not signed in: no access token in ~/.config/cursor/auth.json, the macOS keychain (cursor-access-token), or the IDE state database",
+      error_msg: account.collector_options.auth_file
+        ? `Cursor is not signed in: no access token in the account auth_file ${account.collector_options.auth_file}`
+        : "Cursor is not signed in: no access token in ~/.config/cursor/auth.json, the macOS keychain (cursor-access-token), or the IDE state database",
       readings: [],
     };
   }

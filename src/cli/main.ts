@@ -30,9 +30,16 @@ import {
   selectAccount,
 } from "../scheduler/engine.js";
 import {
+  ensureGrokProfileHooks,
   ensureOpenCodeProviderConfig,
   prepareSessionLaunchConfig,
 } from "../shims/profile-setup.js";
+import {
+  CursorIsolationPlan,
+  CURSOR_CREDENTIAL_STORE_ENV,
+  ensureCursorIsolatedHome,
+  planCursorIsolation,
+} from "../shims/cursor-isolation.js";
 import { resolveUpstreamBinary } from "../shims/resolve-binary.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
@@ -87,8 +94,9 @@ Account Onboarding & Lifecycle (Zero Manual Config Editing):
                      [--url <http-url>] [--api-key <key>] [--model <id>] [--concurrency <n>] [--register-only]
         Sign in to an isolated profile (<cli> = claude|grok|agy|cursor|opencode), auto-discover
         its quota windows & extra_usage status, and save it to config.toml.
-        (opencode auto-detects your local opencode.json endpoint; cursor shares
-        the machine-wide cursor-agent credentials rather than an isolated profile.)
+        (opencode auto-detects your local opencode.json endpoint; a named cursor
+        login signs into an isolated per-account credential store, while an
+        unnamed cursor login shares the machine-wide cursor-agent sign-in.)
   logout <account> [--purge]             Remove an account from config (and delete auth dir with --purge)
   install [--no-modify-path] [--daemon] [--clis a,b]
                                          Install PATH shims, hooks, skill, and optional poller
@@ -161,12 +169,16 @@ function parseBoolValue(val: string, key: string): boolean {
   throw new Error(`Invalid boolean "${val}" for ${key} (use on/off or true/false)`);
 }
 
-function isCursorAgentAuthenticated(realBin: string): boolean {
+function isCursorAgentAuthenticated(
+  realBin: string,
+  extraEnv?: Record<string, string>,
+): boolean {
   try {
     const out = execFileSync(realBin, ["status", "--format", "json"], {
       encoding: "utf8",
       timeout: 5000,
       stdio: ["ignore", "pipe", "ignore"],
+      env: extraEnv ? { ...process.env, ...extraEnv } : undefined,
     });
     const parsed = JSON.parse(out) as { isAuthenticated?: boolean };
     return parsed.isAuthenticated === true;
@@ -514,6 +526,47 @@ async function runCli(): Promise<void> {
       join(paths.profilesDir, toSafeFileSlug(account.id));
     mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 
+    // Named cursor logins get an isolated file-store credential profile:
+    // cursor-agent has no --user-data-dir flag, so isolation comes from
+    // AGENT_CLI_CREDENTIAL_STORE=file plus a redirected home/config dir
+    // (see shims/cursor-isolation.ts). The env lands on the account so every
+    // dispatched session reproduces it, and the collector reads the profile's
+    // own auth.json instead of the machine-wide keychain/IDE token. Unnamed
+    // logins keep sharing the machine-wide cursor-agent sign-in.
+    let cursorIsolation: CursorIsolationPlan | null = null;
+    if (
+      cli === "cursor" &&
+      profileName !== undefined &&
+      profileName !== "default"
+    ) {
+      cursorIsolation = planCursorIsolation(profileDir);
+      if (cursorIsolation.homeDir) {
+        mkdirSync(cursorIsolation.homeDir, { recursive: true, mode: 0o700 });
+      }
+      ensureCursorIsolatedHome(cursorIsolation);
+      account.env = { ...account.env, ...cursorIsolation.env };
+      account.collector_options = {
+        ...account.collector_options,
+        auth_file: cursorIsolation.authFile,
+      };
+    }
+
+    // Grok accounts are isolated via GROK_HOME — the unified Grok Build CLI
+    // (2.x) roots auth, hooks, and sessions there. Each profile gets its own
+    // $GROK_HOME/auth.json and its own hooks dir holding the hungry-agents
+    // fuse hooks; the unified CLI no longer injects hooks through
+    // CLAUDE_CONFIG_DIR, so $GROK_HOME/hooks is the supported mechanism.
+    if (cli === "grok") {
+      const grokHome = join(profileDir, "grok");
+      mkdirSync(grokHome, { recursive: true, mode: 0o700 });
+      ensureGrokProfileHooks(grokHome);
+      account.env = {
+        ...account.env,
+        GROK_HOME: grokHome,
+        GROK_AUTH_PATH: join(grokHome, "auth.json"),
+      };
+    }
+
     if (cli === "opencode") {
       const lowModel =
         account.models.low ??
@@ -541,14 +594,20 @@ async function runCli(): Promise<void> {
       }
 
       // Antigravity shares its desktop/CLI session when already signed in; only launch `agy` login if needed.
-      // cursor-agent keeps its sign-in globally (OS keychain) rather than per profile, so reuse an
-      // existing sign-in and only launch `cursor-agent login` when signed out.
+      // Unnamed cursor accounts share the machine-wide keychain sign-in; named
+      // accounts carry isolated file-store credentials (cursorIsolation) and
+      // are checked under that env instead — the keychain is irrelevant to them.
       let needsInteractiveLogin = cli !== "agy";
       if (cli === "cursor") {
-        needsInteractiveLogin = !isCursorAgentAuthenticated(realBin);
+        needsInteractiveLogin = !isCursorAgentAuthenticated(
+          realBin,
+          cursorIsolation?.env,
+        );
         if (!needsInteractiveLogin) {
           process.stderr.write(
-            `cursor-agent already signed in; reusing its existing sign-in for "${account.id}".\n`,
+            cursorIsolation
+              ? `cursor profile "${account.id}" is already authenticated; reusing its isolated sign-in.\n`
+              : `cursor-agent already signed in; reusing its existing sign-in for "${account.id}".\n`,
           );
         }
       }
@@ -565,12 +624,18 @@ async function runCli(): Promise<void> {
           // `claude auth login` runs the browser OAuth flow and exits.
           loginArgs = ["auth", "login"];
         } else if (cli === "cursor") {
-          // cursor-agent stores credentials machine-wide (Keychain); login
-          // runs the browser flow and exits.
+          // cursor-agent writes credentials to the file store (isolated
+          // accounts) or the machine-wide keychain (shared); login runs the
+          // browser flow and exits.
           loginArgs = ["login"];
+          if (cursorIsolation) {
+            process.stderr.write(
+              `If your browser is already signed in to a different Cursor account, complete this login in a private window.\n`,
+            );
+          }
         } else if (cli === "grok") {
-          env.GROK_AUTH_PATH =
-            env.GROK_AUTH_PATH ?? join(profileDir, "auth.json");
+          // GROK_HOME / GROK_AUTH_PATH are already on account.env (set above),
+          // so the login writes its sign-in into the profile's own store.
           loginArgs = [
             "login",
             "--leader-socket",
@@ -607,6 +672,19 @@ async function runCli(): Promise<void> {
           throw new Error(
             `Interactive login exited with code ${loginResult.exitCode}; "${account.id}" was not added to config.`,
           );
+        }
+
+        // Isolated cursor accounts must confirm under their own credential
+        // store: a clean `login` exit is not proof the profile's auth.json
+        // landed where the redirected env points.
+        if (loginResult.success && cursorIsolation) {
+          if (
+            !isCursorAgentAuthenticated(realBin, cursorIsolation.env)
+          ) {
+            throw new Error(
+              `cursor-agent login finished but "${account.id}" still reports unauthenticated under its isolated credential store (${cursorIsolation.authFile}); account was not added.`,
+            );
+          }
         }
       }
     }
@@ -659,6 +737,11 @@ async function runCli(): Promise<void> {
     process.stdout.write(
       `Registered "${account.id}" (cli=${account.cli}, included_only=${account.included_only}, profile=${profileDir})\n`,
     );
+    if (cursorIsolation) {
+      process.stdout.write(
+        `  isolated cursor sign-in: ${CURSOR_CREDENTIAL_STORE_ENV}=file, auth file ${cursorIsolation.authFile}\n`,
+      );
+    }
     if (account.max_overage_usd !== null && account.max_overage_usd !== undefined) {
       process.stdout.write(
         `  paid-overflow cap: $${account.max_overage_usd}/mo (last-resort stage only)\n`,
