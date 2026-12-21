@@ -8,4 +8,7 @@ export interface DispatchOptions {
   resumeLeaseId?: string;
   maxRollovers?: number;
   extraArgs?: string[];
+  /** Markdown file seeded into an interactive TUI launch (does not claim a parent lease). */
+  importContextFile?: string;
+  interactiveSeed?: string;
 }

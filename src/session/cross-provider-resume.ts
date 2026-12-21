@@ -1,0 +1,449 @@
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { HungryConfig, AccountSpec, HarnessId, HARNESS_BINARY_NAMES } from "../types.js";
+import { HungryPaths, toSafeFileSlug, expandTilde } from "../paths.js";
+import { harnessArtifactPaths } from "../shims/harness-artifacts.js";
+import {
+  buildPathWithoutShims,
+  resolveUpstreamBinary,
+} from "../shims/resolve-binary.js";
+
+export interface LocatedProviderSession {
+  sessionId: string;
+  sourceCli: HarnessId;
+  /** Hungry Agents account that owns the profile used to reach this session (if known). */
+  accountId: string | null;
+  worktreePath: string | null;
+  title: string | null;
+  /** Markdown transcript body (without outer wrapper). */
+  transcriptMarkdown: string;
+}
+
+const DEFAULT_MAX_TRANSCRIPT_CHARS = 350_000;
+
+export function isLikelyHungryLeaseId(id: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    id.trim(),
+  );
+}
+
+function accountProfileDir(account: AccountSpec, paths: HungryPaths): string {
+  return (
+    account.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(account.id))
+  );
+}
+
+function probeEnvForAccount(
+  account: AccountSpec,
+  paths: HungryPaths,
+): NodeJS.ProcessEnv {
+  const profileDir = accountProfileDir(account, paths);
+  const artifacts = harnessArtifactPaths(paths);
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: buildPathWithoutShims(paths.shimsDir, process.env.PATH ?? ""),
+  };
+  if (account.cli === "claude") {
+    env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR ?? profileDir;
+  } else if (account.cli === "grok") {
+    env.GROK_AUTH_PATH = env.GROK_AUTH_PATH ?? join(profileDir, "auth.json");
+    env.CLAUDE_CONFIG_DIR = artifacts.grokCompatConfigDir;
+    env.GROK_HOME = env.GROK_HOME ?? profileDir;
+  } else if (account.cli === "opencode") {
+    env.OPENCODE_CONFIG_DIR = env.OPENCODE_CONFIG_DIR ?? profileDir;
+  }
+  for (const [k, v] of Object.entries(account.env)) {
+    env[k] = v;
+  }
+  return env;
+}
+
+function opencodeDataDir(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.OPENCODE_DATA?.trim()) {
+    return expandTilde(env.OPENCODE_DATA.trim());
+  }
+  const dataHome = env.XDG_DATA_HOME
+    ? expandTilde(env.XDG_DATA_HOME)
+    : join(homedir(), ".local", "share");
+  return join(dataHome, "opencode");
+}
+
+function tryExecCapture(
+  binary: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  maxBytes = 8 * 1024 * 1024,
+): string | null {
+  try {
+    const out = execFileSync(binary, args, {
+      env,
+      encoding: "utf8",
+      maxBuffer: maxBytes,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return out.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+export function truncateMarkdown(body: string, maxChars: number): string {
+  if (body.length <= maxChars) return body;
+  const head = body.slice(0, Math.floor(maxChars * 0.85));
+  const tail = body.slice(-Math.floor(maxChars * 0.1));
+  return (
+    `${head}\n\n---\n*[transcript truncated: ${body.length.toLocaleString()} chars → ${maxChars.toLocaleString()} max; middle omitted]*\n---\n\n${tail}`
+  );
+}
+
+export function opencodeExportToMarkdown(rawJson: string): string {
+  const data = JSON.parse(rawJson) as {
+    info?: {
+      id?: string;
+      title?: string;
+      location?: { directory?: string };
+    };
+    messages?: Array<{
+      type?: string;
+      text?: string;
+      content?: Array<{ type?: string; text?: string }>;
+    }>;
+  };
+  const lines: string[] = [];
+  if (data.info?.title) {
+    lines.push(`**Title:** ${data.info.title}`);
+  }
+  if (data.info?.location?.directory) {
+    lines.push(`**Directory:** ${data.info.location.directory}`);
+  }
+  if (lines.length) lines.push("");
+
+  for (const msg of data.messages ?? []) {
+    const role =
+      msg.type === "user"
+        ? "User"
+        : msg.type === "assistant"
+          ? "Assistant"
+          : null;
+    if (!role) continue;
+    const chunks: string[] = [];
+    if (msg.text?.trim()) chunks.push(msg.text.trim());
+    for (const block of msg.content ?? []) {
+      if (
+        (block.type === "text" || block.type === "reasoning") &&
+        block.text?.trim()
+      ) {
+        const label = block.type === "reasoning" ? "(reasoning) " : "";
+        chunks.push(`${label}${block.text.trim()}`);
+      }
+    }
+    if (!chunks.length) continue;
+    lines.push(`### ${role}`, "", chunks.join("\n\n"), "");
+  }
+  return lines.join("\n").trim();
+}
+
+export function claudeJsonlToMarkdown(filePath: string): string {
+  const raw = readFileSync(filePath, "utf8");
+  const lines: string[] = [];
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    let row: Record<string, unknown>;
+    try {
+      row = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const type = String(row.type ?? "");
+    if (type === "user") {
+      const msg = row.message as { content?: unknown } | undefined;
+      const text = extractAnthropicContentText(msg?.content);
+      if (text) lines.push("### User", "", text, "");
+    } else if (type === "assistant") {
+      const msg = row.message as { content?: unknown } | undefined;
+      const text = extractAnthropicContentText(msg?.content);
+      if (text) lines.push("### Assistant", "", text, "");
+    }
+  }
+  return lines.join("\n").trim();
+}
+
+function extractAnthropicContentText(content: unknown): string | null {
+  if (typeof content === "string" && content.trim()) return content.trim();
+  if (!Array.isArray(content)) return null;
+  const parts: string[] = [];
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    const b = block as { type?: string; text?: string };
+    if (b.type === "text" && b.text?.trim()) parts.push(b.text.trim());
+  }
+  return parts.length ? parts.join("\n\n") : null;
+}
+
+function findClaudeSessionJsonl(
+  roots: string[],
+  sessionId: string,
+): string | null {
+  const needle = `${sessionId}.jsonl`;
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    const hit = walkForFile(root, needle, 8);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function walkForFile(
+  dir: string,
+  fileName: string,
+  depthLeft: number,
+): string | null {
+  if (depthLeft < 0) return null;
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return null;
+  }
+  for (const name of entries) {
+    const full = join(dir, name);
+    if (name === fileName) {
+      try {
+        if (statSync(full).isFile()) return full;
+      } catch {
+        continue;
+      }
+    }
+    if (depthLeft === 0) continue;
+    try {
+      if (statSync(full).isDirectory()) {
+        const nested = walkForFile(full, fileName, depthLeft - 1);
+        if (nested) return nested;
+      }
+    } catch {
+      // skip
+    }
+  }
+  return null;
+}
+
+function claudeProjectRoots(
+  accounts: AccountSpec[],
+  paths: HungryPaths,
+): string[] {
+  const roots = new Set<string>();
+  for (const a of accounts) {
+    if (a.cli !== "claude" || !a.enabled) continue;
+    roots.add(join(accountProfileDir(a, paths), "projects"));
+  }
+  roots.add(join(homedir(), ".claude", "projects"));
+  return [...roots];
+}
+
+function tryLocateOpencode(
+  sessionId: string,
+  accounts: AccountSpec[],
+  paths: HungryPaths,
+): LocatedProviderSession | null {
+  const bin = resolveUpstreamBinary(HARNESS_BINARY_NAMES.opencode, paths.shimsDir);
+  if (!bin) return null;
+  const opencodeAccounts = accounts.filter((a) => a.enabled && a.cli === "opencode");
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: buildPathWithoutShims(paths.shimsDir, process.env.PATH ?? ""),
+  };
+  if (opencodeAccounts[0]) {
+    Object.assign(env, probeEnvForAccount(opencodeAccounts[0], paths));
+  }
+
+  const raw = tryExecCapture(bin, ["session", "export", sessionId], env);
+  if (!raw) return null;
+
+  let markdown: string;
+  try {
+    markdown = opencodeExportToMarkdown(raw);
+  } catch {
+    return null;
+  }
+  const info = JSON.parse(raw).info as {
+    title?: string;
+    location?: { directory?: string };
+  };
+  return {
+    sessionId,
+    sourceCli: "opencode",
+    accountId: opencodeAccounts[0]?.id ?? null,
+    worktreePath: info?.location?.directory ?? null,
+    title: info?.title ?? null,
+    transcriptMarkdown: markdown,
+  };
+}
+
+function tryLocateClaude(
+  sessionId: string,
+  accounts: AccountSpec[],
+  paths: HungryPaths,
+): LocatedProviderSession | null {
+  const roots = claudeProjectRoots(accounts, paths);
+  const jsonl = findClaudeSessionJsonl(roots, sessionId);
+  if (!jsonl) return null;
+
+  let owning: AccountSpec | null = null;
+  for (const a of accounts) {
+    if (a.cli !== "claude" || !a.enabled) continue;
+    const root = join(accountProfileDir(a, paths), "projects");
+    if (jsonl.startsWith(root)) {
+      owning = a;
+      break;
+    }
+  }
+
+  const markdown = claudeJsonlToMarkdown(jsonl);
+  if (!markdown) return null;
+
+  return {
+    sessionId,
+    sourceCli: "claude",
+    accountId: owning?.id ?? null,
+    worktreePath: decodeClaudeProjectsPath(jsonl),
+    title: null,
+    transcriptMarkdown: markdown,
+  };
+}
+
+export function decodeClaudeProjectsPath(jsonlPath: string): string | null {
+  const marker = "/projects/";
+  const idx = jsonlPath.indexOf(marker);
+  if (idx === -1) return null;
+  const rest = jsonlPath.slice(idx + marker.length);
+  const encoded = rest.split("/")[0];
+  if (!encoded?.startsWith("-")) return null;
+  return `/${encoded.slice(1).replace(/-/g, "/")}`;
+}
+
+function tryLocateGrok(
+  sessionId: string,
+  accounts: AccountSpec[],
+  paths: HungryPaths,
+): LocatedProviderSession | null {
+  const bin = resolveUpstreamBinary(HARNESS_BINARY_NAMES.grok, paths.shimsDir);
+  if (!bin) return null;
+
+  for (const account of accounts) {
+    if (account.cli !== "grok" || !account.enabled) continue;
+    const env = probeEnvForAccount(account, paths);
+    const profileDir = accountProfileDir(account, paths);
+    const exportArgs = [
+      "export",
+      sessionId,
+      "--leader-socket",
+      join(profileDir, "leader.sock"),
+    ];
+    const md = tryExecCapture(bin, exportArgs, env);
+    if (!md) continue;
+    return {
+      sessionId,
+      sourceCli: "grok",
+      accountId: account.id,
+      worktreePath: null,
+      title: null,
+      transcriptMarkdown: md,
+    };
+  }
+  return null;
+}
+
+export function locateProviderSession(
+  config: HungryConfig,
+  paths: HungryPaths,
+  sessionId: string,
+  opts?: { cli?: HarnessId },
+): LocatedProviderSession | null {
+  const id = sessionId.trim();
+  if (!id) return null;
+  const accounts = config.accounts.filter((a) => a.enabled);
+  const only = opts?.cli;
+
+  const probes: Array<LocatedProviderSession | null> = [];
+
+  if (!only || only === "opencode") {
+    if (id.startsWith("ses_")) {
+      probes.push(tryLocateOpencode(id, accounts, paths));
+    } else {
+      probes.push(tryLocateOpencode(id, accounts, paths));
+    }
+  }
+  if (!only || only === "claude") {
+    probes.push(tryLocateClaude(id, accounts, paths));
+  }
+  if (!only || only === "grok") {
+    probes.push(tryLocateGrok(id, accounts, paths));
+  }
+
+  const hits = probes.filter((p): p is LocatedProviderSession => p !== null);
+  if (hits.length === 0) return null;
+
+  const byKey = new Map<string, LocatedProviderSession>();
+  for (const h of hits) {
+    byKey.set(`${h.sourceCli}:${h.sessionId}`, h);
+  }
+  const unique = [...byKey.values()];
+  if (unique.length > 1) {
+    const detail = unique
+      .map((u) => `${u.sourceCli}${u.accountId ? ` (${u.accountId})` : ""}`)
+      .join(", ");
+    throw new Error(
+      `Session "${id}" matched multiple providers (${detail}). Pass a more specific id or narrow with --cli.`,
+    );
+  }
+  return unique[0]!;
+}
+
+export function buildImportedSessionMarkdown(
+  located: LocatedProviderSession,
+  maxChars = DEFAULT_MAX_TRANSCRIPT_CHARS,
+): string {
+  const header = [
+    `# Imported agent session`,
+    ``,
+    `- **Session id:** \`${located.sessionId}\``,
+    `- **Source harness:** ${located.sourceCli}`,
+    located.accountId ? `- **Source account:** ${located.accountId}` : null,
+    located.title ? `- **Title:** ${located.title}` : null,
+    located.worktreePath ? `- **Worktree:** ${located.worktreePath}` : null,
+    ``,
+    `## Transcript`,
+    ``,
+  ]
+    .filter((line): line is string => line !== null)
+    .join("\n");
+
+  const body = truncateMarkdown(located.transcriptMarkdown, maxChars);
+  return `${header}${body}\n`;
+}
+
+export function writeImportedSessionHandoff(
+  paths: HungryPaths,
+  sessionId: string,
+  markdown: string,
+): string {
+  mkdirSync(paths.handoffsDir, { recursive: true });
+  const safe = toSafeFileSlug(sessionId).slice(0, 64);
+  const file = join(paths.handoffsDir, `imported-session-${safe}.md`);
+  writeFileSync(file, markdown, "utf8");
+  return file;
+}
+
+/** Resolve default OpenCode DB path (for diagnostics). */
+export function resolveOpencodeDbPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(opencodeDataDir(env), "opencode.db");
+}

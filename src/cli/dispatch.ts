@@ -51,9 +51,16 @@ export async function runDispatch(
     (!opts.extraArgs || opts.extraArgs.length === 0);
 
   let activeResumeLeaseId: string | null = opts.resumeLeaseId ?? null;
-  let activeHandoffPath: string | null = activeResumeLeaseId
-    ? store.handoffFilePath(activeResumeLeaseId)
-    : null;
+  let activeHandoffPath: string | null = opts.importContextFile
+    ? opts.importContextFile
+    : activeResumeLeaseId
+      ? store.handoffFilePath(activeResumeLeaseId)
+      : null;
+  const interactiveSeed =
+    opts.interactiveSeed ??
+    (opts.importContextFile
+      ? "Continue the task from the imported prior agent session transcript below."
+      : "Continue from the attached quota-rollover handoff.");
 
   const bundles = resolveDistBundlePaths();
   const attempts: Array<{
@@ -90,7 +97,7 @@ export async function runDispatch(
       const seed =
         activeHandoffPath && existsSync(activeHandoffPath)
           ? buildEffectivePromptWithLeaseHandoff(
-              "Continue from the attached quota-rollover handoff.",
+              interactiveSeed,
               activeHandoffPath,
             )
           : "";
