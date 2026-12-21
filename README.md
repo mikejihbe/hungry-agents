@@ -142,7 +142,7 @@ Inside a running session, Hungry Agents exposes MCP tools for quota (`budget_sta
 
 ## Spawn and IPC (multi-session, no task DAG)
 
-When work should run on **another leased session** (different account or harness), use **spawn + agents** — not in-process subagents. All workstreams share `{stateDir}/orchestration/agents.sqlite` (indexed by `root_lease_id`); **hooks** deliver unread mail into `additionalContext`. Default is `hooks_only` (no multiplexer). Optional [terminal backends](docs/TERMINAL-BACKENDS.md) add PTY wake later. `agents status --all` is the global operator view. Continuation on another account uses **handoff + resume/dispatch**, not replay from `agents.sqlite` — see [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md).
+When work should run on **another leased session** (different account or harness), use **spawn + agents** — not in-process subagents. All workstreams share `{stateDir}/orchestration/agents.sqlite` (indexed by `root_lease_id`); **hooks** deliver unread mail into `additionalContext`. Default is `hooks_only` (no multiplexer). Optional [terminal backends](docs/TERMINAL-BACKENDS.md) include built-in **`internal`** (supervisor + PTY nudge) or future Rex/Orca add-ons. `agents status --all` is the global operator view. Continuation on another account uses **handoff + resume/dispatch**, not replay from `agents.sqlite` — see [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md).
 
 ```bash
 hungry-agents spawn --tier medium --prompt "Implement X" --detach   # parent lease in env

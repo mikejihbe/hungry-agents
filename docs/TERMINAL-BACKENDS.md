@@ -14,7 +14,7 @@ Default backend id: **`hooks_only`** — you launch the child yourself (`dispatc
 | Id | Status | Role |
 |----|--------|------|
 | `hooks_only` | **Available** | IPC only; nudges are hook-delivered unless you add a backend |
-| `internal` | Planned (phase 3) | HA supervisor owns PTY + optional `tails/*.log` |
+| `internal` | **Available** | Per-root supervisor (`supervise`) + PTY children; `agents send --kind nudge` can inject the TUI; tails under `orchestration/{root}/tails/` |
 
 ## Optional add-ons (stubs today)
 
@@ -50,12 +50,25 @@ registerTerminalBackend(myRexBackend);
 
 (Export path may change; add-ons are not wired in npm yet.)
 
-## Configuration (future)
+## Built-in `internal` flow
 
-`orchestration.terminal_backend = hooks_only | internal | rex | …` on spawn. Until `spawn` ships, everything behaves as **`hooks_only`**.
+```bash
+# Optional — spawn auto-starts the supervisor for the root lease when needed
+hungry-agents supervise --root-lease <root-lease-id>
+
+hungry-agents spawn --tier medium --prompt "…" --detach --terminal-backend internal
+hungry-agents agents send --to <child-lease> --kind nudge --body "continue with tests"
+hungry-agents agents tail --child <child-lease>
+```
+
+`internal` requires **`--detach`** on spawn. Hooks still deliver all message kinds; PTY injection is only for nudge wake when the supervisor is running.
+
+## Spawn flag
+
+`hungry-agents spawn --terminal-backend hooks_only|internal|…` (see `agents backends`). Default: **`hooks_only`**.
 
 ## Validation order
 
-1. agents.sqlite + hooks + status + MCP without any backend  
-2. `internal` supervisor + nudge deliver  
-3. Optional add-on packages (Rex first when you choose to prioritize UI)
+1. agents.sqlite + hooks + status + MCP on **`hooks_only`**  
+2. **`internal`** supervisor + PTY nudge + tail  
+3. Optional add-on packages (Rex, cmux, Orca)
