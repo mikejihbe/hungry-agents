@@ -4,9 +4,7 @@ import { basename } from "node:path";
 import { loadConfig } from "../config/schema.js";
 import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { resolveHungryPaths } from "../paths.js";
-import { emitScopeWarning } from "../project/scope.js";
-import { selectAccount } from "../scheduler/engine.js";
-import { ensureFreshProbesForRouting } from "../scheduler/probe-refresh.js";
+import { routeWorkForTier } from "../session/routed-launcher.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   CAPABILITY_TIERS,
@@ -167,7 +165,6 @@ async function runShim(): Promise<void> {
       : config.defaults.default_tier;
 
   const forcedAccountId = process.env.HUNGRY_AGENTS_FORCE_ACCOUNT;
-  await ensureFreshProbesForRouting(config, store, paths, { cli });
 
   let chosenAccount = forcedAccountId
     ? config.accounts.find((a) => a.id === forcedAccountId && a.cli === cli)
@@ -175,13 +172,10 @@ async function runShim(): Promise<void> {
   let chosenModelSpec = chosenAccount?.models[tier];
 
   if (!chosenAccount || !chosenModelSpec) {
-    const routing = selectAccount(config, store, {
+    const routing = await routeWorkForTier(config, store, paths, {
       cli,
       tier,
-      worktreePath: process.cwd(),
     });
-
-    emitScopeWarning((line) => process.stderr.write(line), routing.scope_warning);
 
     if (!routing.chosen) {
       const reasons = routing.candidates

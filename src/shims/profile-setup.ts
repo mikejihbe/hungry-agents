@@ -5,290 +5,47 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { symlinkSync } from "node:fs";
 import { HungryPaths, toSafeFileSlug } from "../paths.js";
+import {
+  DistBundlePaths,
+  buildCrossPlatformHookCommand,
+  harnessArtifactPaths,
+  resolveDistBundlePaths,
+} from "./harness-artifacts.js";
+
+export type { DistBundlePaths } from "./harness-artifacts.js";
+export {
+  buildCrossPlatformHookCommand,
+  ensureHarnessPluginArtifacts,
+  harnessArtifactPaths,
+  resolveDistBundlePaths,
+} from "./harness-artifacts.js";
 import { agentsDbPath } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { AccountSpec, LeaseRecord, ModelTierSpec } from "../types.js";
 
-export interface DistBundlePaths {
-  nodeExecPath: string;
-  cliMjs: string;
-  shimMjs: string;
-  hookMjs: string;
-  mcpMjs: string;
-  opencodePluginMjs: string;
-}
-
-export function resolveDistBundlePaths(): DistBundlePaths {
-  const thisFile = fileURLToPath(import.meta.url);
-  let distDir = dirname(thisFile);
-  if (!existsSync(join(distDir, "shim.mjs"))) {
-    const candidateSibling = resolve(join(distDir, "..", "dist"));
-    if (existsSync(join(candidateSibling, "shim.mjs"))) {
-      distDir = candidateSibling;
+function symlinkOpenCodePlugin(stubPath: string, profilePluginPath: string): void {
+  if (!existsSync(stubPath)) return;
+  try {
+    if (existsSync(profilePluginPath)) return;
+    mkdirSync(join(profilePluginPath, ".."), { recursive: true });
+    symlinkSync(stubPath, profilePluginPath);
+  } catch {
+    try {
+      if (!existsSync(profilePluginPath)) {
+        writeFileSync(
+          profilePluginPath,
+          readFileSync(stubPath, "utf8"),
+          "utf8",
+        );
+      }
+    } catch {
+      // install may not have run yet in dev/test
     }
   }
-  return {
-    nodeExecPath: process.execPath,
-    cliMjs: resolve(join(distDir, "cli.mjs")),
-    shimMjs: resolve(join(distDir, "shim.mjs")),
-    hookMjs: resolve(join(distDir, "hook.mjs")),
-    mcpMjs: resolve(join(distDir, "mcp.mjs")),
-    opencodePluginMjs: resolve(join(distDir, "opencode-plugin.mjs")),
-  };
-}
-
-export function buildCrossPlatformHookCommand(
-  bundles: DistBundlePaths,
-  harness: "claude" | "grok" | "agy",
-  event: "PreToolUse" | "PostToolUse" | "Stop" | "SessionStart",
-): string {
-  return `"${bundles.nodeExecPath}" "${bundles.hookMjs}" --harness ${harness} --event ${event}`;
-}
-
-export function ensureHarnessPluginArtifacts(
-  paths: HungryPaths,
-  bundles: DistBundlePaths = resolveDistBundlePaths(),
-): {
-  claudePluginDir: string;
-  grokCompatConfigDir: string;
-  agySettingsFile: string;
-} {
-  const claudePluginDir = join(paths.pluginsDir, "claude-plugin");
-  mkdirSync(join(claudePluginDir, ".claude-plugin"), { recursive: true });
-  mkdirSync(join(claudePluginDir, "hooks"), { recursive: true });
-
-  writeFileSync(
-    join(claudePluginDir, ".claude-plugin", "plugin.json"),
-    JSON.stringify(
-      {
-        name: "hungry-agents",
-        version: "0.4.0",
-        description:
-          "Quota-paced 85% drain warning, 90% wrap-up fuse, and budget MCP tools",
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
-
-  writeFileSync(
-    join(claudePluginDir, "hooks", "hooks.json"),
-    JSON.stringify(
-      {
-        hooks: {
-          PreToolUse: [
-            {
-              matcher: ".*",
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    "claude",
-                    "PreToolUse",
-                  ),
-                  timeout: 5,
-                },
-              ],
-            },
-          ],
-          PostToolUse: [
-            {
-              matcher: ".*",
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    "claude",
-                    "PostToolUse",
-                  ),
-                  timeout: 5,
-                },
-              ],
-            },
-          ],
-          Stop: [
-            {
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    "claude",
-                    "Stop",
-                  ),
-                  timeout: 5,
-                },
-              ],
-            },
-          ],
-          SessionStart: [
-            {
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    "claude",
-                    "SessionStart",
-                  ),
-                  timeout: 5,
-                },
-              ],
-            },
-          ],
-        },
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
-
-  writeFileSync(
-    join(claudePluginDir, ".mcp.json"),
-    JSON.stringify(
-      {
-        mcpServers: {
-          "hungry-agents": {
-            command: bundles.nodeExecPath,
-            args: [bundles.mcpMjs],
-          },
-        },
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
-
-  const grokCompatConfigDir = join(paths.pluginsDir, "grok-compat");
-  mkdirSync(grokCompatConfigDir, { recursive: true });
-  writeFileSync(
-    join(grokCompatConfigDir, "settings.json"),
-    JSON.stringify(
-      {
-        hooks: {
-          PreToolUse: [
-            {
-              matcher: ".*",
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    "grok",
-                    "PreToolUse",
-                  ),
-                  timeout: 4,
-                },
-              ],
-            },
-          ],
-          PostToolUse: [
-            {
-              matcher: ".*",
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    "grok",
-                    "PostToolUse",
-                  ),
-                  timeout: 4,
-                },
-              ],
-            },
-          ],
-          Stop: [
-            {
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    "grok",
-                    "Stop",
-                  ),
-                  timeout: 4,
-                },
-              ],
-            },
-          ],
-        },
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
-
-  const agyDir = join(paths.pluginsDir, "agy");
-  mkdirSync(agyDir, { recursive: true });
-  const agySettingsFile = join(agyDir, "session-settings.json");
-  writeFileSync(
-    agySettingsFile,
-    JSON.stringify(
-      {
-        hooks: {
-          "hungry-agents-fuse": {
-            enabled: true,
-            PreToolUse: [
-              {
-                matcher: "*",
-                hooks: [
-                  {
-                    type: "command",
-                    command: buildCrossPlatformHookCommand(
-                      bundles,
-                      "agy",
-                      "PreToolUse",
-                    ),
-                    timeout: 5,
-                  },
-                ],
-              },
-            ],
-            PostToolUse: [
-              {
-                matcher: "*",
-                hooks: [
-                  {
-                    type: "command",
-                    command: buildCrossPlatformHookCommand(
-                      bundles,
-                      "agy",
-                      "PostToolUse",
-                    ),
-                    timeout: 5,
-                  },
-                ],
-              },
-            ],
-            Stop: [
-              {
-                type: "command",
-                command: buildCrossPlatformHookCommand(bundles, "agy", "Stop"),
-                timeout: 5,
-              },
-            ],
-          },
-        },
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
-
-  return { claudePluginDir, grokCompatConfigDir, agySettingsFile };
 }
 
 function argvHasFlag(argv: string[], flags: string[]): boolean {
@@ -425,7 +182,7 @@ export function prepareSessionLaunchConfig(params: {
   baseEnv?: NodeJS.ProcessEnv;
 }): { env: NodeJS.ProcessEnv; finalArgv: string[] } {
   const bundles = params.bundles ?? resolveDistBundlePaths();
-  const artifacts = ensureHarnessPluginArtifacts(params.paths, bundles);
+  const artifacts = harnessArtifactPaths(params.paths);
 
   const profileDir =
     params.account.profile_dir ??
@@ -539,14 +296,10 @@ export function prepareSessionLaunchConfig(params: {
     );
     const pluginsFolder = join(env.OPENCODE_CONFIG_DIR, "plugins");
     mkdirSync(pluginsFolder, { recursive: true });
-    const wrapperPluginPath = join(pluginsFolder, "hungry-agents.mjs");
-    if (!existsSync(wrapperPluginPath)) {
-      writeFileSync(
-        wrapperPluginPath,
-        `export { HungryAgentsOpenCodePlugin, default } from ${JSON.stringify(bundles.opencodePluginMjs)};\n`,
-        "utf8",
-      );
-    }
+    symlinkOpenCodePlugin(
+      artifacts.opencodePluginStub,
+      join(pluginsFolder, "hungry-agents.mjs"),
+    );
     if (
       params.modelSpec.model &&
       !argvHasFlag(params.userArgv, ["--model", "-m"])

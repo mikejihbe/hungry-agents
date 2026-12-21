@@ -18,7 +18,7 @@ import { HungryPaths, resolveHungryPaths } from "../paths.js";
 import {
   ensureHarnessPluginArtifacts,
   resolveDistBundlePaths,
-} from "../shims/profile-setup.js";
+} from "../shims/harness-artifacts.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   HARNESS_BINARY_NAMES,

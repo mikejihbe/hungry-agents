@@ -12,7 +12,7 @@ const shared = {
   target: "node22",
   format: "esm",
   sourcemap: false,
-  external: ["node:*"],
+  external: ["node:*", "node-pty"],
   logLevel: "warning",
 };
 

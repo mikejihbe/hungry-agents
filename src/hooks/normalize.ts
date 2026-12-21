@@ -1,4 +1,7 @@
-import { NormalizedHookInput, NormalizedToolCategory } from "../scheduler/fuse.js";
+import {
+  NormalizedHookInput,
+  NormalizedToolCategory,
+} from "../scheduler/fuse-types.js";
 
 const SHELL_TOOLS = new Set([
   "bash",
@@ -155,13 +158,20 @@ export function normalizeOpenCodeHookInput(params: {
   tool?: string;
   args?: Record<string, unknown>;
   env?: NodeJS.ProcessEnv;
+  event?: NormalizedHookInput["event"];
+  leaseId?: string | null;
+  cwd?: string;
 }): NormalizedHookInput {
   const tool = String(params.tool ?? "").toLowerCase();
   const classified = classifyTool(tool, params.args ?? {});
+  const env = params.env ?? process.env;
   return {
-    event: "PreToolUse",
-    leaseId: (params.env ?? process.env).HUNGRY_AGENTS_LEASE_ID ?? null,
-    cwd: process.cwd(),
+    event: params.event ?? "PreToolUse",
+    leaseId:
+      params.leaseId ??
+      env.HUNGRY_AGENTS_LEASE_ID ??
+      null,
+    cwd: params.cwd ?? process.cwd(),
     toolName: tool,
     category: classified.category,
     shellCommand: classified.shellCommand,
