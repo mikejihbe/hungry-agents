@@ -1,21 +1,30 @@
-import { loadConfig } from "../config/schema.js";
 import { resolveHungryPaths } from "../paths.js";
-import { evaluateHookEvent } from "../scheduler/fuse.js";
-import { FsStateStore } from "../state/fs-store.js";
 import { DEFAULT_BLOCK_REASON } from "./adapters.js";
+import { runManagedHookPipeline } from "./managed-pipeline.js";
 import { normalizeOpenCodeHookInput } from "./normalize.js";
 
-function loadFuseContext() {
+function runOpenCodePipeline(
+  event: "PreToolUse" | "PostToolUse",
+  tool?: string,
+  args?: Record<string, unknown>,
+) {
   const leaseId = process.env.HUNGRY_AGENTS_LEASE_ID;
   if (!leaseId) return null;
 
   const paths = resolveHungryPaths();
-  return {
+  const hookInput = normalizeOpenCodeHookInput({
+    tool,
+    args,
+    event,
     leaseId,
+    cwd: process.cwd(),
+  });
+
+  return runManagedHookPipeline({
+    leaseId,
+    input: hookInput,
     paths,
-    config: loadConfig(paths),
-    store: new FsStateStore(paths),
-  };
+  });
 }
 
 export const HungryAgentsOpenCodePlugin = async () => {
@@ -24,38 +33,23 @@ export const HungryAgentsOpenCodePlugin = async () => {
       input: { tool?: string },
       output: { args?: Record<string, unknown> },
     ) => {
-      const fuse = loadFuseContext();
-      if (!fuse) return;
-
-      const hookInput = normalizeOpenCodeHookInput({
-        tool: input?.tool,
-        args: output?.args,
-      });
-      const verdict = evaluateHookEvent(
-        fuse.config,
-        fuse.store,
-        hookInput,
-        fuse.paths,
+      const verdict = runOpenCodePipeline(
+        "PreToolUse",
+        input?.tool,
+        output?.args,
       );
+      if (!verdict) return;
       if (!verdict.allow) {
         throw new Error(verdict.reason ?? DEFAULT_BLOCK_REASON);
       }
     },
 
-    "tool.execute.after": async () => {
-      const fuse = loadFuseContext();
-      if (!fuse) return;
-
-      evaluateHookEvent(
-        fuse.config,
-        fuse.store,
-        {
-          event: "PostToolUse",
-          leaseId: fuse.leaseId,
-          cwd: process.cwd(),
-        },
-        fuse.paths,
-      );
+    "tool.execute.after": async (input: { tool?: string }) => {
+      const verdict = runOpenCodePipeline("PostToolUse", input?.tool);
+      if (!verdict) return;
+      if (!verdict.allow) {
+        throw new Error(verdict.reason ?? DEFAULT_BLOCK_REASON);
+      }
     },
   };
 };

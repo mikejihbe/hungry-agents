@@ -1,19 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import {
-  buildHeadlessOrPromptArgs,
-  buildInteractiveArgs,
-} from "../cli/dispatch.js";
-import { setTimeout as delay } from "node:timers/promises";
+import { readFileSync } from "node:fs";
 import { loadConfig } from "../config/schema.js";
 import { HungryPaths } from "../paths.js";
-import { emitScopeWarning } from "../project/scope.js";
-import { selectAccount } from "../scheduler/engine.js";
-import { ensureFreshProbesForRouting } from "../scheduler/probe-refresh.js";
-import { resolveDistBundlePaths } from "../shims/profile-setup.js";
+import { resolveDistBundlePaths } from "../shims/harness-artifacts.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { HarnessId, CapabilityTier } from "../types.js";
 import { openAgentsStore, tailLogPath } from "./db.js";
@@ -24,6 +14,14 @@ import {
 } from "./terminal-backends/registry.js";
 import { supervisorSpawnPty } from "./supervisor-client.js";
 import { ensureSupervisor } from "./supervisor.js";
+import {
+  buildHarnessArgv,
+  buildShimLaunchEnv,
+  buildShimNodeArgv,
+  newLeaseOutFilePath,
+  routeWorkForTier,
+  waitForLeaseOutFile,
+} from "../session/routed-launcher.js";
 
 export interface SpawnOptions {
   tier?: CapabilityTier;
@@ -47,34 +45,6 @@ export interface SpawnResult {
   terminal_backend: string;
   detached: boolean;
   pid: number | null;
-}
-
-async function waitForLeaseOutFile(
-  leaseOutFile: string,
-  timeoutMs: number,
-): Promise<string | null> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (existsSync(leaseOutFile)) {
-      const id = readFileSync(leaseOutFile, "utf8").trim();
-      rmSync(leaseOutFile, { force: true });
-      return id || null;
-    }
-    await delay(50);
-  }
-  return null;
-}
-
-function buildChildArgv(
-  cli: HarnessId,
-  prompt: string,
-  interactive: boolean,
-  extraArgs: string[],
-): string[] {
-  if (interactive) {
-    return buildInteractiveArgs(cli, prompt);
-  }
-  return buildHeadlessOrPromptArgs(cli, prompt, extraArgs);
 }
 
 export async function runSpawn(
@@ -116,13 +86,10 @@ export async function runSpawn(
     );
   }
 
-  await ensureFreshProbesForRouting(config, store, paths, { cli: opts.cli });
-  const routing = selectAccount(config, store, {
+  const routing = await routeWorkForTier(config, store, paths, {
     tier,
     cli: opts.cli,
-    worktreePath: process.cwd(),
   });
-  emitScopeWarning((line) => process.stderr.write(line), routing.scope_warning);
 
   const candidate = routing.chosen;
   if (!candidate?.eligible) {
@@ -136,37 +103,26 @@ export async function runSpawn(
     : (opts.prompt ?? "");
   const interactive =
     !initialPrompt.trim() && (!opts.extraArgs || opts.extraArgs.length === 0);
-  const cliArgs = buildChildArgv(
-    candidate.cli,
-    initialPrompt,
+  const cliArgs = buildHarnessArgv(candidate.cli, {
     interactive,
-    opts.extraArgs ?? [],
-  );
+    prompt: initialPrompt,
+    extraArgs: opts.extraArgs,
+  });
 
-  const leaseOutFile = join(
-    tmpdir(),
-    `ha-spawn-lease-${process.pid}-${randomUUID().slice(0, 8)}.txt`,
-  );
+  const leaseOutFile = newLeaseOutFilePath("ha-spawn-lease");
 
-  const shimEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    HUNGRY_AGENTS_FORCE_ACCOUNT: candidate.account_id,
-    HUNGRY_AGENTS_TIER: tier,
-    HUNGRY_AGENTS_PARENT_LEASE_ID: parentLeaseId,
-    HUNGRY_AGENTS_LEASE_OUT_FILE: leaseOutFile,
-    HUNGRY_AGENTS_SHIM_DEPTH: String(
-      Number(process.env.HUNGRY_AGENTS_SHIM_DEPTH ?? "0") + 1,
-    ),
-  };
-  delete shimEnv.HUNGRY_AGENTS_RESUME_LEASE;
+  const shimEnv = buildShimLaunchEnv({
+    bundles,
+    cli: candidate.cli,
+    accountId: candidate.account_id,
+    tier,
+    cliArgs,
+    parentLeaseId,
+    leaseOutFile,
+    shimDepth: Number(process.env.HUNGRY_AGENTS_SHIM_DEPTH ?? "0") + 1,
+  });
 
-  const shimArgv = [
-    bundles.shimMjs,
-    "--shim-cli",
-    candidate.cli,
-    "--",
-    ...cliArgs,
-  ];
+  const shimArgv = buildShimNodeArgv(bundles, candidate.cli, cliArgs);
 
   let childPid: number | null = null;
   const detached = opts.detach === true;

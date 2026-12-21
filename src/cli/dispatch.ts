@@ -1,38 +1,26 @@
-import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { loadConfig } from "../config/schema.js";
 import { HungryPaths, resolveHungryPaths } from "../paths.js";
-import { emitScopeWarning } from "../project/scope.js";
-import { selectAccount } from "../scheduler/engine.js";
-import { ensureFreshProbesForRouting } from "../scheduler/probe-refresh.js";
-import { resolveDistBundlePaths } from "../shims/profile-setup.js";
+import { resolveDistBundlePaths } from "../shims/harness-artifacts.js";
 import { EXIT_QUOTA_ROLLOVER } from "../shims/shim-entry.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { CapabilityTier, HarnessId } from "../types.js";
+import {
+  buildEffectivePromptWithLeaseHandoff,
+  buildHarnessArgv,
+  newLeaseOutFilePath,
+  readSpawnedLeaseId,
+  routeWorkForTier,
+  runShimSessionSync,
+} from "../session/routed-launcher.js";
 
-function buildEffectivePromptWithLeaseHandoff(
-  basePrompt: string,
-  handoffFilePath: string | null,
-): string {
-  if (!handoffFilePath || !existsSync(handoffFilePath)) {
-    return basePrompt;
-  }
-  const handoffBody = readFileSync(handoffFilePath, "utf8").trim();
-  return `${basePrompt}\n\n---\n## Prior Quota-Rollover Handoff (\`${handoffFilePath}\`)\n\n${handoffBody}\n`;
-}
+export type { DispatchOptions } from "./dispatch-types.js";
+import type { DispatchOptions } from "./dispatch-types.js";
 
-export interface DispatchOptions {
-  tier?: CapabilityTier;
-  cli?: HarnessId;
-  prompt?: string;
-  specFile?: string;
-  resumeLeaseId?: string;
-  maxRollovers?: number;
-  extraArgs?: string[];
-}
+export {
+  buildHeadlessOrPromptArgs,
+  buildInteractiveArgs,
+} from "../harness/argv.js";
 
 export async function runDispatch(
   opts: DispatchOptions,
@@ -57,8 +45,6 @@ export async function runDispatch(
     ? readFileSync(opts.specFile, "utf8")
     : (opts.prompt ?? "");
 
-  // No prompt, spec, resume lease, or pass-through args: open an interactive
-  // session on the best account instead of a headless `-p` run.
   const interactive =
     !initialPrompt.trim() &&
     !opts.resumeLeaseId &&
@@ -80,18 +66,12 @@ export async function runDispatch(
   const triedInBurst = new Set<string>();
 
   for (let attempt = 0; attempt <= maxRollovers; attempt++) {
-    await ensureFreshProbesForRouting(config, store, paths, { cli: opts.cli });
-    const routing = selectAccount(config, store, {
+    const routing = await routeWorkForTier(config, store, paths, {
       tier,
       cli: opts.cli,
       worktreePath: cwd,
+      emitScope: attempt === 0,
     });
-    if (attempt === 0) {
-      emitScopeWarning(
-        (line) => process.stderr.write(line),
-        routing.scope_warning,
-      );
-    }
 
     const candidate =
       routing.candidates.find(
@@ -107,8 +87,6 @@ export async function runDispatch(
     triedInBurst.add(candidate.account_id);
     let cliArgs: string[];
     if (interactive) {
-      // First launch: bare session. After a rollover: seed the new session
-      // with the prior lease's handoff so the user picks up where they left off.
       const seed =
         activeHandoffPath && existsSync(activeHandoffPath)
           ? buildEffectivePromptWithLeaseHandoff(
@@ -116,47 +94,34 @@ export async function runDispatch(
               activeHandoffPath,
             )
           : "";
-      cliArgs = buildInteractiveArgs(candidate.cli, seed);
+      cliArgs = buildHarnessArgv(candidate.cli, {
+        interactive: true,
+        prompt: seed,
+      });
     } else {
       const effectivePrompt = buildEffectivePromptWithLeaseHandoff(
         initialPrompt || "Continue from the attached quota-rollover handoff.",
         activeHandoffPath,
       );
-      cliArgs = buildHeadlessOrPromptArgs(
-        candidate.cli,
-        effectivePrompt,
-        opts.extraArgs ?? [],
-      );
+      cliArgs = buildHarnessArgv(candidate.cli, {
+        interactive: false,
+        prompt: effectivePrompt,
+        extraArgs: opts.extraArgs,
+      });
     }
 
-    const leaseOutFile = join(
-      tmpdir(),
-      `ha-lease-${process.pid}-${randomUUID().slice(0, 8)}.txt`,
-    );
+    const leaseOutFile = newLeaseOutFilePath();
+    const res = runShimSessionSync(bundles, {
+      bundles,
+      cli: candidate.cli,
+      accountId: candidate.account_id,
+      tier,
+      cliArgs,
+      resumeLeaseId: activeResumeLeaseId,
+      leaseOutFile,
+    });
 
-    const res = spawnSync(
-      bundles.nodeExecPath,
-      [bundles.shimMjs, "--shim-cli", candidate.cli, "--", ...cliArgs],
-      {
-        stdio: "inherit",
-        env: {
-          ...process.env,
-          HUNGRY_AGENTS_FORCE_ACCOUNT: candidate.account_id,
-          HUNGRY_AGENTS_TIER: tier,
-          HUNGRY_AGENTS_LEASE_OUT_FILE: leaseOutFile,
-          ...(activeResumeLeaseId
-            ? { HUNGRY_AGENTS_RESUME_LEASE: activeResumeLeaseId }
-            : {}),
-        },
-      },
-    );
-
-    let spawnedLeaseId: string | null = null;
-    if (existsSync(leaseOutFile)) {
-      spawnedLeaseId = readFileSync(leaseOutFile, "utf8").trim() || null;
-      rmSync(leaseOutFile, { force: true });
-    }
-
+    const spawnedLeaseId = readSpawnedLeaseId(store, leaseOutFile);
     const exitCode = res.status ?? 1;
     const spawnedHandoff = spawnedLeaseId
       ? store.handoffFilePath(spawnedLeaseId)
@@ -175,7 +140,6 @@ export async function runDispatch(
       return { ok: exitCode === 0, attempts };
     }
 
-    // Chain exact per-lease handoff onto the next rollover attempt
     activeResumeLeaseId = spawnedLeaseId;
     activeHandoffPath = spawnedHandoff;
 
@@ -185,41 +149,4 @@ export async function runDispatch(
   }
 
   return { ok: false, attempts };
-}
-
-/** Args that open a CLI's interactive TUI, optionally seeded with a first prompt. */
-export function buildInteractiveArgs(cli: HarnessId, prompt: string): string[] {
-  if (!prompt) return [];
-  switch (cli) {
-    case "claude":
-    case "grok":
-    case "cursor":
-      return [prompt];
-    case "agy":
-      return ["-i", prompt];
-    case "opencode":
-      return ["--prompt", prompt];
-  }
-}
-
-export function buildHeadlessOrPromptArgs(
-  cli: HarnessId,
-  prompt: string,
-  extraArgs: string[],
-): string[] {
-  if (extraArgs.length > 0) {
-    return prompt ? [...extraArgs, prompt] : extraArgs;
-  }
-  switch (cli) {
-    case "claude":
-      return ["-p", prompt];
-    case "grok":
-      return ["-p", prompt];
-    case "agy":
-      return ["-p", prompt];
-    case "cursor":
-      return ["-p", prompt];
-    case "opencode":
-      return ["run", prompt];
-  }
 }

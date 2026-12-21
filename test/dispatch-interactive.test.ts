@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildInteractiveArgs } from "../src/cli/dispatch.js";
+import { buildInteractiveArgs } from "../src/harness/argv.js";
 
 describe("buildInteractiveArgs", () => {
   it("opens a bare interactive session when there is no seed prompt", () => {

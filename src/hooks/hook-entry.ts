@@ -1,9 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { loadConfig } from "../config/schema.js";
 import { resolveHungryPaths } from "../paths.js";
-import { evaluateHookEvent } from "../scheduler/fuse.js";
-import { FsStateStore } from "../state/fs-store.js";
 import {
   applyHookIo,
   HookHarness,
@@ -11,7 +8,7 @@ import {
   renderHookOutcome,
   renderNoLeaseOutcome,
 } from "./adapters.js";
-import { drainAgentsForHook } from "../orchestration/hook-drain.js";
+import { runManagedHookPipeline } from "./managed-pipeline.js";
 import { parseStdinHookPayload } from "./normalize.js";
 
 export { classifyTool, parseStdinHookPayload } from "./normalize.js";
@@ -43,27 +40,13 @@ function main(): void {
 
   try {
     const paths = resolveHungryPaths();
-    const config = loadConfig(paths);
-    const store = new FsStateStore(paths);
     const input = parseStdinHookPayload(stdinText, explicitEvent);
-    let verdict = evaluateHookEvent(config, store, input, paths);
-
-    const agentsContext = drainAgentsForHook({
+    const verdict = runManagedHookPipeline({
       leaseId: leaseId!,
-      event: input.event,
-      store,
+      input,
       paths,
     });
-    if (agentsContext) {
-      verdict = {
-        ...verdict,
-        systemNotice: [verdict.systemNotice, agentsContext]
-          .filter(Boolean)
-          .join("\n\n"),
-      };
-    }
 
-    // applyHookIo always exits; unknown harnesses get an empty outcome.
     applyHookIo(renderHookOutcome(harness, input, verdict));
   } catch (err) {
     applyHookIo(renderHookError(harness, explicitEvent, err));
