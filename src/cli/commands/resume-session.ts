@@ -52,7 +52,7 @@ export async function tryResumeSessionCommand(
   });
   if (!located) {
     throw new Error(
-      `No session "${sessionId}" found across registered accounts (searched opencode export, claude transcripts, grok export).`,
+      `No session "${sessionId}" found across registered accounts (searched opencode, claude, grok, antigravity/agy).`,
     );
   }
 

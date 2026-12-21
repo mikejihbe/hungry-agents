@@ -60,8 +60,9 @@ Telemetry, Scheduling & Debugging:
                                          Resume an unclaimed per-lease handoff
   resume-session <session-id> [--tier <t>] [--cli <c>] [--dry-run]
                                          Find a harness session id across logged-in
-                                         accounts, import its transcript, and open a
-                                         quota-routed interactive session
+                                         accounts (incl. agy ~/.gemini/antigravity-cli),
+                                         import its transcript, and open a quota-routed
+                                         interactive session
   agents send --to <lease> --body <text> [--kind nudge|context|...] [--json]
   agents post --body <text> [--kind status|result] [--outcome succeeded|failed|abandoned] [--json]
   agents status [--root <lease-id>] [--all] [--json]  Child health (or global view with --all)

@@ -3,9 +3,11 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
+  agyTranscriptJsonlToMarkdown,
   claudeJsonlToMarkdown,
   decodeClaudeProjectsPath,
   opencodeExportToMarkdown,
+  parseAgyAnnotationTitle,
   truncateMarkdown,
 } from "../src/session/cross-provider-resume.js";
 
@@ -63,6 +65,39 @@ describe("cross-provider resume helpers", () => {
         : null,
       "/Users/mike/code/repo",
     );
+  });
+
+  it("parses antigravity transcript jsonl", () => {
+    const parsed = agyTranscriptJsonlToMarkdown(
+      [
+        JSON.stringify({
+          type: "USER_INPUT",
+          content:
+            "<USER_REQUEST>\nImplement SOCKS rotation\n</USER_REQUEST>",
+        }),
+        JSON.stringify({
+          type: "PLANNER_RESPONSE",
+          thinking: "I'll inspect the proxy module.",
+          tool_calls: [{ name: "read_file" }],
+        }),
+        JSON.stringify({
+          type: "GENERIC",
+          content: "Showing lines 1-50 of 200\n1: code",
+        }),
+      ].join("\n"),
+    );
+    assert.match(parsed.markdown, /Implement SOCKS rotation/);
+    assert.match(parsed.markdown, /inspect the proxy module/);
+    assert.match(parsed.markdown, /read_file/);
+    assert.doesNotMatch(parsed.markdown, /Showing lines/);
+  });
+
+  it("reads agy annotation titles", () => {
+    const dir = join(process.cwd(), ".tmp-test-agy-annot");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "annot.pbtxt");
+    writeFileSync(file, 'title:"Martin Luk exploration"\n', "utf8");
+    assert.equal(parseAgyAnnotationTitle(file), "Martin Luk exploration");
   });
 
   it("truncates very long transcripts", () => {

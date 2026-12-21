@@ -330,6 +330,186 @@ export function decodeClaudeProjectsPath(jsonlPath: string): string | null {
   return `/${encoded.slice(1).replace(/-/g, "/")}`;
 }
 
+const AGY_CONVERSATION_ID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function antigravityCliRoots(
+  accounts: AccountSpec[],
+  paths: HungryPaths,
+  home: string = homedir(),
+): Array<{ root: string; accountId: string | null }> {
+  const seen = new Set<string>();
+  const out: Array<{ root: string; accountId: string | null }> = [];
+  const add = (root: string, accountId: string | null) => {
+    const norm = root.replace(/\/+$/, "");
+    if (seen.has(norm)) return;
+    seen.add(norm);
+    out.push({ root: norm, accountId });
+  };
+
+  add(join(home, ".gemini", "antigravity-cli"), null);
+  for (const account of accounts) {
+    if (account.cli !== "agy") continue;
+    const profileDir = accountProfileDir(account, paths);
+    add(join(profileDir, "antigravity-cli"), account.id);
+    add(join(profileDir, ".gemini", "antigravity-cli"), account.id);
+    if (account.env.GEMINI_HOME?.trim()) {
+      add(
+        join(expandTilde(account.env.GEMINI_HOME.trim()), "antigravity-cli"),
+        account.id,
+      );
+    }
+  }
+  return out;
+}
+
+export function parseAgyAnnotationTitle(annotationPath: string): string | null {
+  if (!existsSync(annotationPath)) return null;
+  const raw = readFileSync(annotationPath, "utf8");
+  const m = raw.match(/title:"((?:\\.|[^"\\])*)"/);
+  if (!m) return null;
+  return m[1]!.replace(/\\"/g, '"').trim() || null;
+}
+
+function agyTranscriptPath(antigravityRoot: string, sessionId: string): string {
+  return join(
+    antigravityRoot,
+    "brain",
+    sessionId,
+    ".system_generated",
+    "logs",
+    "transcript_full.jsonl",
+  );
+}
+
+function agyConversationDbPath(
+  antigravityRoot: string,
+  sessionId: string,
+): string {
+  return join(antigravityRoot, "conversations", `${sessionId}.db`);
+}
+
+function extractAgyUserRequest(content: string): string | null {
+  const m = content.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
+  return m?.[1]?.trim() || null;
+}
+
+function isAgyToolDumpContent(content: string): boolean {
+  const c = content.trim();
+  if (
+    c.includes("Showing lines ") ||
+    c.includes("Command output:") ||
+    c.startsWith("Created At:")
+  ) {
+    return true;
+  }
+  if (c.includes('{"Path":') && c.includes("Showing lines")) return true;
+  return false;
+}
+
+export function agyTranscriptJsonlToMarkdown(rawJsonl: string): {
+  markdown: string;
+  worktreePath: string | null;
+} {
+  const lines: string[] = [];
+  let worktreePath: string | null = null;
+
+  for (const line of rawJsonl.split("\n")) {
+    if (!line.trim()) continue;
+    let row: Record<string, unknown>;
+    try {
+      row = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    const type = String(row.type ?? "");
+    if (type === "USER_INPUT" || type === "USER_EXPLICIT") {
+      const content = String(row.content ?? "");
+      const request = extractAgyUserRequest(content) ?? content.trim();
+      if (request) {
+        lines.push("### User", "", request, "");
+        const cwd = content.match(
+          /Command output:\s*\/?(?:Users|home)[^\r\n]+/i,
+        );
+        if (!worktreePath && cwd) {
+          const pathLine = cwd[0].replace(/^Command output:\s*/, "").trim();
+          if (pathLine.startsWith("/")) worktreePath = pathLine;
+        }
+      }
+    } else if (type === "PLANNER_RESPONSE") {
+      const thinking = String(row.thinking ?? "").trim();
+      const tools = Array.isArray(row.tool_calls)
+        ? (row.tool_calls as Array<{ name?: string }>)
+            .map((t) => t.name)
+            .filter(Boolean)
+        : [];
+      const parts: string[] = [];
+      if (thinking) parts.push(thinking);
+      if (tools.length) parts.push(`*Tools:* ${tools.join(", ")}`);
+      if (parts.length) lines.push("### Assistant", "", parts.join("\n\n"), "");
+    } else if (type === "GENERIC") {
+      const content = String(row.content ?? "").trim();
+      if (!content || isAgyToolDumpContent(content)) continue;
+      if (content.length <= 4000) {
+        lines.push("### Assistant", "", content, "");
+      }
+    }
+  }
+
+  if (!worktreePath) {
+    const joined = lines.join("\n");
+    const cmdOut = joined.match(
+      /Command output:\n(\/[^\r\n]+)/,
+    )?.[1];
+    if (cmdOut) worktreePath = cmdOut.trim();
+  }
+
+  return { markdown: lines.join("\n").trim(), worktreePath };
+}
+
+function tryLocateAgy(
+  sessionId: string,
+  accounts: AccountSpec[],
+  paths: HungryPaths,
+): LocatedProviderSession | null {
+  if (!AGY_CONVERSATION_ID_RE.test(sessionId)) return null;
+
+  for (const { root, accountId } of antigravityCliRoots(accounts, paths)) {
+    const transcriptFile = agyTranscriptPath(root, sessionId);
+    const dbFile = agyConversationDbPath(root, sessionId);
+    if (!existsSync(transcriptFile) && !existsSync(dbFile)) continue;
+
+    let markdown = "";
+    let worktreePath: string | null = null;
+    if (existsSync(transcriptFile)) {
+      const parsed = agyTranscriptJsonlToMarkdown(
+        readFileSync(transcriptFile, "utf8"),
+      );
+      markdown = parsed.markdown;
+      worktreePath = parsed.worktreePath;
+    }
+    if (!markdown) {
+      continue;
+    }
+
+    const title =
+      parseAgyAnnotationTitle(
+        join(root, "annotations", `${sessionId}.pbtxt`),
+      ) ?? null;
+
+    return {
+      sessionId,
+      sourceCli: "agy",
+      accountId,
+      worktreePath,
+      title,
+      transcriptMarkdown: markdown,
+    };
+  }
+  return null;
+}
+
 function tryLocateGrok(
   sessionId: string,
   accounts: AccountSpec[],
@@ -387,6 +567,9 @@ export function locateProviderSession(
   }
   if (!only || only === "grok") {
     probes.push(tryLocateGrok(id, accounts, paths));
+  }
+  if (!only || only === "agy") {
+    probes.push(tryLocateAgy(id, accounts, paths));
   }
 
   const hits = probes.filter((p): p is LocatedProviderSession => p !== null);
