@@ -52,7 +52,8 @@ Per-root supervisor artifacts (pid file, tail logs) live under `{stateDir}/orche
 ## CLI
 
 ```bash
-hungry-agents spawn --tier medium --prompt "…" [--detach]
+hungry-agents spawn --tier medium --prompt "…" [--detach] [--terminal-backend hooks_only|internal]
+hungry-agents supervise --root-lease <root>   # internal PTY backend
 hungry-agents agents send --to <child> --body "…" [--kind context|nudge]
 hungry-agents agents post --body "…" [--kind status|result] [--outcome …]
 hungry-agents agents status [--root <lease>] [--all] [--json]
@@ -60,6 +61,8 @@ hungry-agents agents tail --child <lease>
 hungry-agents agents vacuum [--root <lease>] [--no-compact]
 hungry-agents agents backends [--json]
 ```
+
+`internal` spawn requires `--detach`; supervisor injects `kind: nudge` into the child PTY when that backend is active.
 
 **MCP:** `spawn_child`, `post_to_parent`, `send_to_child`, `children_status`.
 

@@ -16,12 +16,15 @@ import { ensureFreshProbesForRouting } from "../scheduler/probe-refresh.js";
 import { resolveDistBundlePaths } from "../shims/profile-setup.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { HarnessId, CapabilityTier } from "../types.js";
-import { openAgentsStore } from "./db.js";
+import { openAgentsStore, tailLogPath } from "./db.js";
 import { resolveRootLeaseId } from "./root-lease.js";
 import {
   DEFAULT_TERMINAL_BACKEND_ID,
   resolveTerminalBackend,
 } from "./terminal-backends/registry.js";
+import { supervisorSpawnPty } from "./supervisor-client.js";
+import { ensureSupervisor } from "./supervisor.js";
+
 export interface SpawnOptions {
   tier?: CapabilityTier;
   cli?: HarnessId;
@@ -102,7 +105,9 @@ export async function runSpawn(
   const backend = resolveTerminalBackend(terminalBackend);
   const bundles = resolveDistBundlePaths();
 
-  if (
+  if (terminalBackend === "internal") {
+    await ensureSupervisor(paths, rootLeaseId, bundles);
+  } else if (
     terminalBackend !== "hooks_only" &&
     !backend.available(paths)
   ) {
@@ -166,7 +171,21 @@ export async function runSpawn(
   let childPid: number | null = null;
   const detached = opts.detach === true;
 
-  if (detached) {
+  if (terminalBackend === "internal" && !detached) {
+    throw new Error(
+      'terminal backend "internal" requires --detach (supervisor owns the child PTY)',
+    );
+  }
+
+  if (terminalBackend === "internal") {
+    const supervised = await supervisorSpawnPty(paths, rootLeaseId, {
+      argv: [bundles.nodeExecPath, ...shimArgv],
+      env: shimEnv,
+      cwd: process.cwd(),
+      leaseOutFile: leaseOutFile,
+    });
+    childPid = supervised.pid;
+  } else if (detached) {
     const child = spawn(bundles.nodeExecPath, shimArgv, {
       detached: true,
       stdio: "ignore",
@@ -212,6 +231,10 @@ export async function runSpawn(
   const agents = openAgentsStore(paths);
   try {
     const spawnSeq = agents.nextSpawnSeq(rootLeaseId);
+    const tailPath =
+      terminalBackend === "internal"
+        ? tailLogPath(paths, rootLeaseId, childLeaseId)
+        : null;
     agents.upsertSpawn({
       spawn_id: spawnId,
       root_lease_id: rootLeaseId,
@@ -219,8 +242,15 @@ export async function runSpawn(
       child_lease_id: childLeaseId,
       spawn_seq: spawnSeq,
       terminal_backend: terminalBackend,
-      backend_handle_json: null,
-      tail_log_path: null,
+      backend_handle_json:
+        terminalBackend === "internal"
+          ? JSON.stringify({
+              child_lease_id: childLeaseId,
+              child_pid: childPid,
+              mode: "supervised-pty",
+            })
+          : null,
+      tail_log_path: tailPath,
     });
   } finally {
     agents.close();

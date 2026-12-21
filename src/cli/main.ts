@@ -75,6 +75,7 @@ import {
 } from "./installer.js";
 import { parseCliFlag, parseTierFlag } from "./flags.js";
 import { tryOrchestrationCli } from "./orchestration-route.js";
+import { runSupervisorMain } from "../orchestration/supervisor.js";
 
 const HELP_TEXT = `hungry-agents v0.4.0 — Quota-paced multi-account agent scheduler & CLI shim
 
@@ -127,8 +128,9 @@ Telemetry, Scheduling & Debugging:
                                          (no prompt: open an interactive session on the best account)
                                          Dispatch work with automatic cross-account rollover
   spawn [--tier <t>] [--cli <c>] [--prompt <text>] [--spec-file <path>] [--parent-lease <id>]
-        [--terminal-backend hooks_only|…] [--detach] [--json]
-                                        Quota-routed child session under parent lease (orchestration)
+        [--terminal-backend hooks_only|internal] [--detach] [--json]
+                                         Quota-routed child session under parent lease (orchestration)
+  supervise --root-lease <id>              Long-lived supervisor for a root lease (internal backend)
   handoffs [--all] [--json]              List unclaimed per-lease rollover handoffs
   resume [<lease-id>] [--tier <t>] [--cli <c>]
                                          Resume an unclaimed per-lease handoff
@@ -1681,6 +1683,19 @@ async function runCli(): Promise<void> {
       }
     }
     if (!res.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (subcmd === "supervise") {
+    const { values } = parseArgs({
+      args: rawArgv.slice(1),
+      options: { "root-lease": { type: "string" } },
+    });
+    const root = values["root-lease"];
+    if (typeof root !== "string") {
+      throw new Error(`supervise requires --root-lease <lease-id>`);
+    }
+    runSupervisorMain(paths, root);
     return;
   }
 
