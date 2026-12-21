@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { HungryPaths } from "../paths.js";
@@ -12,14 +12,12 @@ import {
 } from "./types.js";
 import { DEFAULT_TERMINAL_BACKEND_ID } from "./terminal-backends/registry.js";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const DEFAULT_BUSY_TIMEOUT_MS = 5000;
 
-export function mailboxDbPath(
-  paths: HungryPaths,
-  rootLeaseId: string,
-): string {
-  return join(paths.orchestrationDir, rootLeaseId, "mailbox.sqlite");
+/** Single shared orchestration mailbox for all root leases (indexed by `root_lease_id`). */
+export function mailboxDbPath(paths: HungryPaths): string {
+  return join(paths.orchestrationDir, "mailbox.sqlite");
 }
 
 export function tailLogPath(
@@ -37,10 +35,12 @@ export function tailLogPath(
 
 export class MailboxStore {
   private db: DatabaseSync;
+  private paths: HungryPaths | null;
 
-  constructor(dbPath: string) {
+  constructor(dbPath: string, paths: HungryPaths | null = null) {
     mkdirSync(join(dbPath, ".."), { recursive: true });
     this.db = new DatabaseSync(dbPath);
+    this.paths = paths;
     this.db.exec(`PRAGMA journal_mode = WAL;`);
     this.db.exec(`PRAGMA synchronous = NORMAL;`);
     this.db.exec(`PRAGMA busy_timeout = ${DEFAULT_BUSY_TIMEOUT_MS};`);
@@ -62,6 +62,9 @@ export class MailboxStore {
       .get() as { version: number } | undefined;
     if (!row) {
       this.applySchemaV2();
+      if (this.paths) {
+        this.importLegacyPerRootMailboxes(this.paths);
+      }
       this.db.prepare(`INSERT INTO schema_version (version) VALUES (?)`).run(
         SCHEMA_VERSION,
       );
@@ -69,6 +72,14 @@ export class MailboxStore {
     }
     if (row.version === 1) {
       this.migrateV1ToV2();
+      this.migrateV2ToV3();
+      this.db.prepare(`UPDATE schema_version SET version = ?`).run(
+        SCHEMA_VERSION,
+      );
+      return;
+    }
+    if (row.version === 2) {
+      this.migrateV2ToV3();
       this.db.prepare(`UPDATE schema_version SET version = ?`).run(
         SCHEMA_VERSION,
       );
@@ -78,6 +89,52 @@ export class MailboxStore {
       throw new Error(
         `Unsupported mailbox schema version ${row.version} (expected ${SCHEMA_VERSION})`,
       );
+    }
+  }
+
+  private migrateV2ToV3(): void {
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_messages_root ON messages (root_lease_id, created_at_ms);`,
+    );
+    if (this.paths) {
+      this.importLegacyPerRootMailboxes(this.paths);
+    }
+  }
+
+  /**
+   * One-time import from pre-v3 layout: `{orchestration}/{root}/mailbox.sqlite`.
+   */
+  private importLegacyPerRootMailboxes(paths: HungryPaths): void {
+    const globalPath = mailboxDbPath(paths);
+    const dir = paths.orchestrationDir;
+    if (!existsSync(dir)) return;
+
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      const legacyPath = join(dir, ent.name, "mailbox.sqlite");
+      if (legacyPath === globalPath || !existsSync(legacyPath)) continue;
+
+      const alias = `legacy_${ent.name.replace(/[^a-zA-Z0-9_]/g, "_")}`;
+      try {
+        const escaped = legacyPath.replace(/'/g, "''");
+        this.db.exec(`ATTACH DATABASE '${escaped}' AS ${alias}`);
+        this.db.exec(
+          `INSERT OR IGNORE INTO messages SELECT * FROM ${alias}.messages`,
+        );
+        this.db.exec(
+          `INSERT OR IGNORE INTO acks SELECT * FROM ${alias}.acks`,
+        );
+        this.db.exec(
+          `INSERT OR IGNORE INTO spawns SELECT * FROM ${alias}.spawns`,
+        );
+        this.db.exec(`DETACH DATABASE ${alias}`);
+      } catch {
+        try {
+          this.db.exec(`DETACH DATABASE ${alias}`);
+        } catch {
+          /* ignore */
+        }
+      }
     }
   }
 
@@ -122,6 +179,7 @@ export class MailboxStore {
         ended_at_ms INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_spawns_root ON spawns (root_lease_id);
+      CREATE INDEX IF NOT EXISTS idx_messages_root ON messages (root_lease_id, created_at_ms);
     `);
   }
 
@@ -399,10 +457,32 @@ export class MailboxStore {
     return row.n;
   }
 
-  vacuumOlderThan(cutoffMs: number): { messages: number; acks: number } {
-    const ids = this.db
-      .prepare(`SELECT id FROM messages WHERE created_at_ms < ?`)
-      .all(cutoffMs) as Array<{ id: string }>;
+  listRootLeaseIds(): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT root_lease_id AS id FROM (
+          SELECT root_lease_id FROM messages
+          UNION
+          SELECT root_lease_id FROM spawns
+        ) ORDER BY root_lease_id`,
+      )
+      .all() as Array<{ id: string }>;
+    return rows.map((r) => r.id);
+  }
+
+  vacuumOlderThan(
+    cutoffMs: number,
+    rootLeaseId?: string,
+  ): { messages: number; acks: number } {
+    const ids = rootLeaseId
+      ? (this.db
+          .prepare(
+            `SELECT id FROM messages WHERE created_at_ms < ? AND root_lease_id = ?`,
+          )
+          .all(cutoffMs, rootLeaseId) as Array<{ id: string }>)
+      : (this.db
+          .prepare(`SELECT id FROM messages WHERE created_at_ms < ?`)
+          .all(cutoffMs) as Array<{ id: string }>);
     if (ids.length === 0) {
       return { messages: 0, acks: 0 };
     }
@@ -412,9 +492,15 @@ export class MailboxStore {
         `DELETE FROM acks WHERE message_id IN (${placeholders})`,
       )
       .run(...ids.map((r) => r.id));
-    const msgDel = this.db
-      .prepare(`DELETE FROM messages WHERE created_at_ms < ?`)
-      .run(cutoffMs);
+    const msgDel = rootLeaseId
+      ? this.db
+          .prepare(
+            `DELETE FROM messages WHERE created_at_ms < ? AND root_lease_id = ?`,
+          )
+          .run(cutoffMs, rootLeaseId)
+      : this.db
+          .prepare(`DELETE FROM messages WHERE created_at_ms < ?`)
+          .run(cutoffMs);
     const messages = Number(msgDel.changes ?? 0);
     const acks = Number(ackDel.changes ?? 0);
     return { messages, acks };
@@ -427,11 +513,8 @@ export class MailboxStore {
   }
 }
 
-export function openMailbox(
-  paths: HungryPaths,
-  rootLeaseId: string,
-): MailboxStore {
-  return new MailboxStore(mailboxDbPath(paths, rootLeaseId));
+export function openMailbox(paths: HungryPaths): MailboxStore {
+  return new MailboxStore(mailboxDbPath(paths), paths);
 }
 
 export function defaultDeliverForKind(kind: MessageKind): DeliverMode {

@@ -49,7 +49,7 @@ test("mailbox insert, unread, ack, vacuum", () => {
   const tmp = mkdtempSync(join(tmpdir(), "ha-orch-"));
   const paths = makePaths(tmp);
   const root = "root-aaa";
-  const db = openMailbox(paths, root);
+  const db = openMailbox(paths);
   try {
     const msg = db.insertMessage({
       root_lease_id: root,
@@ -79,7 +79,35 @@ test("mailbox insert, unread, ack, vacuum", () => {
   } finally {
     db.close();
   }
-  assert.ok(mailboxDbPath(paths, root).includes("mailbox.sqlite"));
+  assert.equal(mailboxDbPath(paths), join(paths.orchestrationDir, "mailbox.sqlite"));
+});
+
+test("single mailbox.sqlite holds multiple root streams", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ha-orch-multi-"));
+  const paths = makePaths(tmp);
+  const db = openMailbox(paths);
+  try {
+    db.insertMessage({
+      root_lease_id: "root-one",
+      from_lease_id: "p1",
+      to_lease_id: "c1",
+      kind: "context",
+      deliver: "hook",
+      body: "a",
+    });
+    db.insertMessage({
+      root_lease_id: "root-two",
+      from_lease_id: "p2",
+      to_lease_id: "c2",
+      kind: "context",
+      deliver: "hook",
+      body: "b",
+    });
+    const roots = db.listRootLeaseIds();
+    assert.deepEqual(roots.sort(), ["root-one", "root-two"]);
+  } finally {
+    db.close();
+  }
 });
 
 test("root lease resolution and descendants", () => {
@@ -159,7 +187,7 @@ test("suspicion signals and status report", () => {
   });
   assert.equal(stale.suspicion, "heartbeat_stale");
 
-  const mailbox = openMailbox(paths, parent.lease_id);
+  const mailbox = openMailbox(paths);
   try {
     const report = buildMailboxStatusReport({
       store,
@@ -199,7 +227,7 @@ test("hook drain presents mail once", () => {
     worktree_path: tmp,
     grace_remaining: 3,
   });
-  const mailbox = openMailbox(paths, parent.lease_id);
+  const mailbox = openMailbox(paths);
   try {
     mailbox.insertMessage({
       root_lease_id: parent.lease_id,
@@ -213,7 +241,7 @@ test("hook drain presents mail once", () => {
     mailbox.close();
   }
 
-  process.env.HUNGRY_AGENTS_MAILBOX_DB = mailboxDbPath(paths, parent.lease_id);
+  process.env.HUNGRY_AGENTS_MAILBOX_DB = mailboxDbPath(paths);
   process.env.HUNGRY_AGENTS_ROOT_LEASE_ID = parent.lease_id;
   const first = drainMailboxForHook({
     leaseId: child.lease_id,

@@ -142,10 +142,10 @@ Telemetry, Scheduling & Debugging:
                                          Resume an unclaimed per-lease handoff
   mailbox send --to <lease> --body <text> [--kind nudge|context|...] [--json]
   mailbox post --body <text> [--kind status|result] [--outcome succeeded|failed|abandoned] [--json]
-  mailbox status [--root <lease-id>] [--json]  Child health, unread counts, suspicion signals
+  mailbox status [--root <lease-id>] [--all] [--json]  Child health (or global view with --all)
   mailbox tail --child <lease-id> [--lines N]   Fallback ring log when a backend provides one
   mailbox backends [--json]                   List terminal backends (add-ons optional)
-  mailbox vacuum --root <lease-id> [--older-than-days 90] [--no-compact]
+  mailbox vacuum [--root <lease-id>] [--older-than-days 90] [--no-compact]
   which <cli> [--tier <t>] [--json]      Show [shim] -> [account + env + args] -> [real binary]
   doctor [--json]                        Verify Node, config, JSON state dirs, PATH shims, and CLIs
   daemon [--once]                        Run periodic background probe loop
@@ -1830,15 +1830,40 @@ async function runCli(): Promise<void> {
         args: rawArgv.slice(2),
         options: {
           root: { type: "string" },
+          all: { type: "boolean", default: false },
           json: { type: "boolean", default: false },
         },
       });
       const res = runMailboxStatus(store, paths, {
         root_lease_id:
           typeof values.root === "string" ? values.root : undefined,
+        all: values.all === true,
       });
       if (values.json) {
         process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+      } else if (res.scope === "global") {
+        if (res.streams.length === 0) {
+          process.stdout.write(
+            `No orchestration streams in ${res.mailbox_db}.\n`,
+          );
+        } else {
+          for (const stream of res.streams) {
+            process.stdout.write(`## root ${stream.root_lease_id}\n`);
+            if (stream.children.length === 0) {
+              process.stdout.write("  (no child sessions)\n");
+              continue;
+            }
+            for (const c of stream.children) {
+              process.stdout.write(
+                `* ${c.child_lease_id.slice(0, 8)}… ${c.cli}/${c.tier}@${c.account_id} ` +
+                  `pid=${c.pid} alive=${c.process_alive} suspicion=${c.suspicion}\n` +
+                  `    unread→child=${c.unread_to_child} unread→parent=${c.unread_to_parent} ` +
+                  `result=${c.has_result} tail_fallback=${c.tail_available}\n` +
+                  `    ${c.suspicion_detail}\n`,
+              );
+            }
+          }
+        }
       } else if (res.children.length === 0) {
         process.stdout.write(`No child sessions under root ${res.root_lease_id}.\n`);
       } else {
@@ -1911,11 +1936,9 @@ async function runCli(): Promise<void> {
           json: { type: "boolean", default: false },
         },
       });
-      if (typeof values.root !== "string") {
-        throw new Error(`mailbox vacuum requires --root <lease-id>`);
-      }
       const res = runMailboxVacuum(paths, {
-        root_lease_id: values.root,
+        root_lease_id:
+          typeof values.root === "string" ? values.root : undefined,
         older_than_days: values["older-than-days"]
           ? Number(values["older-than-days"])
           : undefined,

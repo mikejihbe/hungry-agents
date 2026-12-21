@@ -209,7 +209,7 @@ export async function runSpawn(
   }
 
   const spawnId = randomUUID();
-  const mailbox = openMailbox(paths, rootLeaseId);
+  const mailbox = openMailbox(paths);
   try {
     const spawnSeq = mailbox.nextSpawnSeq(rootLeaseId);
     mailbox.upsertSpawn({

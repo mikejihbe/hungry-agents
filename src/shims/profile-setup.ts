@@ -416,7 +416,7 @@ export function prepareSessionLaunchConfig(params: {
   if (params.lease.parent_lease_id) {
     env.HUNGRY_AGENTS_PARENT_LEASE_ID = params.lease.parent_lease_id;
   }
-  env.HUNGRY_AGENTS_MAILBOX_DB = mailboxDbPath(params.paths, rootLeaseId);
+  env.HUNGRY_AGENTS_MAILBOX_DB = mailboxDbPath(params.paths);
 
   const injectedArgs: string[] = [...params.account.extra_args];
   const cli = params.account.cli;

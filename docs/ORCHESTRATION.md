@@ -58,19 +58,25 @@ Spawn records store `terminal_backend` + opaque `backend_handle_json`. Vendor fi
 
 ## Storage
 
-`{stateDir}/orchestration/{root_lease_id}/mailbox.sqlite`
+One shared database for all orchestration workstreams:
 
-Env: `HUNGRY_AGENTS_ROOT_LEASE_ID`, `HUNGRY_AGENTS_PARENT_LEASE_ID`, `HUNGRY_AGENTS_MAILBOX_DB`.
+`{stateDir}/orchestration/mailbox.sqlite`
+
+Every row is keyed by `root_lease_id` (indexed). Per-root supervisor state (pid file, tails) still lives under `{stateDir}/orchestration/{root_lease_id}/`.
+
+Opening the global DB imports legacy per-root `mailbox.sqlite` files (pre-v3 layout) once.
+
+Env: `HUNGRY_AGENTS_ROOT_LEASE_ID`, `HUNGRY_AGENTS_PARENT_LEASE_ID`, `HUNGRY_AGENTS_MAILBOX_DB` (path to the shared DB).
 
 ## CLI
 
 ```bash
 hungry-agents mailbox send --to <child> --body "…" [--kind context|nudge]
 hungry-agents mailbox post --body "…" [--kind status|result] [--outcome …]
-hungry-agents mailbox status [--root <lease>] [--json]
+hungry-agents mailbox status [--root <lease>] [--all] [--json]
 hungry-agents mailbox backends [--json]
 hungry-agents mailbox tail --child <lease>   # fallback ring log only
-hungry-agents mailbox vacuum --root <lease> [--no-compact]
+hungry-agents mailbox vacuum [--root <lease>] [--no-compact]
 hungry-agents spawn --tier medium --prompt "…" [--detach] [--terminal-backend hooks_only]
 ```
 

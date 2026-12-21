@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { HungryPaths } from "../paths.js";
 import { FsStateStore, isProcessAlive } from "../state/fs-store.js";
 import { LeaseRecord } from "../types.js";
-import { MailboxStore, tailLogPath } from "./db.js";
+import { MailboxStore, mailboxDbPath, tailLogPath } from "./db.js";
 import { listDescendantLeases, resolveRootLeaseId } from "./root-lease.js";
 import { ChildSessionStatus, SuspicionLevel } from "./types.js";
 
@@ -152,6 +152,11 @@ export function buildChildStatus(input: {
   };
 }
 
+export type MailboxStatusStream = {
+  root_lease_id: string;
+  children: ChildSessionStatus[];
+};
+
 export function buildMailboxStatusReport(input: {
   store: FsStateStore;
   paths: HungryPaths;
@@ -160,10 +165,7 @@ export function buildMailboxStatusReport(input: {
   parent_lease_id_for_unread: string;
   now_ms?: number;
   thresholds?: StatusThresholds;
-}): {
-  root_lease_id: string;
-  children: ChildSessionStatus[];
-} {
+}): MailboxStatusStream {
   const descendants = listDescendantLeases(input.store, input.root_lease_id);
   const children = descendants.map((lease) =>
     buildChildStatus({
@@ -180,6 +182,36 @@ export function buildMailboxStatusReport(input: {
   return { root_lease_id: input.root_lease_id, children };
 }
 
+export function buildGlobalMailboxStatusReport(input: {
+  store: FsStateStore;
+  paths: HungryPaths;
+  mailbox: MailboxStore;
+  now_ms?: number;
+  thresholds?: StatusThresholds;
+}): {
+  scope: "global";
+  mailbox_db: string;
+  streams: MailboxStatusStream[];
+} {
+  const roots = input.mailbox.listRootLeaseIds();
+  const streams = roots.map((root) =>
+    buildMailboxStatusReport({
+      store: input.store,
+      paths: input.paths,
+      mailbox: input.mailbox,
+      root_lease_id: root,
+      parent_lease_id_for_unread: root,
+      now_ms: input.now_ms,
+      thresholds: input.thresholds,
+    }),
+  );
+  return {
+    scope: "global",
+    mailbox_db: mailboxDbPath(input.paths),
+    streams,
+  };
+}
+
 export function resolveMailboxContext(
   store: FsStateStore,
   actorLeaseId: string | null,
@@ -194,7 +226,7 @@ export function resolveMailboxContext(
   }
   if (!actorLeaseId) {
     throw new Error(
-      "Set HUNGRY_AGENTS_LEASE_ID or pass --root <lease-id> for mailbox commands",
+      "Set HUNGRY_AGENTS_LEASE_ID, pass --root <lease-id>, or use mailbox status --all",
     );
   }
   const root = resolveRootLeaseId(store, actorLeaseId);

@@ -9,6 +9,7 @@ import {
 } from "./db.js";
 import { leasesOnPath, resolveRootLeaseId } from "./root-lease.js";
 import {
+  buildGlobalMailboxStatusReport,
   buildMailboxStatusReport,
   resolveMailboxContext,
 } from "./status.js";
@@ -68,7 +69,7 @@ export async function runMailboxSend(
     metadata = JSON.parse(opts.metadata_json) as Record<string, unknown>;
   }
 
-  const mailbox = openMailbox(paths, root);
+  const mailbox = openMailbox(paths);
   try {
     const row = mailbox.insertMessage({
       root_lease_id: root,
@@ -150,7 +151,7 @@ export function runMailboxPost(
   }
   if (opts.outcome) metadata.outcome = opts.outcome;
 
-  const mailbox = openMailbox(paths, root);
+  const mailbox = openMailbox(paths);
   try {
     const spawn = mailbox.getSpawnByChild(from);
     if (opts.spawn_id) metadata.spawn_id = opts.spawn_id;
@@ -173,23 +174,31 @@ export function runMailboxPost(
 export function runMailboxStatus(
   store: FsStateStore,
   paths: HungryPaths,
-  opts: { root_lease_id?: string; actor_lease_id?: string },
+  opts: {
+    root_lease_id?: string;
+    actor_lease_id?: string;
+    all?: boolean;
+  },
 ) {
-  const ctx = resolveMailboxContext(
-    store,
-    opts.actor_lease_id ?? process.env.HUNGRY_AGENTS_LEASE_ID ?? null,
-    opts.root_lease_id ?? null,
-  );
-  const parentForUnread = ctx.actor_lease_id ?? ctx.root_lease_id;
-  const mailbox = openMailbox(paths, ctx.root_lease_id);
+  const mailbox = openMailbox(paths);
   try {
-    return buildMailboxStatusReport({
+    if (opts.all) {
+      return buildGlobalMailboxStatusReport({ store, paths, mailbox });
+    }
+    const ctx = resolveMailboxContext(
+      store,
+      opts.actor_lease_id ?? process.env.HUNGRY_AGENTS_LEASE_ID ?? null,
+      opts.root_lease_id ?? null,
+    );
+    const parentForUnread = ctx.actor_lease_id ?? ctx.root_lease_id;
+    const stream = buildMailboxStatusReport({
       store,
       paths,
       mailbox,
       root_lease_id: ctx.root_lease_id,
       parent_lease_id_for_unread: parentForUnread,
     });
+    return { scope: "root" as const, ...stream };
   } finally {
     mailbox.close();
   }
@@ -211,7 +220,7 @@ export function runMailboxTail(
       throw new Error("Could not resolve root lease for child");
     })();
 
-  const mailbox = openMailbox(paths, root);
+  const mailbox = openMailbox(paths);
   let path: string | null;
   try {
     const spawn = mailbox.getSpawnByChild(opts.child_lease_id);
@@ -242,16 +251,16 @@ export function runMailboxTail(
 export function runMailboxVacuum(
   paths: HungryPaths,
   opts: {
-    root_lease_id: string;
+    root_lease_id?: string;
     older_than_days?: number;
     compact?: boolean;
   },
 ): { messages: number; acks: number; cutoff_ms: number; compacted: boolean } {
   const days = opts.older_than_days ?? 90;
   const cutoff = Date.now() - days * 24 * 3600 * 1000;
-  const mailbox = openMailbox(paths, opts.root_lease_id);
+  const mailbox = openMailbox(paths);
   try {
-    const result = mailbox.vacuumOlderThan(cutoff);
+    const result = mailbox.vacuumOlderThan(cutoff, opts.root_lease_id);
     const shouldCompact = opts.compact !== false;
     if (shouldCompact && (result.messages > 0 || result.acks > 0)) {
       mailbox.compactStore();

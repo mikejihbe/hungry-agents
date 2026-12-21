@@ -38,14 +38,17 @@ function openMailboxForLease(
     resolveRootLeaseId(store, leaseId);
   if (!root) return null;
 
-  if (envDb && existsSync(envDb)) {
-    return { root, mailbox: new MailboxStore(envDb) };
-  }
-  const dbPath = mailboxDbPath(paths, root);
+  const dbPath =
+    envDb && existsSync(envDb) ? envDb : mailboxDbPath(paths);
   if (!existsSync(dbPath)) {
     return null;
   }
-  return { root, mailbox: openMailbox(paths, root) };
+  return {
+    root,
+    mailbox: dbPath === mailboxDbPath(paths)
+      ? openMailbox(paths)
+      : new MailboxStore(dbPath, paths),
+  };
 }
 
 /**
