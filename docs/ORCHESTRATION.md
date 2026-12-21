@@ -1,93 +1,70 @@
 # Orchestration (spawn + IPC)
 
-Hungry Agents adds **quota-routed multi-session IPC**: parent and child agents on different leases exchange typed mail without poll loops. Task DAGs stay **out of scope** (Beads, Orca tasks, etc.).
+Quota-routed **parent and child agent sessions** coordinate through a shared SQLite store, CLI, hooks, and MCP. Every row is scoped by `root_lease_id` so you can see all workstreams in one place.
 
-## Core vs optional
+## Architecture
 
 ```text
 ┌──────────────────────────────────────────────┐
-│  CORE (no Rex, no Orca, no multiplexer)      │
-│  SQLite mailbox · hooks drain · mailbox CLI   │
-│  · MCP · status heuristics · default hooks_only │
+│  hooks_only (default)                         │
+│  agents.sqlite · mailbox CLI · hook drain     │
+│  · MCP · spawn registry · status heuristics   │
 └──────────────────────────────────────────────┘
                       │
-          optional TerminalBackend add-ons
+          optional TerminalBackend plugins
                       ▼
-   internal │ rex │ cmux │ orca │ …
-   (PTY / pane / wake / tail fallback)
+   rex │ cmux │ orca │ internal (stacked PR) …
 ```
 
-**You can run and validate the full IPC story with `hooks_only` only** — children started like any normal `claude`/`dispatch` session; parent uses `mailbox send` / `post` and reads replies on the next hook.
+Terminal plugins are documented in [TERMINAL-BACKENDS.md](TERMINAL-BACKENDS.md).
 
-See [TERMINAL-BACKENDS.md](TERMINAL-BACKENDS.md) for the add-on contract. Rex is **deferred** until core behavior is proven.
+## How sessions talk
 
-## Problems this layer solves
+| Mechanism | Role |
+|-----------|------|
+| **Messages** | Typed mail between leases (`context`, `nudge`, `status`, `result`, …) in `agents.sqlite` |
+| **Hooks** | Unread mail becomes `[hungry-agents overseer]` context on the next hook event |
+| **Spawn** | New shimmed CLI process on a routed account (`spawn` / MCP `spawn_child`) |
+| **Leases** | JSON lease records under state dir (account, tier, parent link, heartbeat) |
 
-| Problem | Why quotas alone are not enough |
-|---------|----------------------------------|
-| Sub-work on another account | Routing happens at **process launch**; in-process subagents keep the parent lease. |
-| Parent needs child progress | Without IPC, the parent re-reads git or waits in silence. |
-| Stuck children | Mail on disk does not wake a TUI at a prompt — that needs an **optional** backend nudge. |
-| Operator visibility | `mailbox status` aggregates heartbeat, IPC, liveness, optional activity telemetry. |
+Routing always happens at **new process launch**. In-process host subagents stay on the parent lease.
 
-## Design principles
+## Continuation and another account
 
-### SQLite mailbox, not JSONL
+`agents.sqlite` holds **coordination data** (messages, acks, spawn metadata). It does **not** store full CLI transcripts or replayable session state.
 
-Unread queries, concurrent writers, and append-only acks. `node:sqlite` (Node ≥ 22), WAL, 90-day vacuum + SQLite `VACUUM` when rows are deleted (`mailbox vacuum`, pass `--no-compact` to skip reclaim).
+To move work to another account or harness:
 
-### Hooks drain mail — no poll turns
+1. **Same logical task, new process** — `hungry-agents dispatch` / `resume <lease-id>` with per-lease **handoff** markdown (`checkpoint_handoff` MCP, `$HUNGRY_AGENTS_HANDOFF_FILE`), plus git state.
+2. **Delegated sub-work** — `spawn` / `spawn_child` with a prompt and `mailbox send` for context; child posts `status` / `result` upward.
+3. **Operator view** — `mailbox status --all` across every `root_lease_id` in `agents.sqlite`.
 
-SessionStart / PreToolUse / PostToolUse / Stop: fast no-op if inbox empty; else one `[hungry-agents overseer]` block and `hook_presented` acks.
-
-### Wake is optional
-
-`kind: nudge` may request `pty_then_hook`, but **`hooks_only`** delivers via hook only. Terminal injection is implemented only when a **TerminalBackend** is available (`internal` or an add-on).
-
-### Terminal backends are plugins
-
-Spawn records store `terminal_backend` + opaque `backend_handle_json`. Vendor fields (Rex block ids, Orca dispatch handles, etc.) never leak into core logic.
-
-### Status is heuristic
-
-`suspicion` (`heartbeat_stale`, `zombie`, `idle_maybe_stuck`, …) guides humans and nudges — not automatic kill. Optional `activity_state` comes from a backend when present.
-
-### Tail is fallback only
-
-`mailbox tail` reads a supervisor ring file when `tail_log_path` exists. Otherwise use your terminal UI; add-ons may implement `readTail` later.
+There is no built-in “read entire session and hot-swap account in place” today; that would require harness-specific transcript capture (out of scope for this layer).
 
 ## Storage
 
-One shared database for all orchestration workstreams:
+`{stateDir}/orchestration/agents.sqlite`
 
-`{stateDir}/orchestration/mailbox.sqlite`
+Tables: `messages`, `acks`, `spawns`. Indexes on `to_lease_id` and `root_lease_id`. WAL mode; `mailbox vacuum` prunes aged rows and can compact the file.
 
-Every row is keyed by `root_lease_id` (indexed). Per-root supervisor state (pid file, tails) still lives under `{stateDir}/orchestration/{root_lease_id}/`.
+Per-root supervisor artifacts (pid file, tail logs) live under `{stateDir}/orchestration/{root_lease_id}/`.
 
-Opening the global DB imports legacy per-root `mailbox.sqlite` files (pre-v3 layout) once.
-
-Env: `HUNGRY_AGENTS_ROOT_LEASE_ID`, `HUNGRY_AGENTS_PARENT_LEASE_ID`, `HUNGRY_AGENTS_MAILBOX_DB` (path to the shared DB).
+**Env:** `HUNGRY_AGENTS_ROOT_LEASE_ID`, `HUNGRY_AGENTS_PARENT_LEASE_ID`, `HUNGRY_AGENTS_AGENTS_DB`.
 
 ## CLI
 
 ```bash
+hungry-agents spawn --tier medium --prompt "…" [--detach]
 hungry-agents mailbox send --to <child> --body "…" [--kind context|nudge]
 hungry-agents mailbox post --body "…" [--kind status|result] [--outcome …]
 hungry-agents mailbox status [--root <lease>] [--all] [--json]
-hungry-agents mailbox backends [--json]
-hungry-agents mailbox tail --child <lease>   # fallback ring log only
+hungry-agents mailbox tail --child <lease>
 hungry-agents mailbox vacuum [--root <lease>] [--no-compact]
-hungry-agents spawn --tier medium --prompt "…" [--detach] [--terminal-backend hooks_only]
+hungry-agents mailbox backends [--json]
 ```
 
-MCP: `post_to_parent`, `send_to_child`, `children_status`, `spawn_child`.
+**MCP:** `spawn_child`, `post_to_parent`, `send_to_child`, `children_status`.
 
-## Roadmap
+## Status heuristics
 
-| Phase | Scope |
-|-------|--------|
-| **1–2** | SQLite, CLI, status, hooks, MCP, docs — **hooks_only complete path** |
-| **3** | `spawn`, `supervise`, spawn registry, nudge deliver hook + terminal attempt |
-| **3b** | Internal PTY wake via supervisor — **stacked PR** on spawn/IPC (#6) |
-| **4** | Optional add-on packages (Rex, cmux, Orca, …) via `registerTerminalBackend` |
-| **5** | `mailbox wait` for `result` (blocking parent scripts without poll loops) |
+`mailbox status` reports per-child `suspicion` (`heartbeat_stale`, `zombie`, `idle_maybe_stuck`, `ipc_stale`, …), unread counts, and optional tail availability. These guide nudges and human attention; they do not auto-kill processes.

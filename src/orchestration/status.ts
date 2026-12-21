@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { HungryPaths } from "../paths.js";
 import { FsStateStore, isProcessAlive } from "../state/fs-store.js";
 import { LeaseRecord } from "../types.js";
-import { MailboxStore, mailboxDbPath, tailLogPath } from "./db.js";
+import { AgentsStore, agentsDbPath, tailLogPath } from "./db.js";
 import { listDescendantLeases, resolveRootLeaseId } from "./root-lease.js";
 import { ChildSessionStatus, SuspicionLevel } from "./types.js";
 
@@ -88,7 +88,7 @@ export function evaluateChildSuspicion(input: {
 export function buildChildStatus(input: {
   lease: LeaseRecord;
   parent_lease_id: string | null;
-  mailbox: MailboxStore;
+  mailbox: AgentsStore;
   paths: HungryPaths;
   root_lease_id: string;
   parent_lease_id_for_unread: string;
@@ -160,7 +160,7 @@ export type MailboxStatusStream = {
 export function buildMailboxStatusReport(input: {
   store: FsStateStore;
   paths: HungryPaths;
-  mailbox: MailboxStore;
+  mailbox: AgentsStore;
   root_lease_id: string;
   parent_lease_id_for_unread: string;
   now_ms?: number;
@@ -185,12 +185,12 @@ export function buildMailboxStatusReport(input: {
 export function buildGlobalMailboxStatusReport(input: {
   store: FsStateStore;
   paths: HungryPaths;
-  mailbox: MailboxStore;
+  mailbox: AgentsStore;
   now_ms?: number;
   thresholds?: StatusThresholds;
 }): {
   scope: "global";
-  mailbox_db: string;
+  agents_db: string;
   streams: MailboxStatusStream[];
 } {
   const roots = input.mailbox.listRootLeaseIds();
@@ -207,7 +207,7 @@ export function buildGlobalMailboxStatusReport(input: {
   );
   return {
     scope: "global",
-    mailbox_db: mailboxDbPath(input.paths),
+    agents_db: agentsDbPath(input.paths),
     streams,
   };
 }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { resolveHungryPaths } from "../src/paths.js";
-import { mailboxDbPath, openMailbox } from "../src/orchestration/db.js";
+import { agentsDbPath, openAgentsStore } from "../src/orchestration/db.js";
 import {
   listDescendantLeases,
   resolveRootLeaseId,
@@ -49,7 +49,7 @@ test("mailbox insert, unread, ack, vacuum", () => {
   const tmp = mkdtempSync(join(tmpdir(), "ha-orch-"));
   const paths = makePaths(tmp);
   const root = "root-aaa";
-  const db = openMailbox(paths);
+  const db = openAgentsStore(paths);
   try {
     const msg = db.insertMessage({
       root_lease_id: root,
@@ -79,13 +79,13 @@ test("mailbox insert, unread, ack, vacuum", () => {
   } finally {
     db.close();
   }
-  assert.equal(mailboxDbPath(paths), join(paths.orchestrationDir, "mailbox.sqlite"));
+  assert.equal(agentsDbPath(paths), join(paths.orchestrationDir, "agents.sqlite"));
 });
 
-test("single mailbox.sqlite holds multiple root streams", () => {
+test("agents.sqlite holds multiple root streams", () => {
   const tmp = mkdtempSync(join(tmpdir(), "ha-orch-multi-"));
   const paths = makePaths(tmp);
-  const db = openMailbox(paths);
+  const db = openAgentsStore(paths);
   try {
     db.insertMessage({
       root_lease_id: "root-one",
@@ -187,7 +187,7 @@ test("suspicion signals and status report", () => {
   });
   assert.equal(stale.suspicion, "heartbeat_stale");
 
-  const mailbox = openMailbox(paths);
+  const mailbox = openAgentsStore(paths);
   try {
     const report = buildMailboxStatusReport({
       store,
@@ -227,7 +227,7 @@ test("hook drain presents mail once", () => {
     worktree_path: tmp,
     grace_remaining: 3,
   });
-  const mailbox = openMailbox(paths);
+  const mailbox = openAgentsStore(paths);
   try {
     mailbox.insertMessage({
       root_lease_id: parent.lease_id,
@@ -241,7 +241,7 @@ test("hook drain presents mail once", () => {
     mailbox.close();
   }
 
-  process.env.HUNGRY_AGENTS_MAILBOX_DB = mailboxDbPath(paths);
+  process.env.HUNGRY_AGENTS_AGENTS_DB = agentsDbPath(paths);
   process.env.HUNGRY_AGENTS_ROOT_LEASE_ID = parent.lease_id;
   const first = drainMailboxForHook({
     leaseId: child.lease_id,

@@ -142,7 +142,7 @@ Inside a running session, Hungry Agents exposes MCP tools for quota (`budget_sta
 
 ## Spawn and IPC (multi-session, no task DAG)
 
-When work should run on **another leased session** (different account or harness), use the **mailbox** under a shared orchestration root — not in-process subagents. Messages live in SQLite per root lease; **hooks** deliver unread mail into `additionalContext` so agents do not poll in a loop. This works **without Rex, Orca, or any multiplexer** (`hooks_only` is the default). Optional [terminal backends](docs/TERMINAL-BACKENDS.md) add pane/PTY wake and tail fallback later. `mailbox status` reports suspicion heuristics; `mailbox tail` is only when a backend writes a ring log.
+When work should run on **another leased session** (different account or harness), use **spawn + mailbox** — not in-process subagents. All workstreams share `{stateDir}/orchestration/agents.sqlite` (indexed by `root_lease_id`); **hooks** deliver unread mail into `additionalContext`. Default is `hooks_only` (no multiplexer). Optional [terminal backends](docs/TERMINAL-BACKENDS.md) add PTY wake later. `mailbox status --all` is the global operator view. Continuation on another account uses **handoff + resume/dispatch**, not replay from `agents.sqlite` — see [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md).
 
 ```bash
 hungry-agents spawn --tier medium --prompt "Implement X" --detach   # parent lease in env

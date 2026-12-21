@@ -8,7 +8,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HungryPaths, toSafeFileSlug } from "../paths.js";
-import { mailboxDbPath } from "../orchestration/db.js";
+import { agentsDbPath } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { AccountSpec, LeaseRecord, ModelTierSpec } from "../types.js";
@@ -416,7 +416,7 @@ export function prepareSessionLaunchConfig(params: {
   if (params.lease.parent_lease_id) {
     env.HUNGRY_AGENTS_PARENT_LEASE_ID = params.lease.parent_lease_id;
   }
-  env.HUNGRY_AGENTS_MAILBOX_DB = mailboxDbPath(params.paths);
+  env.HUNGRY_AGENTS_AGENTS_DB = agentsDbPath(params.paths);
 
   const injectedArgs: string[] = [...params.account.extra_args];
   const cli = params.account.cli;

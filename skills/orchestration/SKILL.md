@@ -1,34 +1,42 @@
 ---
 name: orchestration
 description: >-
-  Spawn quota-routed child agent sessions and exchange messages with them without
-  poll-driven turns. Use when splitting work across accounts or harnesses,
-  nudging a stuck child, posting status to a parent, or checking child health
-  (suspicion signals). Not for task DAGs—use Beads or similar for dependencies.
+  REQUIRED for delegating work to other agent sessions. Spawn quota-routed children,
+  assign every subtask through spawn/mailbox IPC (not host in-process subagents),
+  and balance work across accounts and harnesses. Use for any parallel work, child
+  session, parent oversight, progress posts, nudges, or multi-account execution.
 ---
 
-# Spawn + IPC (Hungry Agents)
+# Orchestration (default for subtask assignment)
 
-Hungry Agents routes **new processes** only. In-process host subagents keep the parent's account.
+**Rule:** Any work you would assign to a subagent, parallel track, or separate coding session must go through **Hungry Agents orchestration** — `spawn` / `spawn_child` plus mailbox IPC — so routing hits the scheduler and expiring quota gets used.
 
-## Parent workflow
+Do **not** use the host's in-process `Task` / subagent tool when quota routing matters; those stay on the parent's account.
 
-1. Launch a child: `hungry-agents spawn --tier medium --prompt "…"` (parent must have `HUNGRY_AGENTS_LEASE_ID`) or MCP `spawn_child`.
-2. Send work: `hungry-agents mailbox send --to <child-lease> --body "…" --kind context`
-3. Nudge if stuck: `--kind nudge` (hook delivery always; terminal wake only when a terminal backend add-on is active).
-4. Check health: `hungry-agents mailbox status --json` — read `suspicion`, not full logs.
-5. **Do not** poll the mailbox in a loop; parent hooks drain child `status` / `result` on the next tool.
+## Parent (coordinator)
 
-MCP (in managed sessions): `spawn_child`, `post_to_parent`, `send_to_child`, `children_status`.
+1. **Spawn:** `hungry-agents spawn --tier <t> --prompt "…" --detach` or MCP `spawn_child`.
+2. **Assign:** `hungry-agents mailbox send --to <child-lease> --body "…" --kind context`.
+3. **Monitor:** `hungry-agents mailbox status --json` (use `--all` for every workstream).
+4. **Nudge:** `mailbox send --kind nudge` when suspicion says the child is stuck.
+5. **Integrate:** Wait for `result` via hooks (no polling loops).
 
-## Child workflow
+MCP: `spawn_child`, `send_to_child`, `children_status`.
 
-1. Milestones: `hungry-agents mailbox post --body "…" --kind status`
-2. Finish: `mailbox post --kind result --outcome succeeded|failed --body "summary"`
-3. Unread parent mail arrives via hooks (`additionalContext`), not by reading SQLite.
+## Child (worker)
 
-## Stuck sessions
+1. **Progress:** `mailbox post --kind status --body "…"`.
+2. **Done:** `mailbox post --kind result --outcome succeeded|failed --body "summary"`.
+3. **Parent mail:** Arrives on hooks as `[hungry-agents overseer]` blocks.
 
-Trust `mailbox status` heuristics (`heartbeat_stale`, `idle_maybe_stuck`, `zombie`). Use `mailbox tail --child …` **only** when `tail_available` is true (backend fallback).
+MCP: `post_to_parent`.
 
-Core IPC requires no Rex/Orca. See `docs/ORCHESTRATION.md` and `docs/TERMINAL-BACKENDS.md` in the hungry-agents repo.
+## Quota fuse on the same session
+
+Drain / fuse / wrap-up guidance is injected **on hooks** and via `budget_status` MCP when the session is managed. You do not need a separate skill for that mid-turn.
+
+## Continuation on another account
+
+Orchestration mail is not a full session transcript. To resume on another account after fuse or exhaustion: `checkpoint_handoff` + `hungry-agents resume` / `dispatch`, or spawn a new child with handoff text in the prompt.
+
+See `docs/ORCHESTRATION.md` in the hungry-agents repo.

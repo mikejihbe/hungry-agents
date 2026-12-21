@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
-import { MailboxStore, mailboxDbPath, openMailbox } from "./db.js";
+import { AgentsStore, agentsDbPath, openAgentsStore } from "./db.js";
 import { resolveRootLeaseId } from "./root-lease.js";
 import { MessageRow } from "./types.js";
 
@@ -31,23 +31,24 @@ function openMailboxForLease(
   store: FsStateStore,
   paths: HungryPaths,
   leaseId: string,
-): { root: string; mailbox: MailboxStore } | null {
-  const envDb = process.env.HUNGRY_AGENTS_MAILBOX_DB;
+): { root: string; mailbox: AgentsStore } | null {
+  const envDb = process.env.HUNGRY_AGENTS_AGENTS_DB;
   const root =
     process.env.HUNGRY_AGENTS_ROOT_LEASE_ID ??
     resolveRootLeaseId(store, leaseId);
   if (!root) return null;
 
   const dbPath =
-    envDb && existsSync(envDb) ? envDb : mailboxDbPath(paths);
+    envDb && existsSync(envDb) ? envDb : agentsDbPath(paths);
   if (!existsSync(dbPath)) {
     return null;
   }
   return {
     root,
-    mailbox: dbPath === mailboxDbPath(paths)
-      ? openMailbox(paths)
-      : new MailboxStore(dbPath, paths),
+    mailbox:
+      dbPath === agentsDbPath(paths)
+        ? openAgentsStore(paths)
+        : new AgentsStore(dbPath),
   };
 }
 

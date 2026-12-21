@@ -1,45 +1,36 @@
 ---
 name: quota-dispatch
 description: >-
-  Route and dispatch coding tasks across multiple accounts and agent CLIs
-  (Claude Code, Grok Build, Antigravity, Cursor, and local OpenCode/oMLX) within
-  session and weekly quota corridors without hitting paid overages. Use when
-  selecting which agent CLI or capability tier (max, high, medium, low) should
-  run a task, when spawning a new quota-routed session for sub-work, or when
-  rolling a task over after a quota drain/fuse handoff.
+  Pick capability tier and account for a new agent CLI session (max/high/medium/low
+  across claude, grok, agy, cursor, opencode). Use when choosing tier or account
+  before dispatch/spawn, or when explaining scheduler routing — not for subtask
+  delegation (use the orchestration skill).
 ---
 
-# Quota-Paced Agent Dispatch (`hungry-agents`)
+# Quota-paced routing (`hungry-agents`)
 
-`hungry-agents` enforces configurable session and weekly pace corridors, hard 90% overage ceilings, cache-warmth stickiness, and 4-tier capability routing (`max`, `high`, `medium`, `low`) across `claude`, `grok`, `agy`, `cursor`, and `opencode`.
+`hungry-agents` enforces session/weekly pace corridors, fuse handoffs, and tier routing across registered accounts.
 
-## Capability Tiers
+## Capability tiers
 
 | Tier | When to Use | Default Routing |
 | :--- | :--- | :--- |
-| `max` | Problem definition, thorny architecture, root-cause synthesis | Cloud apex (`claude-fable` / `grok-4.7` high / `agy` max / `cursor` grok-4.7-xhigh) |
-| `high` | Spec writing, PR reviews, subtle multi-file refactors | Cloud high (`opus` / `grok-4.7` / `agy` high / `cursor` grok-4.7-high) |
-| `medium` | Standard feature implementation and bug fixes | Cloud medium (`sonnet` / `composer-2.5`) with automatic overflow to local `opencode` |
-| `low` | Repo mapping, test triage, docs, lint cleanup, handoff prep | Local `opencode` (`Qwen3.5-122B`) primary, fast cloud overflow |
+| `max` | Problem definition, thorny architecture, root-cause synthesis | Cloud apex (Fable / Grok 4.7 high / agy max / Cursor Grok xhigh) |
+| `high` | Spec writing, PR reviews, subtle multi-file refactors | Cloud high |
+| `medium` | Standard feature implementation and bug fixes | Sonnet / Composer with local overflow |
+| `low` | Repo mapping, test triage, docs, lint cleanup | Local OpenCode primary |
 
-Cursor runs Grok 4.7 at max/high and Composer 2.5 at medium/low, all drawn from Cursor's first-party pool; cursor usage is polled live from Cursor's dashboard endpoint using the token `cursor-agent` already holds. If you override a cursor tier to a named non-first-party model, rebind its windows to `billing-cycle,billing-cycle-api`.
+Cursor usage is polled from the dashboard token `cursor-agent` already holds. Override tiers with `hungry-agents account model` when using named non-first-party models.
 
-## Dispatching Work
-
-Query the scheduler, then start a **new** session (routing happens at process launch, not inside in-process subagents):
+## Start a routed session
 
 ```bash
 hungry-agents pick --tier medium --json
 hungry-agents dispatch --tier medium --prompt "Implement feature X and run tests"
 ```
 
-For sub-tasks that should use a different account or harness, prefer `dispatch` or an explicit shell launch on the shimmed CLI after `pick`, not the host's built-in `Task` / subagent tool if quota routing matters.
+**Subtasks and parallel workers:** use the **orchestration** skill (`spawn` / mailbox), not in-process subagents.
 
-## Handling Quota Drain Warnings Inside an Active Session
+## Fuse and drain inside a session
 
-When your session crosses `warn_watermark` (85%), `hungry-agents` injects a drain notice (or call the `budget_status` MCP tool anytime):
-
-1. Finish your current atomic file edit; do not start new sub-tasks or spawn subagents.
-2. Stage/commit or stash cleanly (`git status`, `git add`, `git commit`).
-3. Call the `checkpoint_handoff` MCP tool (or write to `$HUNGRY_AGENTS_HANDOFF_FILE`) summarizing the goal, completed edits, test output, and exact next step. Each lease gets its own isolated handoff file (`handoffs/<lease-id>.md`), keeping the git worktree clean and preventing concurrent session collisions.
-4. End your turn cleanly so the next healthy account resumes from your lease handoff via `hungry-agents resume` or `dispatch`.
+Managed sessions receive wrap-up / drain context from **hooks** and the `budget_status` / `checkpoint_handoff` MCP tools when limits approach. No separate skill text is required for quota warnings — respond when the hook or MCP tells you to hand off.
