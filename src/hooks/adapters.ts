@@ -1,4 +1,4 @@
-import { HookVerdict, NormalizedHookInput } from "../scheduler/fuse.js";
+import { HookVerdict, NormalizedHookInput } from "../scheduler/fuse-types.js";
 
 export type HookHarness = "claude" | "grok" | "agy";
 

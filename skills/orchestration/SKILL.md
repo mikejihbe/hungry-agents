@@ -46,6 +46,17 @@ MCP: `send_to_child`, `children_status`.
 
 MCP: `post_to_parent`.
 
+## Optional PTY nudge (`internal` backend)
+
+Default is hook-only IPC. When a child TUI needs a terminal wake:
+
+```bash
+hungry-agents spawn --tier <t> --prompt "…" --detach --terminal-backend internal
+hungry-agents agents send --to <child> --kind nudge --body "…"
+```
+
+`spawn` can start the per-root supervisor automatically; long-running roots may also use `hungry-agents supervise --root-lease <root>`.
+
 ## Fuse and quota drain
 
 When this session is lease-managed, wrap-up and fuse guidance arrives **just-in-time** from hooks and MCP (`budget_status`, `checkpoint_handoff`). Respond when told to hand off.

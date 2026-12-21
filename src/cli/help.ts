@@ -1,0 +1,109 @@
+// CLI help text and shared parse/format helpers.
+import { execFileSync } from "node:child_process";
+export const HELP_TEXT = `hungry-agents v0.4.0 — Quota-paced multi-account agent scheduler & CLI shim
+
+Usage:
+  hungry-agents <command> [options]
+
+Account Onboarding & Lifecycle (Zero Manual Config Editing):
+  login <cli> [name] [--no-overage | --allow-overage | --max-overage <usd>]
+                     [--tags work,personal] [--hard-limit <pct>]
+                     [--url <http-url>] [--api-key <key>] [--model <id>] [--concurrency <n>] [--register-only]
+        Sign in to an isolated profile (<cli> = claude|grok|agy|cursor|opencode), auto-discover
+        its quota windows & extra_usage status, and save it to config.toml.
+        (opencode auto-detects your local opencode.json endpoint; cursor shares
+        the machine-wide cursor-agent credentials rather than an isolated profile.)
+  logout <account> [--purge]             Remove an account from config (and delete auth dir with --purge)
+  install [--no-modify-path] [--daemon] [--clis a,b]
+                                         Install PATH shims, hooks, skill, and optional poller
+  uninstall [--purge-state] [--purge-profiles]
+                                         Cleanly remove shims, RC PATH block, and hooks
+
+CLI Policy & Window Configuration:
+  config [show] [--json]                 Print effective defaults, accounts, and XDG paths
+  config set <key> <value>               Set global policy (warn-at, fuse-at, abort-at, grace-calls,
+                                         default-tier, probe-interval, max-staleness, cache-ttl,
+                                         cache-bonus, auto-discover-windows, allow-no-verify,
+                                         untagged-project-policy, tagged-projects-require-tagged-accounts)
+  account set <account> [--enable|--disable] [--no-overage|--allow-overage] [--tags work,personal]
+                        [--max-overage <usd>] [--hard-limit <pct>] [--target <pct>] [--burst <pct>]
+                        [--concurrency <n>] [--url <http-url>]
+  project tags show [--json]             Show scheduling tags for cwd git repo (origin + sources)
+  project tags set <tags>                Write committed .hungry-agents.toml in repo root
+  project origin list [--json]           List global [[projects]] origin tag rules
+  project origin set <origin> --tags <t> Upsert global project tags by normalized git origin
+  project origin rm <origin>             Remove a global project origin rule
+  account window <account> <win-id> [--duration <5h|7d|...>] [--pacing none|corridor]
+                                    [--target <pct>] [--hard-limit <pct>] [--burst <pct>]
+                                    [--kind rolling|calendar] [--anchor <iso>] [--rm]
+  account model <account> --tier <max|high|medium|low> [--model <id>] [--effort <lvl>]
+                          [--role primary|overflow] [--turn-cost <pct>] [--windows a,b] [--rm]
+
+Telemetry, Scheduling & Debugging:
+  status | list [--json]                 Show live utilization, pace corridors, and active leases
+  probe [<account>] [--debug] [--json]   Poll live quotas (auto-discovers new windows)
+  set-quota <account> <win-id> <pct> [--resets-in <5h|7d|...>]
+                                         Manually record a quota reading (0..100%)
+  explain [--tier <t>] [--cli <c>] [--json]
+                                         Explain EDF scores, cache bonus, and disqualifications
+  pick [--tier <t>] [--cli <c>] [--json] Output top healthy account as JSON
+  dispatch [--tier <t>] [--cli <c>] [--prompt <text>] [--spec-file <path>] [--resume-lease <id>]
+                                         (no prompt: open an interactive session on the best account)
+                                         Dispatch work with automatic cross-account rollover
+  spawn [--tier <t>] [--cli <c>] [--prompt <text>] [--spec-file <path>] [--parent-lease <id>]
+        [--terminal-backend hooks_only|internal] [--detach] [--json]
+                                         Quota-routed child session under parent lease (orchestration)
+  supervise --root-lease <id>              Long-lived supervisor for a root lease (internal backend)
+  handoffs [--all] [--json]              List unclaimed per-lease rollover handoffs
+  resume [<lease-id>] [--tier <t>] [--cli <c>]
+                                         Resume an unclaimed per-lease handoff
+  agents send --to <lease> --body <text> [--kind nudge|context|...] [--json]
+  agents post --body <text> [--kind status|result] [--outcome succeeded|failed|abandoned] [--json]
+  agents status [--root <lease-id>] [--all] [--json]  Child health (or global view with --all)
+  agents tail --child <lease-id> [--lines N]   Fallback ring log when a backend provides one
+  agents backends [--json]                   List terminal backends (add-ons optional)
+  agents vacuum [--root <lease-id>] [--older-than-days 90] [--no-compact]
+  which <cli> [--tier <t>] [--json]      Show [shim] -> [account + env + args] -> [real binary]
+  doctor [--json]                        Verify Node, config, JSON state dirs, PATH shims, and CLIs
+  daemon [--once]                        Run periodic background probe loop
+`;
+
+export function formatHours(hours: number): string {
+  if (!Number.isFinite(hours) || hours < 0) return "?";
+  if (hours < 1) return `${Math.round(hours * 60)}m`;
+  if (hours < 48) return `${hours.toFixed(1)}h`;
+  return `${(hours / 24).toFixed(1)}d`;
+}
+
+export function pct(val: number): string {
+  return `${(val * 100).toFixed(1)}%`;
+}
+
+export function parseBoolValue(val: string, key: string): boolean {
+  const lower = val.trim().toLowerCase();
+  if (["true", "1", "on", "yes"].includes(lower)) return true;
+  if (["false", "0", "off", "no"].includes(lower)) return false;
+  throw new Error(`Invalid boolean "${val}" for ${key} (use on/off or true/false)`);
+}
+
+export function isCursorAgentAuthenticated(realBin: string): boolean {
+  try {
+    const out = execFileSync(realBin, ["status", "--format", "json"], {
+      encoding: "utf8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const parsed = JSON.parse(out) as { isAuthenticated?: boolean };
+    return parsed.isAuthenticated === true;
+  } catch {
+    return false;
+  }
+}
+
+export function parseMaxOverageUsd(val: unknown): number {
+  const usd = Number(String(val).trim().replace(/^\$/, ""));
+  if (!Number.isFinite(usd) || usd < 0) {
+    throw new Error(`--max-overage must be a non-negative dollar amount`);
+  }
+  return usd;
+}
