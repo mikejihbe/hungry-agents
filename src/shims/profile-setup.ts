@@ -8,6 +8,9 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HungryPaths, toSafeFileSlug } from "../paths.js";
+import { agentsDbPath } from "../orchestration/db.js";
+import { resolveRootLeaseId } from "../orchestration/root-lease.js";
+import { FsStateStore } from "../state/fs-store.js";
 import { AccountSpec, LeaseRecord, ModelTierSpec } from "../types.js";
 
 export interface DistBundlePaths {
@@ -119,6 +122,21 @@ export function ensureHarnessPluginArtifacts(
                     bundles,
                     "claude",
                     "Stop",
+                  ),
+                  timeout: 5,
+                },
+              ],
+            },
+          ],
+          SessionStart: [
+            {
+              hooks: [
+                {
+                  type: "command",
+                  command: buildCrossPlatformHookCommand(
+                    bundles,
+                    "claude",
+                    "SessionStart",
                   ),
                   timeout: 5,
                 },
@@ -390,6 +408,15 @@ export function prepareSessionLaunchConfig(params: {
     HUNGRY_AGENTS_TIER: params.lease.tier,
     HUNGRY_AGENTS_HANDOFF_FILE: params.handoffFilePath,
   };
+
+  const store = new FsStateStore(params.paths);
+  const rootLeaseId =
+    resolveRootLeaseId(store, params.lease.lease_id) ?? params.lease.lease_id;
+  env.HUNGRY_AGENTS_ROOT_LEASE_ID = rootLeaseId;
+  if (params.lease.parent_lease_id) {
+    env.HUNGRY_AGENTS_PARENT_LEASE_ID = params.lease.parent_lease_id;
+  }
+  env.HUNGRY_AGENTS_AGENTS_DB = agentsDbPath(params.paths);
 
   const injectedArgs: string[] = [...params.account.extra_args];
   const cli = params.account.cli;

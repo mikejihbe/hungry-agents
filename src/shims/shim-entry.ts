@@ -6,6 +6,7 @@ import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { resolveHungryPaths } from "../paths.js";
 import { emitScopeWarning } from "../project/scope.js";
 import { selectAccount } from "../scheduler/engine.js";
+import { ensureFreshProbesForRouting } from "../scheduler/probe-refresh.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   CAPABILITY_TIERS,
@@ -166,6 +167,8 @@ async function runShim(): Promise<void> {
       : config.defaults.default_tier;
 
   const forcedAccountId = process.env.HUNGRY_AGENTS_FORCE_ACCOUNT;
+  await ensureFreshProbesForRouting(config, store, paths, { cli });
+
   let chosenAccount = forcedAccountId
     ? config.accounts.find((a) => a.id === forcedAccountId && a.cli === cli)
     : undefined;
@@ -199,7 +202,10 @@ async function runShim(): Promise<void> {
     chosenModelSpec = routing.chosen.model_spec;
   }
 
-  const parentLeaseId = process.env.HUNGRY_AGENTS_RESUME_LEASE ?? null;
+  const parentLeaseId =
+    process.env.HUNGRY_AGENTS_PARENT_LEASE_ID ??
+    process.env.HUNGRY_AGENTS_RESUME_LEASE ??
+    null;
   const lease = store.createLease({
     parent_lease_id: parentLeaseId,
     account_id: chosenAccount.id,
@@ -208,7 +214,6 @@ async function runShim(): Promise<void> {
     model_id: chosenModelSpec.model ?? null,
     pid: process.pid,
     worktree_path: process.cwd(),
-    orca_handle: process.env.ORCA_TERMINAL_HANDLE ?? null,
     grace_remaining: config.defaults.wrap_up_grace_calls,
   });
 

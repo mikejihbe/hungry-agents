@@ -95,7 +95,6 @@ describe("Paid overflow budgeting", () => {
         pid: process.pid,
         host: "test",
         worktree_path: tmp,
-        orca_handle: null,
         state: "ACTIVE",
         grace_remaining: 0,
         started_at_ms: now,

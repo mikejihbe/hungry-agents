@@ -11,6 +11,7 @@ import {
   renderHookOutcome,
   renderNoLeaseOutcome,
 } from "./adapters.js";
+import { drainAgentsForHook } from "../orchestration/hook-drain.js";
 import { parseStdinHookPayload } from "./normalize.js";
 
 export { classifyTool, parseStdinHookPayload } from "./normalize.js";
@@ -45,7 +46,22 @@ function main(): void {
     const config = loadConfig(paths);
     const store = new FsStateStore(paths);
     const input = parseStdinHookPayload(stdinText, explicitEvent);
-    const verdict = evaluateHookEvent(config, store, input, paths);
+    let verdict = evaluateHookEvent(config, store, input, paths);
+
+    const agentsContext = drainAgentsForHook({
+      leaseId: leaseId!,
+      event: input.event,
+      store,
+      paths,
+    });
+    if (agentsContext) {
+      verdict = {
+        ...verdict,
+        systemNotice: [verdict.systemNotice, agentsContext]
+          .filter(Boolean)
+          .join("\n\n"),
+      };
+    }
 
     // applyHookIo always exits; unknown harnesses get an empty outcome.
     applyHookIo(renderHookOutcome(harness, input, verdict));

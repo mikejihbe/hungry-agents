@@ -2,6 +2,13 @@ import { loadConfig } from "../config/schema.js";
 import { writeExplicitHandoff } from "../handoff/fallback.js";
 import { resolveHungryPaths } from "../paths.js";
 import { evaluateAccountWindows, selectAccount } from "../scheduler/engine.js";
+import { ensureFreshProbesForRouting } from "../scheduler/probe-refresh.js";
+import {
+  runAgentsPost,
+  runAgentsSend,
+  runAgentsStatus,
+} from "../orchestration/agents-cli.js";
+import { MESSAGE_KINDS, RESULT_OUTCOMES } from "../orchestration/types.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { CAPABILITY_TIERS, CapabilityTier } from "../types.js";
 
@@ -56,12 +63,68 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "post_to_parent",
+    description:
+      "Append a child→parent orchestration message (status or result). Unread mail is delivered to the parent on its next hook, not by polling.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        body: { type: "string" },
+        kind: { type: "string", enum: ["status", "result", "question"] },
+        outcome: { type: "string", enum: [...RESULT_OUTCOMES] },
+      },
+      required: ["body"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "send_to_child",
+    description:
+      "Append a parent→child orchestration message (context or nudge). Requires the child lease id from spawn.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        child_lease_id: { type: "string" },
+        body: { type: "string" },
+        kind: { type: "string", enum: ["context", "nudge"] },
+      },
+      required: ["child_lease_id", "body"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "children_status",
+    description:
+      "List child sessions under this orchestration root with suspicion heuristics (heartbeat, IPC, liveness).",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "spawn_child",
+    description:
+      "Start a quota-routed child session under the current parent lease (orchestration spawn).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tier: { type: "string", enum: [...CAPABILITY_TIERS] },
+        cli: { type: "string", enum: ["claude", "grok", "agy", "cursor", "opencode"] },
+        prompt: { type: "string" },
+        terminal_backend: { type: "string" },
+        detach: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
-function handleToolCall(
+async function handleToolCall(
   name: string,
   args: Record<string, unknown>,
-): unknown {
+): Promise<unknown> {
   const paths = resolveHungryPaths();
   const config = loadConfig(paths);
   const store = new FsStateStore(paths);
@@ -136,19 +199,70 @@ function handleToolCall(
   if (name === "recommend_next") {
     const tier =
       (args.tier as CapabilityTier | undefined) ?? config.defaults.default_tier;
+    await ensureFreshProbesForRouting(config, store, paths);
     return selectAccount(config, store, {
       tier,
       worktreePath: process.cwd(),
     });
   }
 
+  if (name === "post_to_parent") {
+    const body = String(args.body ?? "").trim();
+    if (!body) throw new Error("body must be non-empty");
+    const kind = args.kind as (typeof MESSAGE_KINDS)[number] | undefined;
+    return runAgentsPost(store, paths, {
+      body,
+      kind: kind ?? "status",
+      outcome: args.outcome as (typeof RESULT_OUTCOMES)[number] | undefined,
+    });
+  }
+
+  if (name === "send_to_child") {
+    const child = String(args.child_lease_id ?? "").trim();
+    const body = String(args.body ?? "").trim();
+    if (!child || !body) {
+      throw new Error("child_lease_id and body are required");
+    }
+    const kind = args.kind as (typeof MESSAGE_KINDS)[number] | undefined;
+    return runAgentsSend(store, paths, {
+      to_lease_id: child,
+      body,
+      kind: kind ?? "context",
+    });
+  }
+
+  if (name === "spawn_child") {
+    const tier =
+      (args.tier as CapabilityTier | undefined) ?? config.defaults.default_tier;
+    const prompt = typeof args.prompt === "string" ? args.prompt : undefined;
+    const cli = args.cli as import("../types.js").HarnessId | undefined;
+    const { runSpawn } = await import("../orchestration/spawn.js");
+    return runSpawn(
+      {
+        tier,
+        cli,
+        prompt,
+        terminal_backend:
+          typeof args.terminal_backend === "string"
+            ? args.terminal_backend
+            : undefined,
+        detach: args.detach === true,
+      },
+      paths,
+    );
+  }
+
+  if (name === "children_status") {
+    return runAgentsStatus(store, paths, {});
+  }
+
   throw new Error(`Unknown tool: ${name}`);
 }
 
-function handleRpcMessage(
+async function handleRpcMessage(
   msg: RpcRequest,
   useContentLength: boolean,
-): void {
+): Promise<void> {
   const send = (payload: Record<string, unknown>) => {
     const json = JSON.stringify({ jsonrpc: "2.0", ...payload });
     if (useContentLength) {
@@ -190,7 +304,7 @@ function handleRpcMessage(
       const toolName = String(msg.params?.name ?? "");
       const toolArgs =
         (msg.params?.arguments as Record<string, unknown> | undefined) ?? {};
-      const data = handleToolCall(toolName, toolArgs);
+      const data = await handleToolCall(toolName, toolArgs);
       send({
         id: msg.id,
         result: {
@@ -251,7 +365,7 @@ function startMcpStdioServer(): void {
         const bodyStr = rawBuf.toString("utf8", headerEnd + 4, totalNeeded);
         rawBuf = rawBuf.subarray(totalNeeded);
         try {
-          handleRpcMessage(JSON.parse(bodyStr) as RpcRequest, true);
+          void handleRpcMessage(JSON.parse(bodyStr) as RpcRequest, true);
         } catch {
           // ignore malformed packet
         }
@@ -262,7 +376,7 @@ function startMcpStdioServer(): void {
         rawBuf = rawBuf.subarray(nlIdx + 1);
         if (!line) continue;
         try {
-          handleRpcMessage(JSON.parse(line) as RpcRequest, false);
+          void handleRpcMessage(JSON.parse(line) as RpcRequest, false);
         } catch {
           // ignore malformed line
         }

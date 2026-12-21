@@ -107,6 +107,14 @@ export function isSafeWrapUpShellCommand(
       continue;
     }
 
+    if (
+      tokens[0] === "hungry-agents" &&
+      tokens[1] === "agents" &&
+      (tokens[2] === "post" || tokens[2] === "send")
+    ) {
+      continue;
+    }
+
     if (tokens[0] !== "git") {
       return {
         ok: false,

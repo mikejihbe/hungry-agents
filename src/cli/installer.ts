@@ -25,7 +25,6 @@ import {
   HARNESS_IDS,
   HarnessId,
 } from "../types.js";
-import { mapCliToOrcaAgentId } from "./dispatch.js";
 
 const FENCE_START = "# >>> hungry-agents initialize >>>";
 const FENCE_END = "# <<< hungry-agents initialize <<<";
@@ -140,12 +139,33 @@ function writeShimWrappers(
   return created;
 }
 
-function resolveRepoSkillDir(): string | null {
+function resolveRepoSkillDir(skillName: string): string | null {
   const thisFile = fileURLToPath(import.meta.url);
   const candidate = resolve(
-    join(dirname(thisFile), "..", "skills", "quota-dispatch"),
+    join(dirname(thisFile), "..", "skills", skillName),
   );
   return existsSync(join(candidate, "SKILL.md")) ? candidate : null;
+}
+
+function linkRepoSkill(home: string, skillName: string): string | null {
+  const repoSkillDir = resolveRepoSkillDir(skillName);
+  if (!repoSkillDir) return null;
+  const globalSkillsDir = join(home, ".agents", "skills");
+  mkdirSync(globalSkillsDir, { recursive: true });
+  const linkTarget = join(globalSkillsDir, skillName);
+  try {
+    const st = lstatSync(linkTarget);
+    if (st.isSymbolicLink()) {
+      unlinkSync(linkTarget);
+    }
+  } catch {
+    // ignore
+  }
+  if (!existsSync(linkTarget)) {
+    symlinkSync(repoSkillDir, linkTarget, "dir");
+    return linkTarget;
+  }
+  return linkTarget;
 }
 
 export function runInstall(
@@ -186,25 +206,7 @@ export function runInstall(
     }
   }
 
-  let skillSymlink: string | null = null;
-  const repoSkillDir = resolveRepoSkillDir();
-  if (repoSkillDir) {
-    const globalSkillsDir = join(home, ".agents", "skills");
-    mkdirSync(globalSkillsDir, { recursive: true });
-    const linkTarget = join(globalSkillsDir, "quota-dispatch");
-    try {
-      const st = lstatSync(linkTarget);
-      if (st.isSymbolicLink()) {
-        unlinkSync(linkTarget);
-      }
-    } catch {
-      // ignore
-    }
-    if (!existsSync(linkTarget)) {
-      symlinkSync(repoSkillDir, linkTarget, "dir");
-      skillSymlink = linkTarget;
-    }
-  }
+  const skillSymlink = linkRepoSkill(home, "orchestration");
 
   let launchdPlist: string | null = null;
   let systemdUnitDir: string | null = null;
@@ -387,15 +389,20 @@ export function runUninstall(
     removed.push(paths.pluginsDir);
   }
 
-  const skillLink =
-    manifest?.skill_symlink ?? join(home, ".agents", "skills", "quota-dispatch");
-  try {
-    if (lstatSync(skillLink).isSymbolicLink()) {
-      unlinkSync(skillLink);
-      removed.push(skillLink);
+  for (const skillName of ["orchestration", "quota-dispatch"]) {
+    const skillLink =
+      skillName === "orchestration"
+        ? (manifest?.skill_symlink ??
+          join(home, ".agents", "skills", "orchestration"))
+        : join(home, ".agents", "skills", skillName);
+    try {
+      if (lstatSync(skillLink).isSymbolicLink()) {
+        unlinkSync(skillLink);
+        removed.push(skillLink);
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
 
   if (existsSync(paths.installManifestFile)) {
@@ -422,166 +429,4 @@ export function runUninstall(
   }
 
   return { removed, preserved };
-}
-
-// --- Orca account delegation (opt-in via `hungry-agents orca install`) ---
-
-/**
- * Harnesses whose Orca account picker can be delegated to Hungry Agents.
- * Orca manages accounts for claude, codex, opencode, devin, and antigravity;
- * grok and cursor are not managed by Orca at all, so there is nothing to
- * delegate — Orca launches those CLIs with their own sign-in, and the PATH
- * shims already quota-route them in terminal mode.
- */
-const ORCA_DELEGATABLE_CLIS: readonly HarnessId[] = [
-  "claude",
-  "opencode",
-  "agy",
-];
-
-export interface OrcaDelegationEntry {
-  cli: HarnessId;
-  orca_agent_id: string;
-  previous_account: string | null;
-}
-
-export interface OrcaDelegationRecord {
-  delegated_at: string;
-  entries: OrcaDelegationEntry[];
-}
-
-export interface OrcaInstallResult {
-  delegated: OrcaDelegationEntry[];
-  skipped: Array<{ cli: HarnessId; reason: string }>;
-}
-
-function runOrcaCli(args: string[]): string {
-  const orcaBin = process.env.ORCA_CLI_COMMAND || "orca";
-  try {
-    return execFileSync(orcaBin, args, {
-      encoding: "utf8",
-      timeout: 4000,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  } catch (err) {
-    const e = err as { code?: string; stderr?: string; message?: string };
-    if (e.code === "ENOENT") {
-      throw new Error(
-        `Orca CLI not found (looked for "${orcaBin}"). hungry-agents runs standalone without Orca; ` +
-          `install Orca or set ORCA_CLI_COMMAND, or skip "hungry-agents orca install".`,
-      );
-    }
-    const detail = (e.stderr ?? "").trim() || e.message || String(err);
-    throw new Error(`\`${orcaBin} ${args.join(" ")}\` failed: ${detail}`);
-  }
-}
-
-export function runOrcaInstall(
-  paths: HungryPaths = resolveHungryPaths(),
-): OrcaInstallResult {
-  const delegated: OrcaDelegationEntry[] = [];
-  const skipped: Array<{ cli: HarnessId; reason: string }> = [];
-
-  for (const cli of HARNESS_IDS) {
-    if (!ORCA_DELEGATABLE_CLIS.includes(cli)) {
-      skipped.push({
-        cli,
-        reason: `Orca's account picker does not manage "${HARNESS_BINARY_NAMES[cli]}" — nothing to delegate`,
-      });
-      continue;
-    }
-    const orcaAgent = mapCliToOrcaAgentId(cli);
-    try {
-      const listOut = runOrcaCli([
-        "account",
-        "list",
-        "--agent",
-        orcaAgent,
-        "--json",
-      ]);
-      const parsed = JSON.parse(listOut) as {
-        result?: { selectedAccountId?: string | null };
-      };
-      const previousAccount = parsed?.result?.selectedAccountId ?? null;
-      runOrcaCli([
-        "account",
-        "select",
-        "--agent",
-        orcaAgent,
-        "--account",
-        "system",
-        "--json",
-      ]);
-      delegated.push({
-        cli,
-        orca_agent_id: orcaAgent,
-        previous_account: previousAccount,
-      });
-    } catch (err) {
-      // Some providers (e.g. Antigravity) refuse the `system` default —
-      // tolerate and report instead of failing the whole delegation.
-      skipped.push({
-        cli,
-        reason: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  if (delegated.length === 0) {
-    throw new Error(
-      `Orca delegation failed for every harness:\n${skipped
-        .map((s) => `  - ${s.cli}: ${s.reason}`)
-        .join("\n")}`,
-    );
-  }
-
-  const record: OrcaDelegationRecord = {
-    delegated_at: new Date().toISOString(),
-    entries: delegated,
-  };
-  mkdirSync(dirname(paths.orcaDelegationFile), { recursive: true });
-  writeFileSync(
-    paths.orcaDelegationFile,
-    JSON.stringify(record, null, 2) + "\n",
-    "utf8",
-  );
-  return { delegated, skipped };
-}
-
-export function runOrcaUninstall(
-  paths: HungryPaths = resolveHungryPaths(),
-): { restored: OrcaDelegationEntry[]; warnings: string[] } {
-  if (!existsSync(paths.orcaDelegationFile)) {
-    return { restored: [], warnings: [] };
-  }
-  const record = JSON.parse(
-    readFileSync(paths.orcaDelegationFile, "utf8"),
-  ) as OrcaDelegationRecord;
-
-  const restored: OrcaDelegationEntry[] = [];
-  const warnings: string[] = [];
-  for (const entry of record.entries) {
-    if (!entry.previous_account) continue;
-    try {
-      runOrcaCli([
-        "account",
-        "select",
-        "--agent",
-        entry.orca_agent_id,
-        "--account",
-        entry.previous_account,
-        "--json",
-      ]);
-      restored.push(entry);
-    } catch (err) {
-      warnings.push(
-        `Could not restore ${entry.orca_agent_id} to "${entry.previous_account}": ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    }
-  }
-
-  rmSync(paths.orcaDelegationFile, { force: true });
-  return { restored, warnings };
 }
