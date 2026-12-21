@@ -31,15 +31,13 @@ Routing always happens at **new process launch**. In-process host subagents stay
 
 ## Continuation and another account
 
-`agents.sqlite` holds **coordination data** (messages, acks, spawn metadata). It does **not** store full CLI transcripts or replayable session state.
+`agents.sqlite` stores **coordination data**: messages, acks, and spawn metadata keyed by `root_lease_id`.
 
-To move work to another account or harness:
-
-1. **Same logical task, new process** — `hungry-agents dispatch` / `resume <lease-id>` with per-lease **handoff** markdown (`checkpoint_handoff` MCP, `$HUNGRY_AGENTS_HANDOFF_FILE`), plus git state.
-2. **Delegated sub-work** — `spawn` / `spawn_child` with a prompt and `agents send` for context; child posts `status` / `result` upward.
-3. **Operator view** — `agents status --all` across every `root_lease_id` in `agents.sqlite`.
-
-There is no built-in “read entire session and hot-swap account in place” today; that would require harness-specific transcript capture (out of scope for this layer).
+| Goal | Mechanism |
+|------|-----------|
+| Same task, new routed process | `dispatch` / `resume <lease-id>` + per-lease handoff (`checkpoint_handoff` MCP, `$HUNGRY_AGENTS_HANDOFF_FILE`) and git state |
+| Delegated sub-work | `spawn` / `spawn_child`, `agents send` for context, child `agents post` for `status` / `result` |
+| Cross-workstream visibility | `agents status --all` |
 
 ## Storage
 

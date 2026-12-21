@@ -20,7 +20,7 @@ From a source checkout, install dependencies first: `npm install` runs the `prep
 npm install && npm install -g . && hungry-agents install
 ```
 
-Global installation places `hungry-agents` and per-harness wrappers (`~/.local/share/hungry-agents/shims`) onto your `PATH` and links the `quota-dispatch` skill into `~/.agents/skills/`. (If your package manager blocks install scripts, run `hungry-agents install` once.)
+Global installation places `hungry-agents` and per-harness wrappers (`~/.local/share/hungry-agents/shims`) onto your `PATH` and links the `orchestration` skill into `~/.agents/skills/`. (If your package manager blocks install scripts, run `hungry-agents install` once.)
 
 Sign in to each account you pay for. Each login runs inside an isolated profile directory, polls your live usage immediately, discovers that account's active quota windows, and turns on strict overage protection automatically when paid extra usage is enabled on the account:
 

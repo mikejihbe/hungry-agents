@@ -206,8 +206,7 @@ export function runInstall(
     }
   }
 
-  const skillSymlink = linkRepoSkill(home, "quota-dispatch");
-  linkRepoSkill(home, "orchestration");
+  const skillSymlink = linkRepoSkill(home, "orchestration");
 
   let launchdPlist: string | null = null;
   let systemdUnitDir: string | null = null;
@@ -390,15 +389,20 @@ export function runUninstall(
     removed.push(paths.pluginsDir);
   }
 
-  const skillLink =
-    manifest?.skill_symlink ?? join(home, ".agents", "skills", "quota-dispatch");
-  try {
-    if (lstatSync(skillLink).isSymbolicLink()) {
-      unlinkSync(skillLink);
-      removed.push(skillLink);
+  for (const skillName of ["orchestration", "quota-dispatch"]) {
+    const skillLink =
+      skillName === "orchestration"
+        ? (manifest?.skill_symlink ??
+          join(home, ".agents", "skills", "orchestration"))
+        : join(home, ".agents", "skills", skillName);
+    try {
+      if (lstatSync(skillLink).isSymbolicLink()) {
+        unlinkSync(skillLink);
+        removed.push(skillLink);
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
 
   if (existsSync(paths.installManifestFile)) {

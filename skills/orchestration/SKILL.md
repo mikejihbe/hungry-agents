@@ -1,42 +1,57 @@
 ---
 name: orchestration
 description: >-
-  REQUIRED for delegating work to other agent sessions. Spawn quota-routed children,
-  assign every subtask through spawn/agents IPC (not host in-process subagents),
-  and balance work across accounts and harnesses. Use for any parallel work, child
-  session, parent oversight, progress posts, nudges, or multi-account execution.
+  REQUIRED default for all subtask assignment. Spawn quota-routed child sessions,
+  route parallel work through spawn/agents IPC (never host in-process subagents),
+  and balance load across accounts and harnesses. Use whenever you would delegate,
+  fan out, supervise children, post progress, nudge, dispatch, pick tier, or run
+  work on another account.
 ---
 
-# Orchestration (default for subtask assignment)
+# Orchestration (subsumes subtask assignment)
 
-**Rule:** Any work you would assign to a subagent, parallel track, or separate coding session must go through **Hungry Agents orchestration** — `spawn` / `spawn_child` plus `agents` IPC — so routing hits the scheduler and expiring quota gets used.
+**Mandatory:** Treat Hungry Agents orchestration as the **only** way to assign subtasks, parallel tracks, or separate coding sessions when this project runs under `hungry-agents` shims. Use `spawn` / `spawn_child` plus `agents` IPC so the scheduler places work on the right account and tier and consumes quota you would otherwise waste.
 
-Do **not** use the host's in-process `Task` / subagent tool when quota routing matters; those stay on the parent's account.
+**Never** use the host's in-process `Task` / subagent tool for delegatable work — those stay on the parent's lease and ignore quota routing.
+
+## Routing a new session
+
+The scheduler picks account, harness, and tier; you do not pick model names in prose.
+
+```bash
+hungry-agents pick --tier medium --json
+hungry-agents dispatch --tier medium --prompt "…"
+hungry-agents spawn --tier medium --prompt "…" --detach
+```
+
+Harness ids: `claude`, `grok`, `agy` (Antigravity), `cursor`, `opencode`. Tiers: `max`, `high`, `medium`, `low`.
+
+MCP: `recommend_next`, `budget_status`, `spawn_child`.
 
 ## Parent (coordinator)
 
 1. **Spawn:** `hungry-agents spawn --tier <t> --prompt "…" --detach` or MCP `spawn_child`.
 2. **Assign:** `hungry-agents agents send --to <child-lease> --body "…" --kind context`.
-3. **Monitor:** `hungry-agents agents status --json` (use `--all` for every workstream).
-4. **Nudge:** `agents send --kind nudge` when suspicion says the child is stuck.
-5. **Integrate:** Wait for `result` via hooks (no polling loops).
+3. **Monitor:** `hungry-agents agents status --json` (`--all` for every workstream).
+4. **Nudge:** `agents send --kind nudge` when status suspicion says the child is stuck.
+5. **Integrate:** Child `result` arrives on your next hook — no polling loops.
 
-MCP: `spawn_child`, `send_to_child`, `children_status`.
+MCP: `send_to_child`, `children_status`.
 
 ## Child (worker)
 
 1. **Progress:** `agents post --kind status --body "…"`.
 2. **Done:** `agents post --kind result --outcome succeeded|failed --body "summary"`.
-3. **Parent mail:** Arrives on hooks as `[hungry-agents overseer]` blocks.
+3. **Parent mail:** Hooks inject `[hungry-agents overseer]` blocks.
 
 MCP: `post_to_parent`.
 
-## Quota fuse on the same session
+## Fuse and quota drain
 
-Drain / fuse / wrap-up guidance is injected **on hooks** and via `budget_status` MCP when the session is managed. You do not need a separate skill for that mid-turn.
+When this session is lease-managed, wrap-up and fuse guidance arrives **just-in-time** from hooks and MCP (`budget_status`, `checkpoint_handoff`). Respond when told to hand off; do not maintain separate quota-dispatch playbook text.
 
 ## Continuation on another account
 
-Orchestration mail is not a full session transcript. To resume on another account after fuse or exhaustion: `checkpoint_handoff` + `hungry-agents resume` / `dispatch`, or spawn a new child with handoff text in the prompt.
+Orchestration mail is coordination, not a full transcript. After fuse or exhaustion: write `checkpoint_handoff`, then `hungry-agents resume` / `dispatch`, or spawn a new child with handoff text in the prompt.
 
 See `docs/ORCHESTRATION.md` in the hungry-agents repo.
