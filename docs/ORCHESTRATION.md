@@ -13,7 +13,7 @@ Quota-routed **parent and child agent sessions** coordinate through a shared SQL
                       │
           optional TerminalBackend plugins
                       ▼
-   rex │ cmux │ orca │ internal (stacked PR) …
+   internal │ rex │ cmux │ orca …
 ```
 
 Terminal plugins are documented in [TERMINAL-BACKENDS.md](TERMINAL-BACKENDS.md).
