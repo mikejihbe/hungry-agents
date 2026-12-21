@@ -522,6 +522,10 @@ export function validateConfigObject(
           typeof rawCollectorOpts.binary === "string"
             ? expandTilde(rawCollectorOpts.binary)
             : undefined,
+        auth_file:
+          typeof rawCollectorOpts.auth_file === "string"
+            ? expandTilde(rawCollectorOpts.auth_file)
+            : undefined,
       },
       profile_dir: profileDir,
       env: envMap,

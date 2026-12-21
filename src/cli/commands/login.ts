@@ -15,7 +15,16 @@ import { loadConfig, saveConfig, writeEmptyConfigIfMissing } from "../../config/
 import { detectOpenCodeEndpoint, OpenCodeEndpoint } from "../../config/opencode-endpoint.js";
 import { normalizePathForComparison, resolveHungryPaths, toSafeFileSlug, HungryPaths } from "../../paths.js";
 import { evaluateAccountWindows, selectAccount } from "../../scheduler/engine.js";
-import { ensureOpenCodeProviderConfig, prepareSessionLaunchConfig } from "../../shims/profile-setup.js";
+import {
+  ensureGrokProfileHooks,
+  ensureOpenCodeProviderConfig,
+  prepareSessionLaunchConfig,
+} from "../../shims/profile-setup.js";
+import {
+  CursorIsolationPlan,
+  ensureCursorIsolatedHome,
+  planCursorIsolation,
+} from "../../shims/cursor-isolation.js";
 import { resolveUpstreamBinary } from "../../shims/resolve-binary.js";
 import { FsStateStore } from "../../state/fs-store.js";
 import {
@@ -264,6 +273,35 @@ if (subcmd === "login") {
     join(paths.profilesDir, toSafeFileSlug(account.id));
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 
+  let cursorIsolation: CursorIsolationPlan | null = null;
+  if (
+    cli === "cursor" &&
+    profileName !== undefined &&
+    profileName !== "default"
+  ) {
+    cursorIsolation = planCursorIsolation(profileDir);
+    if (cursorIsolation.homeDir) {
+      mkdirSync(cursorIsolation.homeDir, { recursive: true, mode: 0o700 });
+    }
+    ensureCursorIsolatedHome(cursorIsolation);
+    account.env = { ...account.env, ...cursorIsolation.env };
+    account.collector_options = {
+      ...account.collector_options,
+      auth_file: cursorIsolation.authFile,
+    };
+  }
+
+  if (cli === "grok") {
+    const grokHome = join(profileDir, "grok");
+    mkdirSync(grokHome, { recursive: true, mode: 0o700 });
+    ensureGrokProfileHooks(grokHome);
+    account.env = {
+      ...account.env,
+      GROK_HOME: grokHome,
+      GROK_AUTH_PATH: join(grokHome, "auth.json"),
+    };
+  }
+
   if (cli === "opencode") {
     const lowModel =
       account.models.low ??
@@ -291,14 +329,19 @@ if (subcmd === "login") {
     }
 
     // Antigravity shares its desktop/CLI session when already signed in; only launch `agy` login if needed.
-    // cursor-agent keeps its sign-in globally (OS keychain) rather than per profile, so reuse an
-    // existing sign-in and only launch `cursor-agent login` when signed out.
+    // Unnamed cursor accounts share the machine-wide keychain sign-in; named accounts
+    // use isolated file-store credentials (cursorIsolation).
     let needsInteractiveLogin = cli !== "agy";
     if (cli === "cursor") {
-      needsInteractiveLogin = !isCursorAgentAuthenticated(realBin);
+      needsInteractiveLogin = !isCursorAgentAuthenticated(
+        realBin,
+        cursorIsolation?.env,
+      );
       if (!needsInteractiveLogin) {
         process.stderr.write(
-          `cursor-agent already signed in; reusing its existing sign-in for "${account.id}".\n`,
+          cursorIsolation
+            ? `cursor profile "${account.id}" is already authenticated; reusing its isolated sign-in.\n`
+            : `cursor-agent already signed in; reusing its existing sign-in for "${account.id}".\n`,
         );
       }
     }
@@ -315,12 +358,13 @@ if (subcmd === "login") {
         // `claude auth login` runs the browser OAuth flow and exits.
         loginArgs = ["auth", "login"];
       } else if (cli === "cursor") {
-        // cursor-agent stores credentials machine-wide (Keychain); login
-        // runs the browser flow and exits.
         loginArgs = ["login"];
+        if (cursorIsolation) {
+          process.stderr.write(
+            `If your browser is already signed in to a different Cursor account, complete this login in a private window.\n`,
+          );
+        }
       } else if (cli === "grok") {
-        env.GROK_AUTH_PATH =
-          env.GROK_AUTH_PATH ?? join(profileDir, "auth.json");
         loginArgs = [
           "login",
           "--leader-socket",
@@ -357,6 +401,14 @@ if (subcmd === "login") {
         throw new Error(
           `Interactive login exited with code ${loginResult.exitCode}; "${account.id}" was not added to config.`,
         );
+      }
+
+      if (loginResult.success && cursorIsolation) {
+        if (!isCursorAgentAuthenticated(realBin, cursorIsolation.env)) {
+          throw new Error(
+            `cursor-agent login finished but "${account.id}" still reports unauthenticated under its isolated credential store (${cursorIsolation.authFile}); account was not added.`,
+          );
+        }
       }
     }
   }

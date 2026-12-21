@@ -11,8 +11,9 @@ Account Onboarding & Lifecycle (Zero Manual Config Editing):
                      [--url <http-url>] [--api-key <key>] [--model <id>] [--concurrency <n>] [--register-only]
         Sign in to an isolated profile (<cli> = claude|grok|agy|cursor|opencode), auto-discover
         its quota windows & extra_usage status, and save it to config.toml.
-        (opencode auto-detects your local opencode.json endpoint; cursor shares
-        the machine-wide cursor-agent credentials rather than an isolated profile.)
+        (opencode auto-detects your local opencode.json endpoint; a named cursor
+        login signs into an isolated per-account credential store, while an
+        unnamed cursor login shares the machine-wide cursor-agent sign-in.)
   logout <account> [--purge]             Remove an account from config (and delete auth dir with --purge)
   install [--no-modify-path] [--daemon] [--clis a,b]
                                          Install PATH shims, hooks, skill, and optional poller
@@ -86,12 +87,16 @@ export function parseBoolValue(val: string, key: string): boolean {
   throw new Error(`Invalid boolean "${val}" for ${key} (use on/off or true/false)`);
 }
 
-export function isCursorAgentAuthenticated(realBin: string): boolean {
+export function isCursorAgentAuthenticated(
+  realBin: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
   try {
     const out = execFileSync(realBin, ["status", "--format", "json"], {
       encoding: "utf8",
       timeout: 5000,
       stdio: ["ignore", "pipe", "ignore"],
+      env,
     });
     const parsed = JSON.parse(out) as { isAuthenticated?: boolean };
     return parsed.isAuthenticated === true;
