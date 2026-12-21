@@ -24,7 +24,7 @@ hungry-agents dispatch --tier medium --prompt "…"
 hungry-agents spawn --tier medium --prompt "…" --detach
 ```
 
-Harness ids: `claude`, `grok`, `agy` (Antigravity), `cursor`, `opencode`. Tiers: `max`, `high`, `medium`, `low`.
+Harness ids: `claude`, `grok`, `agy` (Antigravity / NEON CLI), `cursor`, `opencode`. Tiers: `max`, `high`, `medium`, `low` — the scheduler binds models per account config, not from this skill.
 
 MCP: `recommend_next`, `budget_status`, `spawn_child`.
 
@@ -48,7 +48,7 @@ MCP: `post_to_parent`.
 
 ## Fuse and quota drain
 
-When this session is lease-managed, wrap-up and fuse guidance arrives **just-in-time** from hooks and MCP (`budget_status`, `checkpoint_handoff`). Respond when told to hand off; do not maintain separate quota-dispatch playbook text.
+When this session is lease-managed, wrap-up and fuse guidance arrives **just-in-time** from hooks and MCP (`budget_status`, `checkpoint_handoff`). Respond when told to hand off.
 
 ## Continuation on another account
 
