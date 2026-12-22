@@ -109,18 +109,44 @@ export function ensureOpenCodeProviderConfig(
     // Regenerate configs hungry-agents generated (endpoint or key may have
     // changed); never touch a hand-edited profile config.
     try {
-      const existing = JSON.parse(readFileSync(cfgPath, "utf8")) as {
+      const existing = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<
+        string,
+        unknown
+      > & {
         provider?: Record<string, { name?: string }>;
       };
-      const generated = Object.values(existing.provider ?? {}).some((p) =>
-        String(p?.name ?? "").startsWith("Local Inference ("),
-      );
+      const keys = Object.keys(existing);
+      const minimalGenerated =
+        keys.length > 0 &&
+        keys.every(
+          (k) => k === "$schema" || k === "model" || k === "small_model",
+        );
+      const generated =
+        minimalGenerated ||
+        Object.values(existing.provider ?? {}).some((p) =>
+          String(p?.name ?? "").startsWith("Local Inference ("),
+        );
       if (!generated) return;
     } catch {
       return;
     }
   }
   if (!account.collector_options.base_url) {
+    if (modelSpec.model) {
+      writeFileSync(
+        cfgPath,
+        JSON.stringify(
+          {
+            $schema: "https://opencode.ai/config.json",
+            model: modelSpec.model,
+            small_model: modelSpec.model,
+          },
+          null,
+          2,
+        ) + "\n",
+        "utf8",
+      );
+    }
     return;
   }
   const fullModel = modelSpec.model ?? "omlx/Qwen3.5-122B-A10B-4bit";
@@ -218,18 +244,26 @@ export function prepareSessionLaunchConfig(params: {
   const injectedArgs: string[] = [...params.account.extra_args];
   const cli = params.account.cli;
 
+  let userArgv = [...params.userArgv];
+
   if (cli === "claude") {
-    env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR ?? profileDir;
+    env.CLAUDE_CONFIG_DIR = params.account.env.CLAUDE_CONFIG_DIR ?? profileDir;
     injectedArgs.push("--plugin-dir", artifacts.claudePluginDir);
+    if (!argvHasFlag(userArgv, ["--allowedTools", "--allowed-tools"])) {
+      // Use `--allowedTools=...` single-token syntax so Commander variadic `<tools...>` never consumes positional `[prompt]`.
+      injectedArgs.push(
+        "--allowedTools=mcp__hungry-agents__*,Bash(hungry-agents *)",
+      );
+    }
     if (
       params.modelSpec.model &&
-      !argvHasFlag(params.userArgv, ["--model", "-m"])
+      !argvHasFlag(userArgv, ["--model", "-m"])
     ) {
       injectedArgs.push("--model", params.modelSpec.model);
     }
     if (
       params.modelSpec.effort &&
-      !argvHasFlag(params.userArgv, ["--effort"])
+      !argvHasFlag(userArgv, ["--effort"])
     ) {
       injectedArgs.push("--effort", params.modelSpec.effort);
     }
@@ -239,40 +273,50 @@ export function prepareSessionLaunchConfig(params: {
     // live inside the profile. The legacy 1.x CLAUDE_CONFIG_DIR hook injection
     // is ignored by the unified CLI (verified); it stays as a harmless
     // fallback for anyone still running a 1.x binary.
-    const grokHome = env.GROK_HOME ?? join(profileDir, "grok");
+    const grokHome = params.account.env.GROK_HOME ?? join(profileDir, "grok");
     env.GROK_HOME = grokHome;
-    env.GROK_AUTH_PATH = env.GROK_AUTH_PATH ?? join(grokHome, "auth.json");
+    env.GROK_AUTH_PATH =
+      params.account.env.GROK_AUTH_PATH ?? join(grokHome, "auth.json");
     mkdirSync(grokHome, { recursive: true, mode: 0o700 });
     ensureGrokProfileHooks(grokHome, bundles);
-    env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR ?? artifacts.grokCompatConfigDir;
-    if (!argvHasFlag(params.userArgv, ["--leader-socket"])) {
+    env.CLAUDE_CONFIG_DIR =
+      params.account.env.CLAUDE_CONFIG_DIR ?? artifacts.grokCompatConfigDir;
+    if (!argvHasFlag(userArgv, ["--leader-socket"])) {
       injectedArgs.push("--leader-socket", join(profileDir, "leader.sock"));
     }
     if (
       params.modelSpec.model &&
-      !argvHasFlag(params.userArgv, ["--model", "-m"])
+      !argvHasFlag(userArgv, ["--model", "-m"])
     ) {
       injectedArgs.push("--model", params.modelSpec.model);
     }
     if (
       params.modelSpec.effort &&
-      !argvHasFlag(params.userArgv, ["--effort", "--reasoning-effort"])
+      !argvHasFlag(userArgv, ["--effort", "--reasoning-effort"])
     ) {
       injectedArgs.push("--effort", params.modelSpec.effort);
     }
+    if (
+      !argvHasFlag(userArgv, [
+        "--allow",
+        "--allowedTools",
+        "--allowed-tools",
+        "--always-approve",
+      ])
+    ) {
+      injectedArgs.push("--allow=Bash(hungry-agents *)");
+    }
   } else if (cli === "agy") {
-    env.GEMINI_CONFIG_DIR =
-      env.GEMINI_CONFIG_DIR ?? join(profileDir, "gemini", "config");
     ensureAgyProfileIntegration(env, bundles);
     if (
       params.modelSpec.model &&
-      !argvHasFlag(params.userArgv, ["--model"])
+      !argvHasFlag(userArgv, ["--model"])
     ) {
       injectedArgs.push("--model", params.modelSpec.model);
     }
     if (
       params.modelSpec.effort &&
-      !argvHasFlag(params.userArgv, ["--effort"])
+      !argvHasFlag(userArgv, ["--effort"])
     ) {
       injectedArgs.push("--effort", params.modelSpec.effort);
     }
@@ -283,34 +327,48 @@ export function prepareSessionLaunchConfig(params: {
     // redirected home/config dir — see shims/cursor-isolation.ts), which is
     // merged above; unnamed accounts share the machine-wide keychain sign-in.
     if (
+      !argvHasFlag(userArgv, [
+        "--allow",
+        "--allowedTools",
+        "--allowed-tools",
+        "--always-approve",
+      ])
+    ) {
+      injectedArgs.push("--allow=Bash(hungry-agents *)");
+    }
+    if (
       params.modelSpec.model &&
-      !argvHasFlag(params.userArgv, ["--model", "-m"])
+      !argvHasFlag(userArgv, ["--model", "-m"])
     ) {
       injectedArgs.push("--model", params.modelSpec.model);
     }
   } else if (cli === "opencode") {
-    env.OPENCODE_CONFIG_DIR = env.OPENCODE_CONFIG_DIR ?? profileDir;
+    env.OPENCODE_CONFIG_DIR =
+      params.account.env.OPENCODE_CONFIG_DIR ?? profileDir;
     ensureOpenCodeProviderConfig(
-      env.OPENCODE_CONFIG_DIR,
+      env.OPENCODE_CONFIG_DIR!,
       params.account,
       params.modelSpec,
     );
-    const pluginsFolder = join(env.OPENCODE_CONFIG_DIR, "plugins");
+    const pluginsFolder = join(env.OPENCODE_CONFIG_DIR!, "plugins");
     mkdirSync(pluginsFolder, { recursive: true });
     symlinkOpenCodePlugin(
       artifacts.opencodePluginStub,
       join(pluginsFolder, "hungry-agents.mjs"),
     );
+    // Top-level interactive `opencode` rejects `--model` (`opencode.json` sets it);
+    // `opencode run` only accepts `--model` after the `run` subcommand.
     if (
+      userArgv[0] === "run" &&
       params.modelSpec.model &&
-      !argvHasFlag(params.userArgv, ["--model", "-m"])
+      !argvHasFlag(userArgv, ["--model", "-m"])
     ) {
-      injectedArgs.push("--model", params.modelSpec.model);
+      userArgv = ["run", "--model", params.modelSpec.model, ...userArgv.slice(1)];
     }
   }
 
   return {
     env,
-    finalArgv: [...injectedArgs, ...params.userArgv],
+    finalArgv: [...injectedArgs, ...userArgv],
   };
 }

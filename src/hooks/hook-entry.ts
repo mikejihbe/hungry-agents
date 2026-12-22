@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { loadConfig } from "../config/schema.js";
 import { resolveHungryPaths } from "../paths.js";
+import { probeInBackgroundIfStale } from "../scheduler/probe-refresh.js";
+import { resolveDistBundlePaths } from "../shims/harness-artifacts.js";
+import { FsStateStore } from "../state/fs-store.js";
 import {
   applyHookIo,
   HookHarness,
@@ -45,7 +49,20 @@ function main(): void {
       leaseId: leaseId!,
       input,
       paths,
+      harness,
     });
+
+    try {
+      probeInBackgroundIfStale(
+        loadConfig(paths),
+        new FsStateStore(paths),
+        paths,
+        leaseId!,
+        resolveDistBundlePaths().cliMjs,
+      );
+    } catch {
+      // A failed refresh must never change the fuse verdict.
+    }
 
     applyHookIo(renderHookOutcome(harness, input, verdict));
   } catch (err) {

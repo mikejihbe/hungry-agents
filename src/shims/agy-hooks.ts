@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { expandTilde } from "../paths.js";
 import {
   DistBundlePaths,
   buildCrossPlatformHookCommand,
@@ -10,17 +9,14 @@ import {
 
 export const HUNGRY_AGY_HOOK_SET_ID = "hungry-agents-fuse";
 
+/**
+ * agy reads hooks and MCP servers only from `$HOME/.gemini/config`. It ignores
+ * GEMINI_CONFIG_DIR, so a per-profile copy is never loaded.
+ */
 export function resolveAgyGeminiConfigDir(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const configHome = env.XDG_CONFIG_HOME
-    ? expandTilde(env.XDG_CONFIG_HOME.trim())
-    : join(homedir(), ".config");
-  return expandTilde(
-    env.GEMINI_CONFIG_DIR?.trim() ||
-      env.ANTIGRAVITY_CONFIG_DIR?.trim() ||
-      join(configHome, "gemini", "config"),
-  );
+  return join(env.HOME?.trim() || homedir(), ".gemini", "config");
 }
 
 export function resolveAgyHooksJsonPath(
@@ -44,7 +40,12 @@ export function ensureAgyProfileHooks(
   mkdirSync(join(hooksFile, ".."), { recursive: true });
 
   const hookCmd = (
-    event: "PreToolUse" | "PostToolUse" | "Stop" | "SessionStart",
+    event:
+      | "PreToolUse"
+      | "PostToolUse"
+      | "PreInvocation"
+      | "Stop"
+      | "SessionStart",
   ) => ({
     type: "command" as const,
     command: buildCrossPlatformHookCommand(bundles, "agy", event),
@@ -66,11 +67,9 @@ export function ensureAgyProfileHooks(
       },
     ],
     Stop: [hookCmd("Stop")],
-    SessionStart: [
-      {
-        hooks: [hookCmd("SessionStart")],
-      },
-    ],
+    // Only SessionStart and PreInvocation output can put text in front of the model.
+    PreInvocation: [hookCmd("PreInvocation")],
+    SessionStart: [hookCmd("SessionStart")],
   };
 
   let root: Record<string, unknown> = {};
@@ -106,9 +105,12 @@ export function ensureAgyProfileMcp(
     }
   }
 
-  root["hungry-agents"] = {
-    command: bundles.nodeExecPath,
-    args: [bundles.mcpMjs],
+  root.mcpServers = {
+    ...(root.mcpServers as Record<string, unknown> | undefined),
+    "hungry-agents": {
+      command: bundles.nodeExecPath,
+      args: [bundles.mcpMjs],
+    },
   };
   writeFileSync(mcpFile, JSON.stringify(root, null, 2) + "\n", "utf8");
   return mcpFile;

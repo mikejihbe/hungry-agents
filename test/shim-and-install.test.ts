@@ -116,13 +116,20 @@ process.exit(2);
       );
       chmodSync(fakeClaudePath, 0o755);
 
-      const env = {
+      const env: NodeJS.ProcessEnv = {
         ...process.env,
         HUNGRY_AGENTS_CONFIG_DIR: paths.configDir,
         HUNGRY_AGENTS_DATA_DIR: paths.dataDir,
         HUNGRY_AGENTS_STATE_DIR: paths.stateDir,
         PATH: `${paths.shimsDir}${delimiter}${fakeBinDir}${delimiter}${process.env.PATH ?? ""}`,
       };
+      delete env.HUNGRY_AGENTS_SHIM_DEPTH;
+      delete env.HUNGRY_AGENTS_LEASE_ID;
+      delete env.HUNGRY_AGENTS_ACCOUNT_ID;
+      delete env.HUNGRY_AGENTS_FORCE_ACCOUNT;
+      delete env.HUNGRY_AGENTS_TIER;
+      delete env.HUNGRY_AGENTS_PARENT_LEASE_ID;
+      delete env.HUNGRY_AGENTS_ROOT_LEASE_ID;
 
       const runCli = (...cliArgs: string[]) =>
         spawnSync(process.execPath, [cliMjs, ...cliArgs], {

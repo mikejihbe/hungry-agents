@@ -53,13 +53,13 @@ function probeEnvForAccount(
     PATH: buildPathWithoutShims(paths.shimsDir, process.env.PATH ?? ""),
   };
   if (account.cli === "claude") {
-    env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR ?? profileDir;
+    env.CLAUDE_CONFIG_DIR = profileDir;
   } else if (account.cli === "grok") {
-    env.GROK_AUTH_PATH = env.GROK_AUTH_PATH ?? join(profileDir, "auth.json");
+    env.GROK_AUTH_PATH = join(profileDir, "auth.json");
     env.CLAUDE_CONFIG_DIR = artifacts.grokCompatConfigDir;
-    env.GROK_HOME = env.GROK_HOME ?? profileDir;
+    env.GROK_HOME = profileDir;
   } else if (account.cli === "opencode") {
-    env.OPENCODE_CONFIG_DIR = env.OPENCODE_CONFIG_DIR ?? profileDir;
+    env.OPENCODE_CONFIG_DIR = profileDir;
   }
   for (const [k, v] of Object.entries(account.env)) {
     env[k] = v;

@@ -1,5 +1,8 @@
+import { spawn } from "node:child_process";
+import { existsSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { probeAndRecordAccounts } from "../collectors/index.js";
-import { HungryPaths } from "../paths.js";
+import { HungryPaths, toSafeFileSlug } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   AccountSpec,
@@ -29,17 +32,15 @@ function accountRecentlyRateLimited(
   });
 }
 
-/** True when an included-only account must not route until quota is re-fetched. */
+/** True when a metered account's quota is missing, failed, or older than `maxAgeSec`. */
 export function accountNeedsRoutingProbeRefresh(
   account: AccountSpec,
   defaults: DefaultsConfig,
   store: FsStateStore,
   nowMs: number,
+  maxAgeSec: number = defaults.max_probe_staleness_sec,
 ): boolean {
   if (!account.enabled || account.collector === "manual") {
-    return false;
-  }
-  if (!account.included_only) {
     return false;
   }
   if (accountRecentlyRateLimited(account, store, nowMs)) {
@@ -55,11 +56,15 @@ export function accountNeedsRoutingProbeRefresh(
       return true;
     }
     const ageSec = Math.max(0, (nowMs - health.probed_at_ms) / 1000);
-    return ageSec > defaults.max_probe_staleness_sec;
+    return ageSec > maxAgeSec;
   }
 
   const ctx = new StoreEvaluationContext(store);
-  return evaluateAccountQuota(account, defaults, ctx, nowMs).probeFailClosed;
+  return evaluateAccountQuota(account, defaults, ctx, nowMs).windows.some(
+    (w) =>
+      w.probe_status !== "ok" ||
+      (w.probe_age_sec !== null && w.probe_age_sec > maxAgeSec),
+  );
 }
 
 export interface EnsureFreshProbesOptions {
@@ -67,9 +72,10 @@ export interface EnsureFreshProbesOptions {
   accountIds?: string[];
   nowMs?: number;
   quiet?: boolean;
+  maxAgeSec?: number;
 }
 
-/** Poll live usage for stale/missing included-only meters before scheduling a session. */
+/** Poll live usage for stale/missing meters before scheduling a session. */
 export async function ensureFreshProbesForRouting(
   config: HungryConfig,
   store: FsStateStore,
@@ -87,7 +93,13 @@ export async function ensureFreshProbesForRouting(
       continue;
     }
     if (
-      accountNeedsRoutingProbeRefresh(account, config.defaults, store, nowMs)
+      accountNeedsRoutingProbeRefresh(
+        account,
+        config.defaults,
+        store,
+        nowMs,
+        options.maxAgeSec,
+      )
     ) {
       toRefresh.push(account.id);
     }
@@ -124,4 +136,42 @@ export async function ensureFreshProbesForRouting(
   }
 
   return { refreshed, failed };
+}
+/**
+ * Refreshes a session's quota without blocking the hook that noticed it was stale:
+ * starts a detached `probe`, so a later hook reads the new numbers.
+ */
+export function probeInBackgroundIfStale(
+  config: HungryConfig,
+  store: FsStateStore,
+  paths: HungryPaths,
+  leaseId: string,
+  cliMjs: string,
+  nowMs: number = Date.now(),
+): boolean {
+  const lease = store.getLease(leaseId);
+  const account = config.accounts.find((a) => a.id === lease?.account_id);
+  if (!account) return false;
+  const interval = config.defaults.probe_interval_sec;
+  if (
+    !accountNeedsRoutingProbeRefresh(
+      account,
+      config.defaults,
+      store,
+      nowMs,
+      interval,
+    )
+  ) {
+    return false;
+  }
+  const marker = join(paths.stateDir, `probe-${toSafeFileSlug(account.id)}.stamp`);
+  if (existsSync(marker) && nowMs - statSync(marker).mtimeMs < 60_000) {
+    return false;
+  }
+  writeFileSync(marker, String(nowMs), "utf8");
+  spawn(process.execPath, [cliMjs, "probe", account.id], {
+    detached: true,
+    stdio: "ignore",
+  }).unref();
+  return true;
 }

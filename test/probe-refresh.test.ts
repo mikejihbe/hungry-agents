@@ -57,7 +57,7 @@ describe("accountNeedsRoutingProbeRefresh", () => {
     );
   });
 
-  it("does not flag soft-cap accounts with stale probes", () => {
+  it("flags soft-cap accounts with stale probes too", () => {
     const tmp = mkdtempSync(join(tmpdir(), "ha-probe-refresh-"));
     const paths = resolveHungryPaths(
       {
@@ -89,7 +89,7 @@ describe("accountNeedsRoutingProbeRefresh", () => {
 
     assert.equal(
       accountNeedsRoutingProbeRefresh(acct, cfg.defaults, store, now),
-      false,
+      true,
     );
   });
 });

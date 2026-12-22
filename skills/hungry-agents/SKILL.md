@@ -32,7 +32,8 @@ description: >-
 1. `hungry-agents spawn --tier <t> --prompt "…" --detach` or MCP `spawn_child`.
 2. `hungry-agents agents send --to <child-lease> --body "…" --kind context` (interactive children).
 3. `hungry-agents agents status --json` (`--all` for every workstream).
-4. MCP: `send_to_child`, `children_status`, `budget_status`.
+4. Once you accept a child's result, close it: `hungry-agents agents close --child <child-lease>` (ends the session and its Rex window). `--force` closes one with no result, or with children still running.
+5. MCP: `send_to_child`, `close_child`, `children_status`, `budget_status`.
 
 ## agy sandbox (EPERM) — read before spawning
 
@@ -51,7 +52,7 @@ agy’s default **command sandbox** blocks reads under `~/.config` and `~/Librar
 
 ## agy hooks, MCP, and Rex
 
-- SessionStart / hooks inject `[hungry-agents]` lease context when the agy shim is used; MCP tools live in `mcp_config.json` under the profile `GEMINI_CONFIG_DIR`.
+- SessionStart / hooks inject `[hungry-agents]` lease context when the agy shim is used; Hooks and MCP servers are installed in `~/.gemini/config` (agy ignores `GEMINI_CONFIG_DIR`); they do nothing outside a hungry-agents lease.
 - Inside Rex (`REX_BLOCK` + `REX_SERVER`): default backend is `rex`. If `rex ls` fails (often sandbox), spawn **errors** unless you pass `--terminal-backend hooks_only` explicitly.
 
 ```bash

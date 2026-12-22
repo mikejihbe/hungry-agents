@@ -14,17 +14,21 @@ Requires HUNGRY_AGENTS_LEASE_ID on the parent (or --parent-lease <id>).
 Options:
   --tier <max|high|medium|low>     Capability tier (default: config default_tier)
   --cli <claude|grok|agy|cursor|opencode>
-  --prompt <text>                One-shot task: non-interactive headless run with this prompt
+  --prompt <text>                Initial prompt (interactive TUI on rex/internal; headless on hooks_only)
   --spec-file <path>             Same as --prompt but read from file
   --parent-lease <lease-id>      Parent lease (default: env HUNGRY_AGENTS_LEASE_ID)
   --terminal-backend <id>        hooks_only | internal | rex (default: hooks_only, or rex inside Rex)
   --detach                       Detach child process (default false; required for rex/internal)
+  --interactive                  Force interactive TUI mode even when --prompt is given
+  --headless                     Force headless one-shot mode (-p / run) even on rex/internal
+  --no-focus                     Open Rex child window without focusing it
+  --label <text>                 Custom Rex window/block label
   --json                         Print spawn result JSON
   -h, --help                     Show this help
 
 Modes:
-  With --prompt or --spec-file: child runs headless until the harness exits; use agents send for follow-ups.
-  Without --prompt: interactive TUI child; assign work with agents send --kind context.
+  On rex / internal: opens an interactive TUI agent seeded with --prompt (unless --headless is passed).
+  On hooks_only: runs headless when --prompt or --spec-file is given, or interactive TUI without --prompt.
 
 Inside agy: run spawn from an unsandboxed shell when Rex or ~/.config must be reachable.
 `;

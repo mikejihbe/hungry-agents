@@ -16,6 +16,8 @@ const WRITE_TOOLS = new Set([
   "multiedit",
   "notebookedit",
   "write_file",
+  "write_to_file",
+  "multi_replace_file_content",
   "edit_file",
   "replace_file_content",
   "str_replace_editor",
@@ -47,8 +49,9 @@ function classifyEvent(rawEvent: string): NormalizedHookInput["event"] {
     case "Stop":
       return "Stop";
     case "SessionStart":
-    case "PreInvocation":
       return "SessionStart";
+    case "PreInvocation":
+      return "PreInvocation";
     default:
       return "PreToolUse";
   }

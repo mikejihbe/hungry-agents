@@ -7,6 +7,7 @@ import { MessageRow } from "./types.js";
 
 const DRAIN_EVENTS = new Set([
   "SessionStart",
+  "PreInvocation",
   "PreToolUse",
   "PostToolUse",
   "Stop",

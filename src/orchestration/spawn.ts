@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { loadConfig } from "../config/schema.js";
 import { HungryPaths } from "../paths.js";
 import { resolveDistBundlePaths } from "../shims/harness-artifacts.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { HarnessId, CapabilityTier } from "../types.js";
-import { openAgentsStore, tailLogPath } from "./db.js";
+import { AgentsStore, openAgentsStore, tailLogPath } from "./db.js";
 import { resolveRootLeaseId } from "./root-lease.js";
 import {
   resolveSpawnTerminalBackend,
@@ -31,6 +32,14 @@ export interface SpawnOptions {
   parent_lease_id?: string;
   terminal_backend?: string;
   detach?: boolean;
+  /** Force interactive TUI mode (default true on rex/internal, false on hooks_only when prompt is set). */
+  interactive?: boolean;
+  /** Force non-interactive headless one-shot mode (`-p` / `run`). */
+  headless?: boolean;
+  /** Focus newly opened terminal window on backends that support it (Rex default: true). */
+  focus?: boolean;
+  /** Custom block/window label override. */
+  label?: string;
   extraArgs?: string[];
 }
 
@@ -44,7 +53,59 @@ export interface SpawnResult {
   cli: HarnessId;
   terminal_backend: string;
   detached: boolean;
+  interactive?: boolean;
   pid: number | null;
+}
+
+function computeChildDepth(store: FsStateStore, parentLeaseId: string): number {
+  let depth = 1;
+  let cur: string | null = parentLeaseId;
+  const seen = new Set<string>();
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const rec = store.getLease(cur);
+    if (!rec?.parent_lease_id) break;
+    depth++;
+    cur = rec.parent_lease_id;
+  }
+  return depth;
+}
+
+function parseWindowIdFromHandle(rawJson: string | null): string | null {
+  if (!rawJson?.trim()) return null;
+  try {
+    const parsed = JSON.parse(rawJson) as { window_id?: unknown };
+    return typeof parsed.window_id === "string" && parsed.window_id.trim()
+      ? parsed.window_id.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function collectRexAnchorWindows(
+  agents: AgentsStore,
+  rootLeaseId: string,
+  parentLeaseId: string,
+): string[] {
+  const rows = agents.listSpawnsForRoot(rootLeaseId);
+  const siblingWindows: string[] = [];
+  let parentOwnWindow: string | null = null;
+  for (const r of rows) {
+    if (r.terminal_backend !== "rex") continue;
+    const win = parseWindowIdFromHandle(r.backend_handle_json);
+    if (!win) continue;
+    if (r.parent_lease_id === parentLeaseId) {
+      siblingWindows.push(win);
+    }
+    if (r.child_lease_id === parentLeaseId) {
+      parentOwnWindow = win;
+    }
+  }
+  // Most recent sibling first so #1, #2, #3 stay ordered chronologically beneath their parent.
+  const ordered = siblingWindows.reverse();
+  if (parentOwnWindow) ordered.push(parentOwnWindow);
+  return ordered;
 }
 
 export async function runSpawn(
@@ -114,8 +175,19 @@ export async function runSpawn(
   const initialPrompt = opts.specFile
     ? readFileSync(opts.specFile, "utf8")
     : (opts.prompt ?? "");
+  const isPtyBackend =
+    terminalBackend === "rex" || terminalBackend === "internal";
+  const hasRawExtraArgs = Boolean(opts.extraArgs && opts.extraArgs.length > 0);
   const interactive =
-    !initialPrompt.trim() && (!opts.extraArgs || opts.extraArgs.length === 0);
+    opts.headless === true || opts.interactive === false
+      ? false
+      : opts.interactive === true
+        ? true
+        : hasRawExtraArgs
+          ? !initialPrompt.trim()
+          : isPtyBackend
+            ? true
+            : !initialPrompt.trim();
   const cliArgs = buildHarnessArgv(candidate.cli, {
     interactive,
     prompt: initialPrompt,
@@ -155,7 +227,25 @@ export async function runSpawn(
     );
   }
 
+  const spawnId = randomUUID();
+  let plannedSeq = 1;
+  let rexAnchorCandidates: string[] = [];
+  if (terminalBackend === "rex") {
+    const preAgents = openAgentsStore(paths);
+    try {
+      plannedSeq = preAgents.nextSpawnSeq(rootLeaseId);
+      rexAnchorCandidates = collectRexAnchorWindows(
+        preAgents,
+        rootLeaseId,
+        parentLeaseId,
+      );
+    } finally {
+      preAgents.close();
+    }
+  }
+
   let rexSpawnHandle: Record<string, unknown> | null = null;
+  let detachedTailPath: string | null = null;
 
   if (terminalBackend === "internal") {
     const supervised = await supervisorSpawnPty(paths, rootLeaseId, {
@@ -167,22 +257,40 @@ export async function runSpawn(
     childPid = supervised.pid;
   } else if (terminalBackend === "rex") {
     const { spawnChildInRex } = await import("./terminal-backends/rex.js");
+    const depth = computeChildDepth(store, parentLeaseId);
+    const indent = "  ".repeat(Math.max(0, depth - 1));
+    const defaultWindowLabel = `${indent}↳ #${plannedSeq} ${candidate.cli} (${candidate.account_id})`;
+    const blockLabel =
+      opts.label?.trim() ||
+      `ha-${candidate.cli}-${plannedSeq}-${rootLeaseId.slice(0, 6)}`;
+    const windowLabel = opts.label?.trim() || defaultWindowLabel;
     const rexSpawn = spawnChildInRex(paths, {
       argv: [bundles.nodeExecPath, ...shimArgv],
       env: shimEnv,
       cwd: process.cwd(),
-      label: `ha-spawn-${rootLeaseId.slice(0, 8)}`,
+      label: blockLabel,
+      windowLabel,
+      candidateAfterWindowIds: rexAnchorCandidates,
+      focus: opts.focus,
+      keepOpen: !interactive,
     });
     rexSpawnHandle = rexSpawn.handle.handle_json;
     childPid = null;
   } else if (detached) {
-    const child = spawn(bundles.nodeExecPath, shimArgv, {
-      detached: true,
-      stdio: "ignore",
-      env: shimEnv,
-    });
-    child.unref();
-    childPid = child.pid ?? null;
+    detachedTailPath = tailLogPath(paths, rootLeaseId, spawnId);
+    mkdirSync(dirname(detachedTailPath), { recursive: true });
+    const outFd = openSync(detachedTailPath, "a");
+    try {
+      const child = spawn(bundles.nodeExecPath, shimArgv, {
+        detached: true,
+        stdio: ["ignore", outFd, outFd],
+        env: shimEnv,
+      });
+      child.unref();
+      childPid = child.pid ?? null;
+    } finally {
+      closeSync(outFd);
+    }
   } else {
     const res = spawnSync(bundles.nodeExecPath, shimArgv, {
       stdio: "inherit",
@@ -200,6 +308,7 @@ export async function runSpawn(
         cli: candidate.cli,
         terminal_backend: terminalBackend,
         detached: false,
+        interactive,
         pid: childPid,
       };
     }
@@ -217,14 +326,13 @@ export async function runSpawn(
     );
   }
 
-  const spawnId = randomUUID();
   const agents = openAgentsStore(paths);
   try {
     const spawnSeq = agents.nextSpawnSeq(rootLeaseId);
     const tailPath =
       terminalBackend === "internal"
         ? tailLogPath(paths, rootLeaseId, childLeaseId)
-        : null;
+        : detachedTailPath;
     agents.upsertSpawn({
       spawn_id: spawnId,
       root_lease_id: rootLeaseId,
@@ -255,7 +363,7 @@ export async function runSpawn(
   if (!process.env.HUNGRY_AGENTS_QUIET) {
     process.stderr.write(
       `[hungry-agents] Spawned child lease ${childLeaseId.slice(0, 8)}… ` +
-        `(${candidate.account_id}, ${candidate.cli}, backend=${terminalBackend})\n`,
+        `(${candidate.account_id}, ${candidate.cli}, backend=${terminalBackend}, mode=${interactive ? "interactive" : "headless"})\n`,
     );
   }
 
@@ -269,6 +377,7 @@ export async function runSpawn(
     cli: candidate.cli,
     terminal_backend: terminalBackend,
     detached,
+    interactive,
     pid: childPid,
   };
 }

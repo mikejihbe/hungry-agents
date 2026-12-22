@@ -352,7 +352,7 @@ if (subcmd === "login") {
       };
       let loginArgs: string[] = [];
       if (cli === "claude") {
-        env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR ?? profileDir;
+        env.CLAUDE_CONFIG_DIR = account.env.CLAUDE_CONFIG_DIR ?? profileDir;
         // `claude login` is not an auth subcommand in current Claude Code:
         // it boots the interactive REPL with "login" as the prompt text.
         // `claude auth login` runs the browser OAuth flow and exits.

@@ -71,6 +71,7 @@ Telemetry, Scheduling & Debugging:
   agents status [--root <lease-id>] [--all] [--json]  Child health (or global view with --all)
   agents tail --child <lease-id> [--lines N]   Fallback ring log when a backend provides one
   agents backends [--json]                   List terminal backends (add-ons optional)
+  agents close --child <lease-id> [--force]     Stop an accepted child and close its window
   agents vacuum [--root <lease-id>] [--older-than-days 90] [--no-compact]
   which <cli> [--tier <t>] [--json]      Show [shim] -> [account + env + args] -> [real binary]
   smoke [--json] [--harness <c>] [--backend <ids>|all] [--live] [--live-spawn] [--strict]

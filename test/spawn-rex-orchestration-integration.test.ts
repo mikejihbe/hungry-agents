@@ -84,7 +84,7 @@ test("integration: rex JSON + spawn lease env (spawnChildInRex covered in rex-ba
   assert.equal(rexServerReachable(paths, rexEnv), true);
 });
 
-test("integration: child result drains to agy PreToolUse additionalContext", () => {
+test("integration: child result reaches agy through PreInvocation injectSteps", () => {
   const tmp = mkdtempSync(join(tmpdir(), "ha-int-drain-"));
   const paths = makePaths(tmp);
   const store = new FsStateStore(paths);
@@ -103,15 +103,25 @@ test("integration: child result drains to agy PreToolUse additionalContext", () 
   const now = Date.now();
   const parentLease: LeaseRecord = {
     lease_id: parentId,
+    parent_lease_id: null,
     account_id: acct.id,
+    billed_message_ids: [],
     cli: "agy",
     tier: "medium",
+    model_id: null,
     pid: process.pid,
+    host: "local",
     worktree_path: tmp,
     state: "ACTIVE",
     grace_remaining: 3,
+    started_at_ms: now,
     heartbeat_at_ms: now,
-    created_at_ms: now,
+    ended_at_ms: null,
+    exit_code: null,
+    estimated_cached_tokens: 0,
+    handoff_path: null,
+    handoff_claimed_by: null,
+    turns: [],
   };
   const childLease: LeaseRecord = {
     ...parentLease,
@@ -156,13 +166,7 @@ test("integration: child result drains to agy PreToolUse additionalContext", () 
 
   const io = renderHookOutcome(
     "agy",
-    {
-      event: "PreToolUse",
-      leaseId: parentId,
-      cwd: tmp,
-      toolName: "run_command",
-      category: "shell",
-    },
+    { event: "PreInvocation", leaseId: parentId, cwd: tmp, category: "other" },
     {
       allow: true,
       leaseState: "ACTIVE",
@@ -171,12 +175,8 @@ test("integration: child result drains to agy PreToolUse additionalContext", () 
       systemNotice: drain,
     },
   );
-  const payload = JSON.parse(io.stdout) as {
-    additionalContext?: string;
-    decision?: string;
-  };
-  assert.equal(payload.decision, "allow");
-  assert.ok(payload.additionalContext?.includes("[hungry-agents overseer]"));
+  assert.ok(io.stdout.includes("injectSteps"));
+  assert.ok(io.stdout.includes("[hungry-agents overseer]"));
 });
 
 test("integration: SessionStart includes lease preamble for agy", () => {

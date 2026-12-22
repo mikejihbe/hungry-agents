@@ -274,11 +274,18 @@ test("hooks_only is default terminal backend", () => {
   assert.equal(DEFAULT_TERMINAL_BACKEND_ID, "hooks_only");
   const tmp = mkdtempSync(join(tmpdir(), "ha-orch-be-"));
   const paths = makePaths(tmp);
-  const list = listTerminalBackends(paths);
-  const hooks = list.find((b) => b.id === "hooks_only");
-  const rex = list.find((b) => b.id === "rex");
-  assert.ok(hooks?.available);
-  assert.equal(rex?.available, false);
+  const prevRexBin = process.env.HUNGRY_AGENTS_REX_BIN;
+  process.env.HUNGRY_AGENTS_REX_BIN = "/nonexistent/rex-binary-for-test";
+  try {
+    const list = listTerminalBackends(paths);
+    const hooks = list.find((b) => b.id === "hooks_only");
+    const rex = list.find((b) => b.id === "rex");
+    assert.ok(hooks?.available);
+    assert.equal(rex?.available, false);
+  } finally {
+    if (prevRexBin === undefined) delete process.env.HUNGRY_AGENTS_REX_BIN;
+    else process.env.HUNGRY_AGENTS_REX_BIN = prevRexBin;
+  }
 });
 
 test("agentsContextBlock formats overseer prefix", () => {

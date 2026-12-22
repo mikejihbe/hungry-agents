@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { loadConfig } from "../config/schema.js";
+import { createEmptyConfig, loadConfig } from "../config/schema.js";
 import { HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
 import {
   listTerminalBackends,
@@ -17,7 +17,6 @@ import {
 } from "../types.js";
 import { runDoctor, DoctorCheck } from "../cli/doctor.js";
 import {
-  ensureAgyProfileIntegration,
   HUNGRY_AGY_HOOK_SET_ID,
   resolveAgyHooksJsonPath,
   resolveAgyMcpConfigPath,
@@ -182,31 +181,10 @@ function harnessArtifactsCheck(
 
 function agyProfileIntegrationCheck(
   harness: HarnessId,
-  paths: HungryPaths,
-  store: FsStateStore,
-  account: AccountSpec,
 ): SmokeCheck[] {
   if (harness !== "agy") return [];
-  const bundles = resolveDistBundlePaths();
-  const profileDir =
-    account.profile_dir ??
-    join(paths.profilesDir, toSafeFileSlug(account.id));
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    GEMINI_CONFIG_DIR: join(profileDir, "gemini", "config"),
-  };
-  try {
-    ensureAgyProfileIntegration(env, bundles);
-  } catch (err) {
-    return [
-      {
-        id: "agy:profile:integration",
-        harness: "agy",
-        severity: "fail",
-        detail: err instanceof Error ? err.message : String(err),
-      },
-    ];
-  }
+  // Read-only: a session launch installs these; a smoke check must not.
+  const env: NodeJS.ProcessEnv = { ...process.env };
   const hooksPath = resolveAgyHooksJsonPath(env);
   const mcpPath = resolveAgyMcpConfigPath(env);
   let hookSetOk = false;
@@ -225,7 +203,11 @@ function agyProfileIntegrationCheck(
       string,
       unknown
     >;
-    mcpOk = Boolean(mcp["hungry-agents"]);
+    mcpOk = Boolean(
+      (mcp.mcpServers as Record<string, unknown> | undefined)?.[
+        "hungry-agents"
+      ],
+    );
   } catch {
     mcpOk = false;
   }
@@ -242,7 +224,7 @@ function agyProfileIntegrationCheck(
       harness: "agy",
       severity: mcpOk ? "pass" : "fail",
       detail: mcpPath,
-      hint: "agy loads MCP from ~/.gemini/config/mcp_config.json (per GEMINI_CONFIG_DIR).",
+      hint: "agy loads MCP from ~/.gemini/config/mcp_config.json (agy ignores GEMINI_CONFIG_DIR).",
     },
   ];
 }
@@ -385,9 +367,19 @@ async function liveSpawnChecks(
   } = {},
 ): Promise<SmokeCheck[]> {
   const out: SmokeCheck[] = [];
-  const config = loadConfig(paths);
-  const store = new FsStateStore(paths);
-  if (!store.getLease(parentLeaseId)) {
+  let config = createEmptyConfig();
+  try {
+    config = loadConfig(paths);
+  } catch {
+    // Already reported via configReadableCheck / doctor:config_file (e.g. sandbox EPERM).
+  }
+  let store: FsStateStore | null = null;
+  try {
+    store = new FsStateStore(paths);
+  } catch {
+    // Already reported via doctor:state_directory (e.g. sandbox EPERM).
+  }
+  if (!store?.getLease(parentLeaseId)) {
     return [
       {
         id: "live_spawn:parent_lease",
@@ -610,8 +602,18 @@ export async function runSmoke(
     });
   }
 
-  const config = loadConfig(paths);
-  const store = new FsStateStore(paths);
+  let config = createEmptyConfig();
+  try {
+    config = loadConfig(paths);
+  } catch {
+    // Already reported via configReadableCheck / doctor:config_file (e.g. sandbox EPERM).
+  }
+  let store: FsStateStore | null = null;
+  try {
+    store = new FsStateStore(paths);
+  } catch {
+    // Already reported via doctor:state_directory (e.g. sandbox EPERM).
+  }
 
   for (const harness of harnesses) {
     const acctCheck = harnessAccountCheck(harness, config.accounts);
@@ -621,10 +623,7 @@ export async function runSmoke(
       push(checks, c);
     }
     if (hasAccount) {
-      const account = config.accounts.find(
-        (a) => a.enabled && a.cli === harness,
-      )!;
-      for (const c of agyProfileIntegrationCheck(harness, paths, store, account)) {
+      for (const c of agyProfileIntegrationCheck(harness)) {
         push(checks, c);
       }
     }

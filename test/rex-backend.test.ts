@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, mkdtempSync, mkdirSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -123,6 +129,7 @@ test("rex backend reaches fake rex and delivers nudge", async () => {
     backend_handle_json: JSON.stringify({ block_id: "block:fake-rex-child" }),
     tail_log_path: null,
     created_at_ms: Date.now(),
+    ended_at_ms: null,
     activity_state: null,
     activity_at_ms: null,
   };
@@ -151,19 +158,53 @@ test("rex backend reaches fake rex and delivers nudge", async () => {
   }
 });
 
-test("spawnChildInRex returns rex block handle", () => {
+test("spawnChildInRex returns rex block handle, focuses by default, renames window, and orders after parent", () => {
   chmodSync(fakeRex, 0o755);
   const tmp = mkdtempSync(join(tmpdir(), "ha-rex-sp-"));
   const paths = makePaths(tmp);
   const leaseOut = join(tmp, "lease-out.txt");
+  const logFile = join(tmp, "rex-calls.jsonl");
   const outcome = spawnChildInRex(paths, {
     argv: [process.execPath, "-e", "process.exit(0)"],
     env: envWithFakeRex({
       HUNGRY_AGENTS_LEASE_OUT_FILE: leaseOut,
+      REX_BLOCK: "block:parent",
+      FAKE_REX_LOG: logFile,
     }),
     cwd: tmp,
     label: "ha-test",
+    windowLabel: "↳ #1 claude (claude:work)",
   });
   assert.equal(outcome.handle.backend_id, "rex");
   assert.equal(outcome.creation?.block_id, "block:fake-rex-child");
+  assert.equal(outcome.creation?.window_id, "window:fake-rex-child");
+
+  const calls = readFileSync(logFile, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as string[]);
+
+  const runCall = calls.find((c) => c.includes("run"));
+  assert.ok(runCall, "expected rex run call");
+  assert.ok(runCall.includes("--focus=true"), "expected --focus=true by default");
+  assert.ok(
+    !runCall.includes("--keep-open"),
+    "interactive Rex spawn should not set --keep-open",
+  );
+
+  const renameCall = calls.find(
+    (c) => c.includes("window") && c.includes("rename"),
+  );
+  assert.ok(
+    renameCall?.includes("↳ #1 claude (claude:work)"),
+    "expected rex window rename with hierarchical label",
+  );
+
+  const moveCall = calls.find(
+    (c) => c.includes("window") && c.includes("move"),
+  );
+  assert.ok(
+    moveCall?.includes("--after") && moveCall.includes("window:parent"),
+    "expected rex window move --after window:parent",
+  );
 });

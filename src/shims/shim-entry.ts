@@ -117,6 +117,7 @@ async function runShim(): Promise<void> {
   }
 
   const { cli, forwardedArgs } = detectInvokedCli(process.argv.slice(2));
+  process.title = `ha:${cli}`;
   const paths = resolveHungryPaths();
   const realBinary = resolveUpstreamBinary(
     HARNESS_BINARY_NAMES[cli],
@@ -146,9 +147,16 @@ async function runShim(): Promise<void> {
     isNonSessionPassthroughArgv(forwardedArgs) ||
     matchingAccounts.length === 0
   ) {
+    const passEnv: NodeJS.ProcessEnv = { ...cleanEnvBase };
+    if (matchingAccounts.length === 0) {
+      delete passEnv.HUNGRY_AGENTS_ACCOUNT_ID;
+      delete passEnv.HUNGRY_AGENTS_LEASE_ID;
+      delete passEnv.HUNGRY_AGENTS_HANDOFF_FILE;
+      delete passEnv.HUNGRY_AGENTS_TIER;
+    }
     const child = spawn(realBinary, forwardedArgs, {
       stdio: "inherit",
-      env: cleanEnvBase,
+      env: passEnv,
     });
     child.on("exit", (code) => process.exit(code ?? 0));
     return;

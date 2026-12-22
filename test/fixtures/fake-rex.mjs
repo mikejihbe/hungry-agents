@@ -2,10 +2,14 @@
 /**
  * Minimal Rex CLI stand-in for unit tests (not a full Rex emulator).
  */
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 
-const args = [...process.argv.slice(2)];
+const rawArgs = [...process.argv.slice(2)];
+if (process.env.FAKE_REX_LOG) {
+  appendFileSync(process.env.FAKE_REX_LOG, JSON.stringify(rawArgs) + "\n");
+}
 
+const args = [...rawArgs];
 while (args[0] === "-S") args.splice(0, 2);
 
 const cmd = args.shift();
@@ -17,11 +21,37 @@ if (cmd === "ls") {
 }
 
 if (cmd === "send") {
+  if (args.includes("--submit")) {
+    process.stderr.write("Error: unknown flag: --submit\n");
+    process.exit(2);
+  }
+  process.exit(0);
+}
+
+if (cmd === "send-key") {
   process.exit(0);
 }
 
 if (cmd === "capture") {
   process.stdout.write("line1\nline2\nprompt> \n");
+  process.exit(0);
+}
+
+if (cmd === "block" && args[0] === "ls") {
+  const blocks = process.env.FAKE_REX_BLOCKS_JSON
+    ? JSON.parse(process.env.FAKE_REX_BLOCKS_JSON)
+    : [
+        {
+          block_id: "block:parent",
+          window_id: "window:parent",
+          label: "shell",
+        },
+      ];
+  process.stdout.write(JSON.stringify({ blocks }) + "\n");
+  process.exit(0);
+}
+
+if (cmd === "window" && (args[0] === "rename" || args[0] === "move")) {
   process.exit(0);
 }
 
@@ -43,7 +73,8 @@ if (cmd === "run") {
   }
   process.stdout.write(
     `${JSON.stringify({
-      block_id: "block:fake-rex-child",
+      window_id: "window:fake-rex-child",
+      block_ids: ["block:fake-rex-child"],
       session_id: "session:fake-rex",
     })}\n`,
   );

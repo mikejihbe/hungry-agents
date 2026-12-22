@@ -9,7 +9,12 @@ export type NormalizedToolCategory =
   | "other";
 
 export interface NormalizedHookInput {
-  event: "PreToolUse" | "PostToolUse" | "Stop" | "SessionStart";
+  event:
+    | "PreToolUse"
+    | "PostToolUse"
+    | "PreInvocation"
+    | "Stop"
+    | "SessionStart";
   leaseId: string | null;
   cwd: string;
   toolName?: string;
