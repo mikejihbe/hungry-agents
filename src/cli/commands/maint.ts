@@ -30,6 +30,7 @@ import { accountMaxOverageUsd } from "../../overage/account.js";
 import { runDispatch } from "../dispatch.js";
 import { ensureFreshProbesForRouting } from "../../scheduler/probe-refresh.js";
 import { runDoctor } from "../doctor.js";
+import { runSmokeCommand } from "./smoke.js";
 import { claudeProfileCredentialsChanged, runInteractiveLogin, snapshotClaudeProfileCredentials } from "../interactive-login.js";
 import { runInstall, runUninstall } from "../installer.js";
 import { parseCliFlag, parseTierFlag } from "../flags.js";
@@ -41,11 +42,40 @@ export async function tryMaintCommands(
   paths: HungryPaths,
   rawArgv: string[],
 ): Promise<boolean> {
+if (subcmd === "smoke") {
+  await runSmokeCommand(paths, rawArgv);
+  return true;
+}
+
 if (subcmd === "doctor") {
   const { values } = parseArgs({
     args: rawArgv.slice(1),
-    options: { json: { type: "boolean", default: false } },
+    options: {
+      json: { type: "boolean", default: false },
+      smoke: { type: "boolean", default: false },
+      live: { type: "boolean", default: false },
+      "live-spawn": { type: "boolean", default: false },
+      harness: { type: "string" },
+      backend: { type: "string" },
+      strict: { type: "boolean", default: false },
+    },
   });
+  if (values.smoke === true) {
+    await runSmokeCommand(paths, [
+      "smoke",
+      ...(values.live ? ["--live"] : []),
+      ...(values["live-spawn"] ? ["--live-spawn"] : []),
+      ...(values.json ? ["--json"] : []),
+      ...(values.strict ? ["--strict"] : []),
+      ...(typeof values.harness === "string"
+        ? ["--harness", values.harness]
+        : []),
+      ...(typeof values.backend === "string"
+        ? ["--backend", values.backend]
+        : []),
+    ]);
+    return true;
+  }
   const res = runDoctor(paths);
   if (values.json) {
     process.stdout.write(JSON.stringify(res, null, 2) + "\n");

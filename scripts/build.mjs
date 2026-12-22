@@ -22,6 +22,11 @@ const cliEntrypoints = [
   { in: "src/hooks/hook-entry.ts", out: "dist/hook.mjs", shebang: true },
   { in: "src/mcp/mcp-entry.ts", out: "dist/mcp.mjs", shebang: true },
   { in: "src/hooks/opencode-plugin.ts", out: "dist/opencode-plugin.mjs", shebang: false },
+  {
+    in: "src/smoke/live-matrix-cli.ts",
+    out: "dist/smoke-live-matrix.mjs",
+    shebang: true,
+  },
 ];
 
 for (const entry of cliEntrypoints) {

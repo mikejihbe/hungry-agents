@@ -127,6 +127,7 @@ export async function tryResumeSessionCommand(
         tier,
         cli: targetCli,
         importContextFile: importFile,
+        preferredAccountId: located.accountId ?? undefined,
         parentLeaseId: parentLeaseId || undefined,
         interactiveSeed: parentLeaseId
           ? "You are a project-manager child under the orchestration parent. The prior transcript was loaded at session start. Post status/results upward via hungry-agents agents post or MCP post_to_parent."

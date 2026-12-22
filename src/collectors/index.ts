@@ -45,6 +45,19 @@ export async function probeSingleAccount(
   }
 }
 
+function accountHasOkWindowQuote(
+  store: FsStateStore,
+  account: AccountSpec,
+): boolean {
+  const winIds =
+    account.windows.length > 0
+      ? account.windows.map((w) => w.id)
+      : ["__health__"];
+  return winIds.some(
+    (wid) => store.getWindowQuote(account.id, wid)?.status === "ok",
+  );
+}
+
 export async function probeAndRecordAccounts(
   config: HungryConfig,
   store: FsStateStore,
@@ -98,6 +111,11 @@ export async function probeAndRecordAccounts(
           })),
           res.extra_usage_enabled,
         );
+      } else if (
+        res.status === "rate_limited" &&
+        accountHasOkWindowQuote(store, acct)
+      ) {
+        // Keep last good readings so routing isn't blocked after Anthropic HTTP 429.
       } else {
         const winIds =
           acct.windows.length > 0

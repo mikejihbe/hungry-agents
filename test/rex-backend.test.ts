@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -8,6 +8,7 @@ import { resolveSpawnTerminalBackend } from "../src/orchestration/terminal-backe
 import {
   isInsideRexTerminal,
   parseRexCreationJson,
+  resolveRexBinary,
   rexServerReachable,
 } from "../src/orchestration/terminal-backends/rex-cli.js";
 import {
@@ -46,6 +47,20 @@ test("isInsideRexTerminal reads Rex block context env", () => {
   );
 });
 
+test("resolveSpawnTerminalBackend errors when Rex env set but server unreachable", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ha-rex-fail-"));
+  const paths = makePaths(tmp);
+  assert.throws(
+    () =>
+      resolveSpawnTerminalBackend(paths, undefined, {
+        REX_BLOCK: "block:x",
+        REX_SERVER: "/nonexistent/rex.sock",
+        HUNGRY_AGENTS_REX_BIN: "/nonexistent/rex",
+      }),
+    /rex ls.*failed/i,
+  );
+});
+
 test("resolveSpawnTerminalBackend prefers explicit flag", () => {
   const tmp = mkdtempSync(join(tmpdir(), "ha-rex-res-"));
   const paths = makePaths(tmp);
@@ -64,6 +79,31 @@ test("parseRexCreationJson accepts block_id shape", () => {
   );
   assert.equal(parsed?.block_id, "block:abc");
   assert.equal(parsed?.session_id, "session:xyz");
+});
+
+test("parseRexCreationJson accepts rex run block_ids array", () => {
+  const parsed = parseRexCreationJson(
+    JSON.stringify({
+      window_id: "window:01a",
+      block_ids: ["block:01b"],
+      revision: 51,
+    }),
+  );
+  assert.equal(parsed?.block_id, "block:01b");
+  assert.equal(parsed?.window_id, "window:01a");
+});
+
+test("resolveRexBinary finds rex on PATH when env is passed correctly", () => {
+  chmodSync(fakeRex, 0o755);
+  const tmp = mkdtempSync(join(tmpdir(), "ha-rex-bin-"));
+  const paths = makePaths(tmp);
+  const binDir = join(tmp, "bin");
+  mkdirSync(binDir, { recursive: true });
+  const fakeInPath = join(binDir, "rex");
+  copyFileSync(fakeRex, fakeInPath);
+  chmodSync(fakeInPath, 0o755);
+  const resolved = resolveRexBinary(paths, { PATH: binDir });
+  assert.equal(resolved, fakeInPath);
 });
 
 test("rex backend reaches fake rex and delivers nudge", async () => {

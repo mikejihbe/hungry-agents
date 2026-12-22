@@ -147,25 +147,41 @@ function resolveRepoSkillDir(skillName: string): string | null {
   return existsSync(join(candidate, "SKILL.md")) ? candidate : null;
 }
 
+function removeSkillSymlinkIfLink(
+  globalSkillsDir: string,
+  skillName: string,
+): void {
+  const linkTarget = join(globalSkillsDir, skillName);
+  try {
+    if (lstatSync(linkTarget).isSymbolicLink()) {
+      unlinkSync(linkTarget);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function linkRepoSkill(home: string, skillName: string): string | null {
   const repoSkillDir = resolveRepoSkillDir(skillName);
   if (!repoSkillDir) return null;
   const globalSkillsDir = join(home, ".agents", "skills");
   mkdirSync(globalSkillsDir, { recursive: true });
   const linkTarget = join(globalSkillsDir, skillName);
-  try {
-    const st = lstatSync(linkTarget);
-    if (st.isSymbolicLink()) {
-      unlinkSync(linkTarget);
-    }
-  } catch {
-    // ignore
-  }
+  removeSkillSymlinkIfLink(globalSkillsDir, skillName);
   if (!existsSync(linkTarget)) {
     symlinkSync(repoSkillDir, linkTarget, "dir");
     return linkTarget;
   }
   return linkTarget;
+}
+
+function installHungryAgentsSkillLink(home: string): string | null {
+  const globalSkillsDir = join(home, ".agents", "skills");
+  mkdirSync(globalSkillsDir, { recursive: true });
+  for (const legacy of ["quota-dispatch", "orchestration"]) {
+    removeSkillSymlinkIfLink(globalSkillsDir, legacy);
+  }
+  return linkRepoSkill(home, "hungry-agents");
 }
 
 export function runInstall(
@@ -206,7 +222,7 @@ export function runInstall(
     }
   }
 
-  const skillSymlink = linkRepoSkill(home, "orchestration");
+  const skillSymlink = installHungryAgentsSkillLink(home);
 
   let launchdPlist: string | null = null;
   let systemdUnitDir: string | null = null;
@@ -389,11 +405,11 @@ export function runUninstall(
     removed.push(paths.pluginsDir);
   }
 
-  for (const skillName of ["orchestration", "quota-dispatch"]) {
+  for (const skillName of ["hungry-agents", "orchestration", "quota-dispatch"]) {
     const skillLink =
-      skillName === "orchestration"
+      skillName === "hungry-agents"
         ? (manifest?.skill_symlink ??
-          join(home, ".agents", "skills", "orchestration"))
+          join(home, ".agents", "skills", "hungry-agents"))
         : join(home, ".agents", "skills", skillName);
     try {
       if (lstatSync(skillLink).isSymbolicLink()) {

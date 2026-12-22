@@ -55,7 +55,7 @@ Telemetry, Scheduling & Debugging:
                                          (no prompt: open an interactive session on the best account)
                                          Dispatch work with automatic cross-account rollover
   spawn [--tier <t>] [--cli <c>] [--prompt <text>] [--spec-file <path>] [--parent-lease <id>]
-        [--terminal-backend hooks_only|internal] [--detach] [--json]
+        [--terminal-backend hooks_only|internal|rex] [--detach] [--json]
                                          Quota-routed child session under parent lease (orchestration)
   supervise --root-lease <id>              Long-lived supervisor for a root lease (internal backend)
   handoffs [--all] [--json]              List unclaimed per-lease rollover handoffs
@@ -73,7 +73,9 @@ Telemetry, Scheduling & Debugging:
   agents backends [--json]                   List terminal backends (add-ons optional)
   agents vacuum [--root <lease-id>] [--older-than-days 90] [--no-compact]
   which <cli> [--tier <t>] [--json]      Show [shim] -> [account + env + args] -> [real binary]
-  doctor [--json]                        Verify Node, config, JSON state dirs, PATH shims, and CLIs
+  smoke [--json] [--harness <c>] [--backend <ids>|all] [--live] [--live-spawn] [--strict]
+                                         All-harness + terminal-backend smoke (offline by default)
+  doctor [--json] [--smoke] [--live] …   Health checks; --smoke runs full harness smoke suite
   daemon [--once]                        Run periodic background probe loop
 `;
 

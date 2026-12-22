@@ -13,4 +13,6 @@ export interface DispatchOptions {
   interactiveSeed?: string;
   /** New lease is a child of this orchestration parent (see spawn --parent-lease). */
   parentLeaseId?: string;
+  /** Pin routing to this account when resuming a harness session from a known profile. */
+  preferredAccountId?: string;
 }

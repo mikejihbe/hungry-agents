@@ -233,6 +233,31 @@ export class AgentsStore {
     return row !== undefined;
   }
 
+  getLatestResultForChild(childLeaseId: string): MessageRow | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE from_lease_id = ? AND kind = 'result'
+         ORDER BY created_at_ms DESC LIMIT 1`,
+      )
+      .get(childLeaseId) as MessageRow | undefined;
+    return row ?? null;
+  }
+
+  listRecentMessagesFromChild(
+    childLeaseId: string,
+    limit = 5,
+  ): MessageRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE from_lease_id = ?
+         ORDER BY created_at_ms DESC
+         LIMIT ?`,
+      )
+      .all(childLeaseId, limit) as unknown as MessageRow[];
+  }
+
   listPendingForHook(toLeaseId: string, limit = 20): MessageRow[] {
     return this.db
       .prepare(

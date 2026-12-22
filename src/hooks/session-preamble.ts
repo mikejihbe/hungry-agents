@@ -1,0 +1,26 @@
+import { FsStateStore } from "../state/fs-store.js";
+import { HungryConfig } from "../types.js";
+import { isInsideRexTerminal } from "../orchestration/terminal-backends/rex-cli.js";
+
+/** Short SessionStart context so leased agy/claude sessions know how to spawn children without printenv. */
+export function buildHungryAgentsSessionPreamble(
+  leaseId: string,
+  config: HungryConfig,
+  store: FsStateStore,
+): string | null {
+  const lease = store.getLease(leaseId);
+  if (!lease) return null;
+  const account = config.accounts.find((a) => a.id === lease.account_id);
+  const accountLabel = account?.id ?? lease.account_id;
+  const rex = isInsideRexTerminal();
+  const terminalHint = rex
+    ? "terminal: Rex (REX_BLOCK). Spawn with --terminal-backend rex from an unsandboxed shell if agy blocks ~/Library."
+    : "terminal: local.";
+  return [
+    "[hungry-agents] Quota-managed session active.",
+    `Lease ${leaseId} · account ${accountLabel} · tier ${lease.tier} · ${terminalHint}`,
+    "Delegate subtasks via MCP `spawn_child` or `hungry-agents spawn --tier <low|medium|high|max> --prompt \"…\" --detach`.",
+    "Do not use the host in-process subagent/Task tools for quota-routed children.",
+    "Child workers: post `agents post --kind result --outcome succeeded|failed --body \"…\"` when done; parent integrates via hooks.",
+  ].join("\n");
+}
