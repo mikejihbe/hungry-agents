@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { loadConfig } from "../../config/schema.js";
 import { HungryPaths } from "../../paths.js";
+import { FsStateStore } from "../../state/fs-store.js";
 import { parseCliFlag, parseTierFlag } from "../flags.js";
 import { runDispatch } from "../dispatch.js";
 import {
@@ -23,6 +24,7 @@ export async function tryResumeSessionCommand(
     options: {
       tier: { type: "string" },
       cli: { type: "string" },
+      "parent-lease": { type: "string" },
       json: { type: "boolean", default: false },
       "dry-run": { type: "boolean", default: false },
     },
@@ -32,11 +34,24 @@ export async function tryResumeSessionCommand(
   const sessionId = positionals[0]?.trim();
   if (!sessionId) {
     throw new Error(
-      "Usage: hungry-agents resume-session <session-id> [--tier <t>] [--cli <harness>] [--dry-run] [--json]",
+      "Usage: hungry-agents resume-session <session-id> [--tier <t>] [--cli <harness>] [--parent-lease <lease-id>] [--dry-run] [--json]",
     );
   }
 
   const config = loadConfig(paths);
+  const parentLeaseId =
+    typeof values["parent-lease"] === "string"
+      ? values["parent-lease"].trim()
+      : "";
+  if (parentLeaseId) {
+    const store = new FsStateStore(paths);
+    if (!store.getLease(parentLeaseId)) {
+      throw new Error(`Parent lease "${parentLeaseId}" not found`);
+    }
+    if (isLikelyHungryLeaseId(sessionId) && sessionId === parentLeaseId) {
+      throw new Error("session-id and --parent-lease cannot be the same lease id");
+    }
+  }
   const harnessFilter = parseCliFlag(
     typeof values.cli === "string" ? values.cli : undefined,
   );
@@ -66,6 +81,7 @@ export async function tryResumeSessionCommand(
     worktree_path: located.worktreePath,
     title: located.title,
     import_file: importFile,
+    parent_lease_id: parentLeaseId || null,
     dry_run: Boolean(values["dry-run"]),
   };
 
@@ -101,8 +117,10 @@ export async function tryResumeSessionCommand(
         tier,
         cli: harnessFilter ?? undefined,
         importContextFile: importFile,
-        interactiveSeed:
-          "Continue where the imported session left off. The full prior transcript is attached below.",
+        parentLeaseId: parentLeaseId || undefined,
+        interactiveSeed: parentLeaseId
+          ? "You are a project-manager child session under the orchestration parent. Continue where the imported session left off. Post status and results upward via hungry-agents agents post / MCP post_to_parent. Full prior transcript is attached below."
+          : "Continue where the imported session left off. The full prior transcript is attached below.",
       },
       paths,
     );
