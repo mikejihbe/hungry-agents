@@ -29,6 +29,10 @@ export async function runSpawnCommand(
       "parent-lease": { type: "string" },
       "terminal-backend": { type: "string" },
       detach: { type: "boolean", default: false },
+      interactive: { type: "boolean" },
+      headless: { type: "boolean" },
+      "no-focus": { type: "boolean", default: false },
+      label: { type: "string" },
       json: { type: "boolean", default: false },
     },
   });
@@ -51,6 +55,14 @@ export async function runSpawnCommand(
           ? values["terminal-backend"]
           : undefined,
       detach: values.detach === true,
+      interactive:
+        typeof values.interactive === "boolean"
+          ? values.interactive
+          : undefined,
+      headless:
+        typeof values.headless === "boolean" ? values.headless : undefined,
+      focus: values["no-focus"] === true ? false : undefined,
+      label: typeof values.label === "string" ? values.label : undefined,
       extraArgs: passthrough,
     },
     paths,

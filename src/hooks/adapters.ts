@@ -26,7 +26,13 @@ export function renderNoLeaseOutcome(
   harness: HookHarness,
   explicitEvent?: string,
 ): HookIoResult {
-  if (harness === "agy" || harness === "grok") {
+  if (harness === "agy") {
+    // Say nothing before a tool: "allow" would auto-approve it in sessions we don't manage.
+    return explicitEvent === "PreToolUse" || !explicitEvent
+      ? { exitCode: 0, stdout: "", stderr: "" }
+      : jsonOutcome({});
+  }
+  if (harness === "grok") {
     const payload =
       explicitEvent === "PreToolUse" || !explicitEvent
         ? { decision: "allow" }
@@ -58,13 +64,39 @@ export function renderHookOutcome(
         },
       });
     }
-    if (verdict.systemNotice) {
-      return jsonOutcome({ additionalContext: verdict.systemNotice });
+    // Claude reads injected text only from hookSpecificOutput. On Stop it would
+    // also force another turn, so nothing is sent there.
+    if (verdict.systemNotice && input.event !== "Stop") {
+      return jsonOutcome({
+        hookSpecificOutput: {
+          hookEventName: input.event,
+          additionalContext: verdict.systemNotice,
+        },
+      });
     }
     return { exitCode: 0, stdout: "", stderr: "" };
   }
 
-  if (harness === "grok" || harness === "agy") {
+  if (harness === "agy") {
+    if (input.event === "PreToolUse") {
+      return verdict.allow
+        ? { exitCode: 0, stdout: "", stderr: "" }
+        : jsonOutcome(decisionPayload(verdict));
+    }
+    const canInject =
+      input.event === "SessionStart" || input.event === "PreInvocation";
+    return jsonOutcome(
+      canInject && verdict.systemNotice
+        ? {
+            injectSteps: [
+              { systemMessage: { systemMessage: verdict.systemNotice } },
+            ],
+          }
+        : {},
+    );
+  }
+
+  if (harness === "grok") {
     if (input.event === "PreToolUse") {
       const base = decisionPayload(verdict);
       return jsonOutcome(
@@ -73,21 +105,8 @@ export function renderHookOutcome(
           : base,
       );
     }
-    if (input.event === "SessionStart" && verdict.systemNotice) {
-      if (harness === "agy") {
-        return jsonOutcome({
-          injectSteps: [
-            { systemMessage: { systemMessage: verdict.systemNotice } },
-          ],
-        });
-      }
-      return jsonOutcome({ additionalContext: verdict.systemNotice });
-    }
     if (verdict.systemNotice) {
       return jsonOutcome({ additionalContext: verdict.systemNotice });
-    }
-    if (harness === "agy") {
-      return { exitCode: 0, stdout: "{}\n", stderr: "" };
     }
     return { exitCode: 0, stdout: "", stderr: "" };
   }
@@ -132,7 +151,8 @@ export function renderHookError(
     }
     return {
       exitCode: 0,
-      stdout: JSON.stringify({ decision: "allow" }) + "\n",
+      stdout:
+        JSON.stringify(harness === "agy" ? {} : { decision: "allow" }) + "\n",
       stderr: errorStderr,
     };
   }

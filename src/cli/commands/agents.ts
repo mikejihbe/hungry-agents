@@ -10,6 +10,7 @@ import {
   runAgentsTail,
   runAgentsVacuum,
 } from "../../orchestration/agents-cli.js";
+import { closeChild } from "../../orchestration/close.js";
 
 import { AGENTS_HELP, argvWantsHelp } from "../subcommand-help.js";
 
@@ -24,7 +25,7 @@ export async function runAgentsCommand(
   const sub = argv[0];
   if (!sub) {
     throw new Error(
-      `Usage: hungry-agents agents <send|post|status|tail|vacuum|backends> ...`,
+      `Usage: hungry-agents agents <send|post|status|tail|close|vacuum|backends> ...`,
     );
   }
   const store = new FsStateStore(paths);
@@ -215,6 +216,35 @@ export async function runAgentsCommand(
       if (res.path) process.stderr.write(`# ${res.source}: ${res.path}\n`);
       process.stdout.write(res.text + "\n");
     }
+    return;
+  }
+
+  if (sub === "close") {
+    const { values } = parseArgs({
+      args: argv.slice(1),
+      options: {
+        child: { type: "string" },
+        force: { type: "boolean", default: false },
+        json: { type: "boolean", default: false },
+      },
+    });
+    if (typeof values.child !== "string") {
+      throw new Error(`agents close requires --child <lease-id>`);
+    }
+    const res = await closeChild(store, paths, {
+      child_lease_id: values.child,
+      force: values.force === true,
+    });
+    if (values.json) {
+      process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+    } else {
+      for (const c of res.closed) {
+        process.stdout.write(
+          `${c.child_lease_id.slice(0, 8)}… ${c.detail}\n`,
+        );
+      }
+    }
+    if (!res.ok) process.exitCode = 1;
     return;
   }
 

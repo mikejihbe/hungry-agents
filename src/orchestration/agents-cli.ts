@@ -14,6 +14,7 @@ import {
   resolveAgentsContext,
 } from "./status.js";
 import { deliverNudgeForSpawn, recordPtyAck } from "./deliver.js";
+import { execRex, rexServerTarget } from "./terminal-backends/rex-cli.js";
 import { DeliverMode, MessageKind, RESULT_OUTCOMES, ResultOutcome } from "./types.js";
 
 export interface AgentsSendOptions {
@@ -208,7 +209,11 @@ export function runAgentsTail(
   store: FsStateStore,
   paths: HungryPaths,
   opts: { child_lease_id: string; lines?: number; root_lease_id?: string },
-): { source: "tail_log" | "unavailable"; path: string | null; text: string } {
+): {
+  source: "tail_log" | "rex_capture" | "unavailable";
+  path: string | null;
+  text: string;
+} {
   const child = store.getLease(opts.child_lease_id);
   if (!child) {
     throw new Error(`Child lease "${opts.child_lease_id}" not found`);
@@ -222,16 +227,47 @@ export function runAgentsTail(
 
   const agents = openAgentsStore(paths);
   let path: string | null;
+  let spawnRow: ReturnType<typeof agents.getSpawnByChild> = null;
   try {
-    const spawn = agents.getSpawnByChild(opts.child_lease_id);
+    spawnRow = agents.getSpawnByChild(opts.child_lease_id);
     path =
-      spawn?.tail_log_path ??
+      spawnRow?.tail_log_path ??
       tailLogPath(paths, root, opts.child_lease_id);
   } finally {
     agents.close();
   }
 
+  const maxLines = opts.lines ?? 80;
+
   if (!existsSync(path)) {
+    if (spawnRow?.terminal_backend === "rex" && spawnRow.backend_handle_json) {
+      try {
+        const handle = JSON.parse(spawnRow.backend_handle_json) as {
+          block_id?: unknown;
+        };
+        const blockId =
+          typeof handle.block_id === "string" && handle.block_id.trim()
+            ? handle.block_id.trim()
+            : null;
+        if (blockId) {
+          const cap = execRex(paths, [
+            ...rexServerTarget(process.env),
+            "capture",
+            "-b",
+            blockId,
+            "--trim",
+          ]);
+          if (cap.status === 0 && cap.stdout.trim()) {
+            const lines = cap.stdout.trimEnd().split("\n");
+            const tail =
+              maxLines > 0 ? lines.slice(-maxLines).join("\n") : lines.join("\n");
+            return { source: "rex_capture", path: null, text: tail };
+          }
+        }
+      } catch {
+        // fall through to unavailable
+      }
+    }
     return {
       source: "unavailable",
       path,
@@ -242,7 +278,6 @@ export function runAgentsTail(
   }
 
   const raw = readFileSync(path, "utf8");
-  const maxLines = opts.lines ?? 80;
   const lines = raw.split("\n");
   const tail = lines.slice(-maxLines).join("\n");
   return { source: "tail_log", path, text: tail };

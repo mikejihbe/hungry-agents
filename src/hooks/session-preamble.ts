@@ -20,7 +20,8 @@ export function buildHungryAgentsSessionPreamble(
     "[hungry-agents] Quota-managed session active.",
     `Lease ${leaseId} · account ${accountLabel} · tier ${lease.tier} · ${terminalHint}`,
     "Delegate subtasks via MCP `spawn_child` or `hungry-agents spawn --tier <low|medium|high|max> --prompt \"…\" --detach`.",
+    "After you accept a child's result, close it with MCP `close_child` or `hungry-agents agents close --child <lease>`.",
     "Do not use the host in-process subagent/Task tools for quota-routed children.",
-    "Child workers: post `agents post --kind result --outcome succeeded|failed --body \"…\"` when done; parent integrates via hooks.",
+    "Child workers: report completion via MCP `post_to_parent` (`kind=\"result\"`, `outcome=\"succeeded|failed\"`, `body=\"…\"`) or `hungry-agents agents post --kind result --outcome succeeded|failed --body \"…\"`; parent integrates via hooks.",
   ].join("\n");
 }

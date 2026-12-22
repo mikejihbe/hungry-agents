@@ -202,6 +202,8 @@ export interface LeaseRecord {
   handoff_path: string | null;
   handoff_claimed_by: string | null;
   turns: OptimisticTurnEntry[];
+  /** Last lease state announced to a harness that is told only on changes (agy). */
+  notified_state?: LeaseState;
 }
 
 export interface WindowEvaluation {

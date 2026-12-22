@@ -172,7 +172,7 @@ hungry-agents handoffs
 hungry-agents resume <lease-id>
 ```
 
-Inside a running session, Hungry Agents exposes MCP tools for quota (`budget_status`, `checkpoint_handoff`, `recommend_next`) and, for parent/child sessions, orchestration IPC (`spawn_child`, `post_to_parent`, `send_to_child`, `children_status`).
+Inside a running session, Hungry Agents exposes MCP tools for quota (`budget_status`, `checkpoint_handoff`, `recommend_next`) and, for parent/child sessions, orchestration IPC (`spawn_child`, `post_to_parent`, `send_to_child`, `close_child`, `children_status`).
 
 ## Spawn and IPC (multi-session, no task DAG)
 

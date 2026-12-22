@@ -6,6 +6,7 @@ import {
   runAgentsSend,
   runAgentsStatus,
 } from "../orchestration/agents-cli.js";
+import { closeChild } from "../orchestration/close.js";
 import { MESSAGE_KINDS, RESULT_OUTCOMES } from "../orchestration/types.js";
 import { buildLeaseBudgetView } from "../session/lease-budget-view.js";
 import { routeWorkForTier } from "../session/routed-launcher.js";
@@ -87,6 +88,20 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: "close_child",
+    description:
+      "End a child session and close its terminal window. Call once you have accepted the child's result. Without a posted result, or with its own children still running, requires force.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        child_lease_id: { type: "string" },
+        force: { type: "boolean" },
+      },
+      required: ["child_lease_id"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "children_status",
     description:
       "List child sessions under this orchestration root with suspicion heuristics (heartbeat, IPC, liveness).",
@@ -111,6 +126,10 @@ export const MCP_TOOLS = [
         prompt: { type: "string" },
         terminal_backend: { type: "string" },
         detach: { type: "boolean" },
+        interactive: { type: "boolean" },
+        headless: { type: "boolean" },
+        focus: { type: "boolean" },
+        label: { type: "string" },
       },
       additionalProperties: false,
     },
@@ -211,9 +230,24 @@ export async function handleMcpToolCall(
             ? args.terminal_backend
             : undefined,
         detach: args.detach === true,
+        interactive:
+          typeof args.interactive === "boolean" ? args.interactive : undefined,
+        headless:
+          typeof args.headless === "boolean" ? args.headless : undefined,
+        focus: typeof args.focus === "boolean" ? args.focus : undefined,
+        label: typeof args.label === "string" ? args.label : undefined,
       },
       paths,
     );
+  }
+
+  if (name === "close_child") {
+    const child = String(args.child_lease_id ?? "").trim();
+    if (!child) throw new Error("child_lease_id is required");
+    return closeChild(store, paths, {
+      child_lease_id: child,
+      force: args.force === true,
+    });
   }
 
   if (name === "children_status") {

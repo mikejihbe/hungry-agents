@@ -34,7 +34,12 @@ export function resolveDistBundlePaths(): DistBundlePaths {
 export function buildCrossPlatformHookCommand(
   bundles: DistBundlePaths,
   harness: "claude" | "grok" | "agy",
-  event: "PreToolUse" | "PostToolUse" | "Stop" | "SessionStart",
+  event:
+    | "PreToolUse"
+    | "PostToolUse"
+    | "PreInvocation"
+    | "Stop"
+    | "SessionStart",
 ): string {
   return `"${bundles.nodeExecPath}" "${bundles.hookMjs}" --harness ${harness} --event ${event}`;
 }

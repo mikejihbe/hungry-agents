@@ -58,13 +58,14 @@ hungry-agents agents send --to <child> --body "…" [--kind context|nudge]
 hungry-agents agents post --body "…" [--kind status|result] [--outcome …]
 hungry-agents agents status [--root <lease>] [--all] [--json]
 hungry-agents agents tail --child <lease>
+hungry-agents agents close --child <lease> [--force]   # after accepting the result
 hungry-agents agents vacuum [--root <lease>] [--no-compact]
 hungry-agents agents backends [--json]
 ```
 
 `internal` spawn requires `--detach`; supervisor injects `kind: nudge` into the child PTY when that backend is active.
 
-**MCP:** `spawn_child`, `post_to_parent`, `send_to_child`, `children_status`.
+**MCP:** `spawn_child`, `post_to_parent`, `send_to_child`, `close_child`, `children_status`.
 
 ## Status heuristics
 

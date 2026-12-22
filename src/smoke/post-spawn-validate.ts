@@ -22,9 +22,12 @@ export function buildMatrixSpawnPrompt(
   backend: string,
 ): string {
   const marker = smokeMarker(harness);
+  const interactive = backend === "rex" || backend === "internal";
+  const tail = interactive ? "and stay ready for follow-up." : "then finish.";
   return (
     `SMOKE matrix ${harness}/${backend}: print exactly ${marker} on its own line, ` +
-    `then run: hungry-agents agents post --kind result --outcome succeeded --body "${marker}", then exit.`
+    `then report completion via MCP post_to_parent (kind="result", outcome="succeeded", body="${marker}") ` +
+    `or shell: hungry-agents agents post --kind result --outcome succeeded --body "${marker}", ${tail}`
   );
 }
 
@@ -184,6 +187,7 @@ export async function validatePostSpawn(
     const deadline = Date.now() + timeoutMs;
     let markerFound = false;
     let childExited = false;
+    let sawExitedOnce = false;
     let hasResult = false;
     let lastCapture: { source: string; text: string } | null = null;
     let lastState = "unknown";
@@ -227,11 +231,17 @@ export async function validatePostSpawn(
       if (markerFound && (childExited || hasResult)) {
         break;
       }
-      if (childExited && markerFound) {
-        break;
-      }
       if (childStatus?.suspicion === "zombie" && markerFound) {
         break;
+      }
+      // Once a child process has exited, do one final short settle pass so tail logs flush, then stop polling.
+      if (childExited) {
+        if (sawExitedOnce) {
+          break;
+        }
+        sawExitedOnce = true;
+        await delay(300);
+        continue;
       }
 
       await delay(pollMs);
@@ -264,14 +274,23 @@ export async function validatePostSpawn(
         : undefined,
     });
 
+    const interactiveBackend = backend === "rex" || backend === "internal";
     checks.push({
       id: id("child_exited"),
       harness,
       backend,
-      severity: childExited ? "pass" : markerFound ? "warn" : "fail",
+      severity: childExited
+        ? "pass"
+        : interactiveBackend && (hasResult || markerFound)
+          ? "pass"
+          : markerFound
+            ? "warn"
+            : "fail",
       detail: childExited
         ? "Child lease EXITED/FUSED"
-        : `Still ${lastState} after poll (marker=${markerFound})`,
+        : interactiveBackend && (hasResult || markerFound)
+          ? `Interactive ${backend} child active (${lastState})`
+          : `Still ${lastState} after poll (marker=${markerFound})`,
     });
 
     checks.push({

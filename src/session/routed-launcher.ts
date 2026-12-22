@@ -66,6 +66,11 @@ export async function routeWorkForTier(
   await ensureFreshProbesForRouting(config, store, paths, {
     cli: opts.cli,
     accountIds: preferredAccountId ? [preferredAccountId] : undefined,
+    // Launching a session needs a tighter reading than the general staleness cap.
+    maxAgeSec: Math.min(
+      config.defaults.probe_interval_sec,
+      config.defaults.max_probe_staleness_sec,
+    ),
   });
   const routing = selectAccount(config, store, {
     tier: opts.tier,

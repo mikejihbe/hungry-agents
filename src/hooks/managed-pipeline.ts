@@ -14,6 +14,7 @@ export interface ManagedHookPipelineInput {
   config?: HungryConfig;
   store?: FsStateStore;
   paths?: HungryPaths;
+  harness?: string;
 }
 
 /**
@@ -34,6 +35,19 @@ export function runManagedHookPipeline(
 
   let verdict = evaluateHookEvent(config, store, normalized, paths);
 
+  // agy drops hook text on every other event, so don't consume mail or notices there.
+  if (params.harness === "agy") {
+    if (
+      normalized.event !== "SessionStart" &&
+      normalized.event !== "PreInvocation"
+    ) {
+      return verdict;
+    }
+    if (normalized.event === "PreInvocation") {
+      verdict = onlyOnStateChange(store, params.leaseId, verdict);
+    }
+  }
+
   if (normalized.event === "SessionStart") {
     const parts = [
       buildHungryAgentsSessionPreamble(params.leaseId, config, store),
@@ -43,6 +57,11 @@ export function runManagedHookPipeline(
     if (parts.length > 0) {
       verdict = { ...verdict, systemNotice: parts.join("\n\n") };
     }
+  }
+
+  // Claude gets no text on Stop, so leave mail unread for the next event.
+  if (params.harness === "claude" && normalized.event === "Stop") {
+    return verdict;
   }
 
   const agentsContext = drainAgentsForHook({
@@ -60,5 +79,21 @@ export function runManagedHookPipeline(
     };
   }
 
+  return verdict;
+}
+/** PreInvocation fires before every model call; repeat a quota notice only when the state moves. */
+function onlyOnStateChange(
+  store: FsStateStore,
+  leaseId: string,
+  verdict: HookVerdict,
+): HookVerdict {
+  const lease = store.getLease(leaseId);
+  if (!verdict.systemNotice || !lease) return verdict;
+  if (lease.notified_state === verdict.leaseState) {
+    return { ...verdict, systemNotice: undefined };
+  }
+  store.updateLease(leaseId, (l) => {
+    l.notified_state = verdict.leaseState;
+  });
   return verdict;
 }

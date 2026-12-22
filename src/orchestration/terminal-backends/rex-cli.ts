@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { HungryPaths } from "../../paths.js";
 import { resolveUpstreamBinary } from "../../shims/resolve-binary.js";
@@ -7,7 +8,7 @@ export function resolveRexBinary(
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
   const override = env.HUNGRY_AGENTS_REX_BIN?.trim();
-  if (override) return override;
+  if (override) return existsSync(override) ? override : null;
   return resolveUpstreamBinary("rex", paths.shimsDir, env);
 }
 
@@ -95,15 +96,18 @@ export function parseRexCreationJson(stdout: string): RexCreationResult | null {
       typeof firstBlockId === "string" && firstBlockId.trim()
         ? firstBlockId.trim()
         : null;
-    const block =
+    const block: string | null =
       blockFromArray ||
-      (typeof raw.block_id === "string" && raw.block_id) ||
-      (typeof raw.block === "string" && raw.block) ||
+      (typeof raw.block_id === "string" ? raw.block_id : null) ||
+      (typeof raw.block === "string" ? raw.block : null) ||
       (raw.block &&
-        typeof raw.block === "object" &&
-        typeof (raw.block as { id?: string }).id === "string" &&
-        (raw.block as { id: string }).id) ||
-      (typeof raw.id === "string" && raw.id.startsWith("block:") && raw.id) ||
+      typeof raw.block === "object" &&
+      typeof (raw.block as { id?: string }).id === "string"
+        ? (raw.block as { id: string }).id
+        : null) ||
+      (typeof raw.id === "string" && raw.id.startsWith("block:")
+        ? raw.id
+        : null) ||
       null;
     if (!block) return null;
     const session_id =
@@ -136,12 +140,67 @@ const REX_PASSTHROUGH_ENV_PREFIXES = [
   "GROK_",
   "OPENCODE_",
   "CURSOR_",
+  "AGENT_",
   "AGY_",
   "GEMINI_",
+  "ANTHROPIC_",
+  "OPENAI_",
   "XDG_",
 ] as const;
 
-const REX_PASSTHROUGH_ENV_KEYS = new Set(["PATH", "HOME", "USER", "SHELL", "LANG"]);
+const REX_PASSTHROUGH_ENV_KEYS = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "SHELL",
+  "LANG",
+  "TERM",
+  "COLORTERM",
+  "TMPDIR",
+  "SSH_AUTH_SOCK",
+]);
+
+export interface RexBlockSummary {
+  block_id: string;
+  window_id?: string;
+  label?: string;
+}
+
+/** Lightweight block->window listing in the target/current session (`rex block ls --json`). */
+export function listRexSessionBlocks(
+  paths: HungryPaths,
+  env: NodeJS.ProcessEnv = process.env,
+): RexBlockSummary[] {
+  const server = rexServerTarget(env);
+  const session = rexSessionTarget(env);
+  const res = execRex(
+    paths,
+    [...server, "block", "ls", ...(session ? ["-s", session] : []), "--json"],
+    { env },
+  );
+  if (res.status !== 0 || !res.stdout.trim()) return [];
+  try {
+    const parsed = JSON.parse(res.stdout) as { blocks?: unknown[] };
+    if (!Array.isArray(parsed.blocks)) return [];
+    const out: RexBlockSummary[] = [];
+    for (const item of parsed.blocks) {
+      if (!item || typeof item !== "object") continue;
+      const b = item as Record<string, unknown>;
+      if (typeof b.block_id !== "string" || !b.block_id.trim()) continue;
+      out.push({
+        block_id: b.block_id.trim(),
+        window_id:
+          typeof b.window_id === "string" && b.window_id.trim()
+            ? b.window_id.trim()
+            : undefined,
+        label: typeof b.label === "string" ? b.label : undefined,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
 
 export function buildRexEnvFlags(env: NodeJS.ProcessEnv): string[] {
   const flags: string[] = [];

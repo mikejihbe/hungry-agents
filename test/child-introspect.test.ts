@@ -64,7 +64,7 @@ test("getLatestResultForChild and introspection bundle mail preview", async () =
       kind: "result",
       deliver: "hook",
       body: "SMOKED-claude",
-      metadata_json: JSON.stringify({ outcome: "succeeded" }),
+      metadata: { outcome: "succeeded" },
     });
     const latest = agents.getLatestResultForChild(child);
     assert.equal(latest?.body, "SMOKED-claude");
