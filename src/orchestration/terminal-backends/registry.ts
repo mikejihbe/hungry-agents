@@ -1,13 +1,15 @@
 import { HungryPaths } from "../../paths.js";
-import { cmuxAddonStub, orcaAddonStub, rexAddonStub } from "./addon-stub.js";
+import { cmuxAddonStub, orcaAddonStub } from "./addon-stub.js";
 import { hooksOnlyBackend } from "./hooks-only.js";
 import { internalBackend } from "./internal.js";
+import { isInsideRexTerminal, rexServerReachable } from "./rex-cli.js";
+import { rexBackend } from "./rex.js";
 import { TerminalBackend, TerminalBackendId } from "./types.js";
 
 const BUILTIN: TerminalBackend[] = [
   hooksOnlyBackend,
   internalBackend,
-  rexAddonStub,
+  rexBackend,
   cmuxAddonStub,
   orcaAddonStub,
 ];
@@ -32,6 +34,25 @@ export function resolveTerminalBackend(
 ): TerminalBackend {
   const key = id?.trim() || DEFAULT_TERMINAL_BACKEND_ID;
   return getTerminalBackend(key) ?? hooksOnlyBackend;
+}
+
+/**
+ * Choose spawn terminal backend: explicit flag/env, else Rex when this process
+ * is running inside a Rex block and the Rex server answers `rex ls`.
+ */
+export function resolveSpawnTerminalBackend(
+  paths: HungryPaths,
+  explicit?: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): TerminalBackendId {
+  const fromFlag = explicit?.trim();
+  if (fromFlag) return fromFlag;
+  const fromEnv = env.HUNGRY_AGENTS_TERMINAL_BACKEND?.trim();
+  if (fromEnv) return fromEnv;
+  if (isInsideRexTerminal(env) && rexServerReachable(paths, env)) {
+    return "rex";
+  }
+  return DEFAULT_TERMINAL_BACKEND_ID;
 }
 
 export function listTerminalBackends(
