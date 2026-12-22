@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import { HungryPaths } from "../../paths.js";
+import { runLiveSmokeMatrix } from "../../smoke/live-matrix.js";
 import { runSmoke } from "../../smoke/runner.js";
 import { HARNESS_IDS, HarnessId } from "../../types.js";
 import { parseCliFlag } from "../flags.js";
@@ -22,6 +23,13 @@ export async function runSmokeCommand(
       backend: { type: "string" },
       live: { type: "boolean", default: false },
       "live-spawn": { type: "boolean", default: false },
+      matrix: { type: "boolean", default: false },
+      "validate-spawn": { type: "boolean", default: false },
+      "skip-preamble": { type: "boolean", default: false },
+      "spawn-timeout-ms": { type: "string" },
+      "spawn-poll-ms": { type: "string" },
+      "matrix-output": { type: "string" },
+      "no-child-quota-probe": { type: "boolean", default: false },
       "parent-lease": { type: "string" },
       tier: { type: "string" },
       strict: { type: "boolean", default: false },
@@ -35,20 +43,66 @@ export async function runSmokeCommand(
     throw new Error(`Invalid --harness (expected ${HARNESS_IDS.join("|")})`);
   }
 
-  const report = await runSmoke(paths, {
-    harnesses: harnessFilter,
-    backends: parseBackendList(
-      typeof values.backend === "string" ? values.backend : undefined,
-    ),
-    live: values.live === true || values["live-spawn"] === true,
-    liveSpawn: values["live-spawn"] === true,
-    parentLeaseId:
-      typeof values["parent-lease"] === "string"
-        ? values["parent-lease"]
-        : undefined,
-    tier: typeof values.tier === "string" ? values.tier : undefined,
-    strict: values.strict === true,
-  });
+  const backends = parseBackendList(
+    typeof values.backend === "string" ? values.backend : undefined,
+  );
+  const parentLeaseId =
+    typeof values["parent-lease"] === "string"
+      ? values["parent-lease"]
+      : undefined;
+  const tier = typeof values.tier === "string" ? values.tier : undefined;
+  const strict = values.strict === true;
+  const spawnTimeoutMs = values["spawn-timeout-ms"]
+    ? Number(values["spawn-timeout-ms"])
+    : undefined;
+  const spawnPollMs = values["spawn-poll-ms"]
+    ? Number(values["spawn-poll-ms"])
+    : undefined;
+  const matrixOutput =
+    typeof values["matrix-output"] === "string"
+      ? values["matrix-output"]
+      : undefined;
+  const childQuotaProbe = values["no-child-quota-probe"] !== true;
+
+  const report =
+    values.matrix === true
+      ? await runLiveSmokeMatrix(paths, {
+          harnesses: harnessFilter,
+          backends,
+          parentLeaseId,
+          tier,
+          strict,
+          preamble: values["skip-preamble"] !== true,
+          spawnTimeoutMs: spawnTimeoutMs && Number.isFinite(spawnTimeoutMs)
+            ? spawnTimeoutMs
+            : undefined,
+          spawnPollMs:
+            spawnPollMs && Number.isFinite(spawnPollMs)
+              ? spawnPollMs
+              : undefined,
+          matrixOutput,
+          childQuotaProbe,
+        })
+      : await runSmoke(paths, {
+          harnesses: harnessFilter,
+          backends,
+          live: values.live === true || values["live-spawn"] === true,
+          liveSpawn: values["live-spawn"] === true,
+          validateSpawn: values["validate-spawn"] === true,
+          spawnTimeoutMs:
+            spawnTimeoutMs && Number.isFinite(spawnTimeoutMs)
+              ? spawnTimeoutMs
+              : undefined,
+          spawnPollMs:
+            spawnPollMs && Number.isFinite(spawnPollMs)
+              ? spawnPollMs
+              : undefined,
+          matrixOutput,
+          parentLeaseId,
+          tier,
+          strict,
+          childQuotaProbe,
+        });
 
   if (values.json) {
     process.stdout.write(JSON.stringify(report, null, 2) + "\n");

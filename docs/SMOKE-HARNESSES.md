@@ -14,6 +14,16 @@ hungry-agents smoke --live --json
 # Live spawn matrix: real detached spawns per harness × backend (heavy; needs parent lease)
 hungry-agents smoke --live-spawn --backend hooks_only,rex --json
 
+# Full matrix with post-spawn validators (marker in output, spawn DB, Rex block_id, agents result)
+export HUNGRY_AGENTS_LEASE_ID=<parent-shim-lease>
+hungry-agents smoke --matrix --backend hooks_only,rex --matrix-output /tmp/matrix.json
+
+# Same as dedicated entry (writes JSON to $TMPDIR by default)
+node dist/smoke-live-matrix.mjs --spawn-timeout-ms 240000
+
+# Lighter spawn without preamble hook checks
+hungry-agents smoke --live-spawn --validate-spawn --skip-preamble --backend rex
+
 # Same via doctor
 hungry-agents doctor --smoke --live --json
 ```
@@ -23,6 +33,7 @@ npm:
 ```bash
 npm run test:smoke          # offline JSON
 npm run test:smoke:live     # live (set HUNGRY_AGENTS_LEASE_ID first)
+npm run test:smoke:matrix   # live matrix + validators (needs lease; unsandboxed)
 ```
 
 ## Modes
@@ -32,6 +43,9 @@ npm run test:smoke:live     # live (set HUNGRY_AGENTS_LEASE_ID first)
 | **offline** (default) | Config readable, skill link, dist bundles, doctor upstream binaries, per-harness accounts/artifacts, agy hooks+MCP files, backend registry |
 | **--live** | Above + backend availability, `resolveSpawnTerminalBackend`, hook.mjs SessionStart per claude/grok/agy when `HUNGRY_AGENTS_LEASE_ID` set |
 | **--live-spawn** | Above + `hungry-agents spawn --detach` for each harness × backend (skips unavailable backends; `internal` skipped in matrix—test manually) |
+| **--matrix** | Preamble (`--live` hooks) then `--live-spawn` with **`--validate-spawn`** (polls child output for `SMOKED-<harness>`, spawn row, Rex `block_id`, lease EXITED, `agents` result) |
+| **--validate-spawn** | With `--live-spawn`: run post-spawn checks after each detach spawn |
+| **child introspection** | Each validated spawn adds `matrix:*:child_bundle` and a `child_sessions[]` entry: `ChildSessionStatus`, up to 8k terminal text, `result_message`, `parent_mail_preview.hook_context_block` (same as hook drain), `quota_probe`, `cli_hints` |
 
 ## Output for agents
 
@@ -42,6 +56,9 @@ Text mode prints `agent_feedback` markdown (failures + hints). JSON includes `ch
 - Run from an **unsandboxed** shell when probing Rex or when agy blocks `~/.config` (EPERM).
 - **Parent lease:** export `HUNGRY_AGENTS_LEASE_ID` from a shim parent before `--live` / `--live-spawn`.
 - Filter: `--harness agy` or `--backend rex,hooks_only`.
+- **Spawn poll:** `--spawn-timeout-ms` (default 180000), `--spawn-poll-ms` (default 2500), or `HUNGRY_AGENTS_SPAWN_TIMEOUT_MS`.
+- **Artifacts:** `--matrix-output path` or matrix CLI default under `$TMPDIR`; JSON includes full `checks[]`, top-level **`child_sessions[]`** (status, terminal output, result body, parent hook-drain preview, optional quota probe), and `agent_feedback` for agent loops.
+- **Faster matrix:** `--no-child-quota-probe` skips per-child `probeSingleAccount` (agy `usage --json`, etc.).
 
 ## CI vs laptop
 

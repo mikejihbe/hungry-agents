@@ -30,6 +30,11 @@ import { prepareSessionLaunchConfig } from "../shims/profile-setup.js";
 import { resolveUpstreamBinary } from "../shims/resolve-binary.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { HookHarness } from "../hooks/adapters.js";
+import {
+  buildMatrixSpawnPrompt,
+  validatePostSpawn,
+} from "./post-spawn-validate.js";
+import { ChildIntrospectionBundle } from "./child-introspect.js";
 import { SmokeCheck, SmokeReport, SmokeRunOptions } from "./types.js";
 
 const HOOK_HARNESSES: HookHarness[] = ["claude", "grok", "agy"];
@@ -372,6 +377,12 @@ async function liveSpawnChecks(
   backends: string[],
   parentLeaseId: string,
   tier: string,
+  opts: {
+    validateSpawn?: boolean;
+    spawnTimeoutMs?: number;
+    spawnPollMs?: number;
+    childQuotaProbe?: boolean;
+  } = {},
 ): Promise<SmokeCheck[]> {
   const out: SmokeCheck[] = [];
   const config = loadConfig(paths);
@@ -444,7 +455,7 @@ async function liveSpawnChecks(
             {
               tier: tier as "medium",
               cli: harness,
-              prompt: `SMOKE ${harness}/${backend}: reply with exactly SMOKED-${harness} then exit.`,
+              prompt: buildMatrixSpawnPrompt(harness, backend),
               parent_lease_id: parentLeaseId,
               terminal_backend: backend,
               detach: true,
@@ -465,6 +476,20 @@ async function liveSpawnChecks(
               terminal_backend: res.terminal_backend,
             },
           });
+          if (opts.validateSpawn) {
+            const validated = await validatePostSpawn(paths, {
+              harness,
+              backend,
+              parentLeaseId,
+              spawn: res,
+              timeoutMs: opts.spawnTimeoutMs,
+              pollMs: opts.spawnPollMs,
+              childQuotaProbe: opts.childQuotaProbe,
+            });
+            for (const c of validated) {
+              push(out, c);
+            }
+          }
         } catch (err) {
           push(out, {
             id: `live_spawn:${harness}:${backend}`,
@@ -487,15 +512,54 @@ async function liveSpawnChecks(
   return out;
 }
 
+function collectChildSessionBundles(
+  checks: SmokeCheck[],
+): ChildIntrospectionBundle[] {
+  const out: ChildIntrospectionBundle[] = [];
+  for (const c of checks) {
+    if (!c.id.endsWith(":child_bundle")) continue;
+    const bundle = c.evidence?.bundle;
+    if (bundle && typeof bundle === "object") {
+      out.push(bundle as ChildIntrospectionBundle);
+    }
+  }
+  return out;
+}
+
 function buildAgentFeedback(checks: SmokeCheck[]): string {
   const fails = checks.filter((c) => c.severity === "fail");
   const warns = checks.filter((c) => c.severity === "warn");
+  const bundles = collectChildSessionBundles(checks);
   const lines = [
     "## Hungry Agents smoke feedback",
     "",
     `pass=${checks.filter((c) => c.severity === "pass").length} warn=${warns.length} fail=${fails.length} skip=${checks.filter((c) => c.severity === "skip").length}`,
     "",
   ];
+  if (bundles.length) {
+    lines.push("### Child session introspection");
+    lines.push("");
+    for (const b of bundles) {
+      const q = b.quota_probe;
+      const quotaLine = q
+        ? `quota ${q.account_id} ok=${q.ok} status=${q.status}` +
+          (q.readings.length
+            ? ` windows=${q.readings.map((r) => `${r.window_id}:${Math.round(r.utilization * 100)}%`).join(", ")}`
+            : "")
+        : "quota probe skipped";
+      lines.push(
+        `- **${b.harness}@${b.backend}** child=\`${b.child_lease_id.slice(0, 8)}…\` suspicion=${b.child_status.suspicion} result=${b.result_message?.body ?? "—"}; ${quotaLine}`,
+      );
+      if (b.parent_mail_preview.hook_context_block) {
+        lines.push(
+          "  - parent hook preview:\n```\n" +
+            b.parent_mail_preview.hook_context_block.trimEnd() +
+            "\n```",
+        );
+      }
+    }
+    lines.push("");
+  }
   if (fails.length) {
     lines.push("### Failures (fix first)");
     for (const f of fails) {
@@ -614,10 +678,36 @@ export async function runSmoke(
         backends ?? [],
         parent,
         tier,
+        {
+          validateSpawn: options.validateSpawn === true,
+          spawnTimeoutMs: options.spawnTimeoutMs,
+          spawnPollMs: options.spawnPollMs,
+          childQuotaProbe: options.childQuotaProbe,
+        },
       )) {
         push(checks, c);
       }
     }
+  }
+
+  const child_sessions = collectChildSessionBundles(checks);
+
+  if (options.matrixOutput?.trim()) {
+    const { writeFileSync } = await import("node:fs");
+    const payload = {
+      ok: !checks.some((c) => c.severity === "fail"),
+      mode,
+      harnesses,
+      backends_tested: backends ?? [],
+      checks,
+      child_sessions,
+      agent_feedback: buildAgentFeedback(checks),
+    };
+    writeFileSync(
+      options.matrixOutput.trim(),
+      JSON.stringify(payload, null, 2) + "\n",
+      "utf8",
+    );
   }
 
   const strict = options.strict === true;
@@ -631,6 +721,7 @@ export async function runSmoke(
     harnesses,
     backends_tested: backends ?? [],
     checks,
+    child_sessions: child_sessions.length ? child_sessions : undefined,
     agent_feedback: buildAgentFeedback(checks),
   };
 }
