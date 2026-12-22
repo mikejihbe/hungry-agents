@@ -71,6 +71,18 @@ function computeChildDepth(store: FsStateStore, parentLeaseId: string): number {
   return depth;
 }
 
+/** Indented leftnav title that makes child windows read as a tree. */
+export function childWindowLabel(
+  store: FsStateStore,
+  parentLeaseId: string,
+  seq: number,
+  child: { cli: string; account_id: string },
+): string {
+  const depth = computeChildDepth(store, parentLeaseId);
+  const indent = "  ".repeat(Math.max(0, depth - 1));
+  return `${indent}↳ #${seq} ${child.cli} (${child.account_id})`;
+}
+
 function parseWindowIdFromHandle(rawJson: string | null): string | null {
   if (!rawJson?.trim()) return null;
   try {
@@ -83,7 +95,7 @@ function parseWindowIdFromHandle(rawJson: string | null): string | null {
   }
 }
 
-function collectRexAnchorWindows(
+export function collectRexAnchorWindows(
   agents: AgentsStore,
   rootLeaseId: string,
   parentLeaseId: string,
@@ -257,9 +269,12 @@ export async function runSpawn(
     childPid = supervised.pid;
   } else if (terminalBackend === "rex") {
     const { spawnChildInRex } = await import("./terminal-backends/rex.js");
-    const depth = computeChildDepth(store, parentLeaseId);
-    const indent = "  ".repeat(Math.max(0, depth - 1));
-    const defaultWindowLabel = `${indent}↳ #${plannedSeq} ${candidate.cli} (${candidate.account_id})`;
+    const defaultWindowLabel = childWindowLabel(
+      store,
+      parentLeaseId,
+      plannedSeq,
+      candidate,
+    );
     const blockLabel =
       opts.label?.trim() ||
       `ha-${candidate.cli}-${plannedSeq}-${rootLeaseId.slice(0, 6)}`;

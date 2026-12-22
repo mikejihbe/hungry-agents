@@ -1,3 +1,4 @@
+import { buildImportSeedPrompt } from "../session/import-context.js";
 import { existsSync, readFileSync } from "node:fs";
 import { loadConfig } from "../config/schema.js";
 import { HungryPaths, resolveHungryPaths } from "../paths.js";
@@ -72,7 +73,7 @@ export async function runDispatch(
   const interactiveSeed =
     opts.interactiveSeed ??
     (opts.importContextFile
-      ? "Continue the task from the imported prior agent session transcript below."
+      ? "Continue the task from the imported prior agent session."
       : "Continue from the attached quota-rollover handoff.");
 
   const bundles = resolveDistBundlePaths();
@@ -109,12 +110,8 @@ export async function runDispatch(
     let cliArgs: string[];
     if (interactive) {
       let seed = "";
-      if (
-        opts.importContextFile &&
-        activeHandoffPath &&
-        existsSync(activeHandoffPath)
-      ) {
-        seed = "";
+      if (attempt === 0 && opts.importContextFile) {
+        seed = buildImportSeedPrompt(interactiveSeed, opts.importContextFile);
       } else if (activeHandoffPath && existsSync(activeHandoffPath)) {
         seed = buildEffectivePromptWithLeaseHandoff(
           interactiveSeed,
@@ -149,6 +146,7 @@ export async function runDispatch(
         activeResumeLeaseId || !opts.parentLeaseId ? null : opts.parentLeaseId,
       importContextFile: opts.importContextFile ?? null,
       leaseOutFile,
+      attachAsChild: opts.attachAsChild,
     });
 
     const spawnedLeaseId = readSpawnedLeaseId(store, leaseOutFile);

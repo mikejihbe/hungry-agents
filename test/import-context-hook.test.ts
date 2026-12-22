@@ -6,7 +6,11 @@ import { test } from "node:test";
 import { createEmptyConfig } from "../src/config/schema.js";
 import { runManagedHookPipeline } from "../src/hooks/managed-pipeline.js";
 import { resolveHungryPaths } from "../src/paths.js";
-import { importContextHookNotice } from "../src/session/import-context.js";
+import { readClaudeSessionCwd } from "../src/session/cross-provider-resume.js";
+import {
+  buildImportSeedPrompt,
+  importContextHookNotice,
+} from "../src/session/import-context.js";
 
 test("importContextHookNotice reads markdown path from env", () => {
   const tmp = mkdtempSync(join(tmpdir(), "ha-import-"));
@@ -46,4 +50,30 @@ test("SessionStart pipeline injects import context", () => {
     if (prev === undefined) delete process.env.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE;
     else process.env.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE = prev;
   }
+});
+test("a long transcript is pointed at and only its end is inlined", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ha-import-long-"));
+  const file = join(tmp, "import.md");
+  writeFileSync(file, `OLDEST ${"x".repeat(50_000)} NEWEST`, "utf8");
+  const notice = importContextHookNotice({
+    HUNGRY_AGENTS_IMPORT_CONTEXT_FILE: file,
+  })!;
+  assert.ok(notice.length < 9_000);
+  assert.ok(notice.includes(file) && notice.includes("NEWEST"));
+  assert.ok(!notice.includes("OLDEST"));
+  assert.ok(buildImportSeedPrompt("Continue.", file).includes(file));
+});
+
+test("claude worktree comes from the transcript, hyphens intact", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ha-import-cwd-"));
+  const file = join(tmp, "session.jsonl");
+  writeFileSync(
+    file,
+    '{"cwd":"/w/telescope-v2"}\n{"cwd":"/w/telescope-v2/Telescope-v2-Remote"}\n',
+    "utf8",
+  );
+  assert.equal(
+    readClaudeSessionCwd(file),
+    "/w/telescope-v2/Telescope-v2-Remote",
+  );
 });

@@ -150,6 +150,10 @@ export function parseStdinHookPayload(
     leaseId: env.HUNGRY_AGENTS_LEASE_ID ?? null,
     cwd: (obj.cwd as string | undefined) ?? process.cwd(),
     toolName,
+    sessionId:
+      (obj.session_id as string | undefined) ??
+      (obj.sessionId as string | undefined) ??
+      (obj.conversationId as string | undefined),
     category: classified.category,
     shellCommand: classified.shellCommand,
     targetPath: classified.targetPath,

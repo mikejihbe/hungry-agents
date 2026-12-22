@@ -204,6 +204,8 @@ export interface LeaseRecord {
   turns: OptimisticTurnEntry[];
   /** Last lease state announced to a harness that is told only on changes (agy). */
   notified_state?: LeaseState;
+  /** The harness's own session id, so a resumed session can find its old parent. */
+  harness_session_id?: string;
 }
 
 export interface WindowEvaluation {
