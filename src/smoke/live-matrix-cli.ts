@@ -16,6 +16,15 @@ function parseBackendList(raw: string | undefined): string[] | undefined {
     .filter(Boolean);
 }
 
+function parseHarnessList(raw: string | undefined): HarnessId[] | undefined {
+  if (!raw?.trim()) return undefined;
+  const ids = raw
+    .split(",")
+    .map((s) => parseCliFlag(s.trim()))
+    .filter((h): h is HarnessId => h !== null);
+  return ids.length ? ids : undefined;
+}
+
 function printCheck(c: SmokeCheck): void {
   const tag =
     c.severity === "pass"
@@ -110,10 +119,11 @@ async function main(): Promise<void> {
     allowPositionals: true,
   });
 
-  const harnessFilter = values.harness
-    ? [parseCliFlag(values.harness)!].filter(Boolean)
-    : ([...HARNESS_IDS] as HarnessId[]);
-  if (values.harness && harnessFilter.length === 0) {
+  const harnessFilter =
+    parseHarnessList(
+      typeof values.harness === "string" ? values.harness : undefined,
+    ) ?? ([...HARNESS_IDS] as HarnessId[]);
+  if (values.harness && parseHarnessList(values.harness) === undefined) {
     throw new Error(`Invalid --harness (expected ${HARNESS_IDS.join("|")})`);
   }
 
