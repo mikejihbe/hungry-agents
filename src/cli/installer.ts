@@ -36,6 +36,7 @@ export interface InstallManifest {
   shimmed_clis: string[];
   modified_rc_files: string[];
   skill_symlink: string | null;
+  agy_plugin_symlink?: string | null;
   launchd_plist: string | null;
   systemd_unit_dir: string | null;
 }
@@ -168,6 +169,29 @@ function linkRepoSkill(home: string, skillName: string): string | null {
   return linkTarget;
 }
 
+function linkAgyPlugin(home: string, agyPluginDir: string): string | null {
+  if (!existsSync(agyPluginDir)) return null;
+  const globalPluginsDir = join(home, ".gemini", "config", "plugins");
+  try {
+    mkdirSync(globalPluginsDir, { recursive: true });
+    const linkTarget = join(globalPluginsDir, "hungry-agents");
+    try {
+      const st = lstatSync(linkTarget);
+      if (st.isSymbolicLink()) {
+        unlinkSync(linkTarget);
+      }
+    } catch {
+      // ignore
+    }
+    if (!existsSync(linkTarget)) {
+      symlinkSync(agyPluginDir, linkTarget, "dir");
+    }
+    return linkTarget;
+  } catch {
+    return null;
+  }
+}
+
 export function runInstall(
   paths: HungryPaths = resolveHungryPaths(),
   opts: InstallOptions = {},
@@ -179,7 +203,7 @@ export function runInstall(
   writeEmptyConfigIfMissing(paths, false);
   new FsStateStore(paths);
 
-  ensureHarnessPluginArtifacts(paths);
+  const artifacts = ensureHarnessPluginArtifacts(paths);
   writeShimWrappers(paths, clis, platform);
 
   const modifiedRcFiles: string[] = [];
@@ -207,6 +231,9 @@ export function runInstall(
   }
 
   const skillSymlink = linkRepoSkill(home, "orchestration");
+  const agyPluginSymlink = clis.includes("agy")
+    ? linkAgyPlugin(home, artifacts.agyPluginDir)
+    : null;
 
   let launchdPlist: string | null = null;
   let systemdUnitDir: string | null = null;
@@ -287,6 +314,7 @@ export function runInstall(
     shimmed_clis: clis,
     modified_rc_files: modifiedRcFiles,
     skill_symlink: skillSymlink,
+    agy_plugin_symlink: agyPluginSymlink,
     launchd_plist: launchdPlist,
     systemd_unit_dir: systemdUnitDir,
   };
@@ -403,6 +431,18 @@ export function runUninstall(
     } catch {
       // ignore
     }
+  }
+
+  const agyPluginLink =
+    manifest?.agy_plugin_symlink ??
+    join(home, ".gemini", "config", "plugins", "hungry-agents");
+  try {
+    if (lstatSync(agyPluginLink).isSymbolicLink()) {
+      unlinkSync(agyPluginLink);
+      removed.push(agyPluginLink);
+    }
+  } catch {
+    // ignore
   }
 
   if (existsSync(paths.installManifestFile)) {

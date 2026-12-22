@@ -45,7 +45,7 @@ export function ensureHarnessPluginArtifacts(
 ): {
   claudePluginDir: string;
   grokCompatConfigDir: string;
-  agySettingsFile: string;
+  agyPluginDir: string;
 } {
   const claudePluginDir = join(paths.pluginsDir, "claude-plugin");
   mkdirSync(join(claudePluginDir, ".claude-plugin"), { recursive: true });
@@ -220,61 +220,84 @@ export function ensureHarnessPluginArtifacts(
     "utf8",
   );
 
-  const agyDir = join(paths.pluginsDir, "agy");
-  mkdirSync(agyDir, { recursive: true });
-  const agySettingsFile = join(agyDir, "session-settings.json");
+  // Native Antigravity plugin (`~/.gemini/config/plugins/hungry-agents`):
+  // `agy --settings` only accepts settings.json keys (not `hooks`), so hooks
+  // are loaded via a native plugin directory with `plugin.json` + top-level
+  // `hooks.json` at the plugin root.
+  const agyPluginDir = join(paths.pluginsDir, "agy-plugin");
+  mkdirSync(agyPluginDir, { recursive: true });
   writeFileSync(
-    agySettingsFile,
+    join(agyPluginDir, "plugin.json"),
     JSON.stringify(
       {
-        hooks: {
-          "hungry-agents-fuse": {
-            enabled: true,
-            PreToolUse: [
-              {
-                matcher: "*",
-                hooks: [
-                  {
-                    type: "command",
-                    command: buildCrossPlatformHookCommand(
-                      bundles,
-                      "agy",
-                      "PreToolUse",
-                    ),
-                    timeout: 5,
-                  },
-                ],
-              },
-            ],
-            PostToolUse: [
-              {
-                matcher: "*",
-                hooks: [
-                  {
-                    type: "command",
-                    command: buildCrossPlatformHookCommand(
-                      bundles,
-                      "agy",
-                      "PostToolUse",
-                    ),
-                    timeout: 5,
-                  },
-                ],
-              },
-            ],
-            Stop: [
-              {
-                type: "command",
-                command: buildCrossPlatformHookCommand(bundles, "agy", "Stop"),
-                timeout: 5,
-              },
-            ],
-          },
+        name: "hungry-agents",
+      },
+      null,
+      2,
+    ) + "\n",
+    "utf8",
+  );
+  writeFileSync(
+    join(agyPluginDir, "hooks.json"),
+    JSON.stringify(
+      {
+        "hungry-agents-fuse": {
+          enabled: true,
+          PreToolUse: [
+            {
+              matcher: "*",
+              hooks: [
+                {
+                  type: "command",
+                  command: buildCrossPlatformHookCommand(
+                    bundles,
+                    "agy",
+                    "PreToolUse",
+                  ),
+                  timeout: 5,
+                },
+              ],
+            },
+          ],
+          PostToolUse: [
+            {
+              matcher: "*",
+              hooks: [
+                {
+                  type: "command",
+                  command: buildCrossPlatformHookCommand(
+                    bundles,
+                    "agy",
+                    "PostToolUse",
+                  ),
+                  timeout: 5,
+                },
+              ],
+            },
+          ],
+          SessionStart: [
+            {
+              type: "command",
+              command: buildCrossPlatformHookCommand(
+                bundles,
+                "agy",
+                "SessionStart",
+              ),
+              timeout: 5,
+            },
+          ],
+          Stop: [
+            {
+              type: "command",
+              command: buildCrossPlatformHookCommand(bundles, "agy", "Stop"),
+              timeout: 5,
+            },
+          ],
         },
       },
       null,
       2,
-    ),
+    ) + "\n",
     "utf8",
   );
 
@@ -287,13 +310,13 @@ export function ensureHarnessPluginArtifacts(
     "utf8",
   );
 
-  return { claudePluginDir, grokCompatConfigDir, agySettingsFile };
+  return { claudePluginDir, grokCompatConfigDir, agyPluginDir };
 }
 
 export interface HarnessArtifactPaths {
   claudePluginDir: string;
   grokCompatConfigDir: string;
-  agySettingsFile: string;
+  agyPluginDir: string;
   opencodePluginStub: string;
 }
 
@@ -302,7 +325,7 @@ export function harnessArtifactPaths(paths: HungryPaths): HarnessArtifactPaths {
   return {
     claudePluginDir: join(paths.pluginsDir, "claude-plugin"),
     grokCompatConfigDir: join(paths.pluginsDir, "grok-compat"),
-    agySettingsFile: join(paths.pluginsDir, "agy", "session-settings.json"),
+    agyPluginDir: join(paths.pluginsDir, "agy-plugin"),
     opencodePluginStub: join(paths.pluginsDir, "opencode", "hungry-agents.mjs"),
   };
 }

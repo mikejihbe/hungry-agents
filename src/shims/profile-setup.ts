@@ -260,9 +260,9 @@ export function prepareSessionLaunchConfig(params: {
       injectedArgs.push("--effort", params.modelSpec.effort);
     }
   } else if (cli === "agy") {
-    if (!argvHasFlag(params.userArgv, ["--settings"])) {
-      injectedArgs.push("--settings", artifacts.agySettingsFile);
-    }
+    // Antigravity hooks load from the native plugin installed at
+    // `~/.gemini/config/plugins/hungry-agents` (not `--settings`, which only
+    // accepts settings.json keys and rejects `"hooks"`).
     if (
       params.modelSpec.model &&
       !argvHasFlag(params.userArgv, ["--model"])

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { describe, it } from "node:test";
+import { runInstall, runUninstall } from "../src/cli/installer.js";
 import { runOpen } from "../src/cli/commands/open.js";
 import { buildDefaultAccountSpec } from "../src/config/mutate.js";
 import { createEmptyConfig, saveConfig } from "../src/config/schema.js";
@@ -241,6 +242,111 @@ process.exit(Number(process.env.FAKE_EXIT_CODE || "0"));
         },
       );
       assert.equal(failRun.status, 42, failRun.stderr);
+    });
+  });
+
+  it("opens agy without --settings hooks and installs a native Antigravity plugin", async () => {
+    await withTempWorkspace(async ({ tmp, paths, store }) => {
+      const home = join(tmp, "home");
+      mkdirSync(home, { recursive: true });
+      const manifest = runInstall(paths, {
+        homeDir: home,
+        platform: "darwin",
+        modifyPath: false,
+        installDaemon: false,
+      });
+
+      const pluginLink = join(home, ".gemini", "config", "plugins", "hungry-agents");
+      assert.equal(manifest.agy_plugin_symlink, pluginLink);
+      assert.equal(lstatSync(pluginLink).isSymbolicLink(), true);
+      const pluginJson = JSON.parse(
+        readFileSync(join(pluginLink, "plugin.json"), "utf8"),
+      ) as { name?: string };
+      assert.equal(pluginJson.name, "hungry-agents");
+      const hooksJson = JSON.parse(
+        readFileSync(join(pluginLink, "hooks.json"), "utf8"),
+      ) as Record<string, unknown>;
+      assert.ok(hooksJson["hungry-agents-fuse"], "top-level hook entry present");
+      assert.equal(hooksJson.hooks, undefined, "must not wrap hooks.json in outer hooks key");
+
+      const cfg = createEmptyConfig();
+      const agy = buildDefaultAccountSpec({
+        cli: "agy",
+        name: "personal",
+        defaults: cfg.defaults,
+        paths,
+      });
+      cfg.accounts.push(agy);
+      saveConfig(cfg, paths);
+
+      const now = Date.now();
+      store.recordAccountQuotes("agy:personal", [
+        {
+          account_id: "agy:personal",
+          window_id: "gemini-5h",
+          probed_at_ms: now,
+          utilization: 0.1,
+          resets_at_ms: now + 4 * 3600_000,
+          status: "ok",
+          latency_ms: 5,
+        },
+        {
+          account_id: "agy:personal",
+          window_id: "gemini-weekly",
+          probed_at_ms: now,
+          utilization: 0.1,
+          resets_at_ms: now + 100 * 3600_000,
+          status: "ok",
+          latency_ms: 5,
+        },
+      ]);
+
+      const fakeBinDir = join(tmp, "bin");
+      mkdirSync(fakeBinDir, { recursive: true });
+      const captureFile = join(tmp, "agy-captured.json");
+      const fakeAgy = join(fakeBinDir, "agy");
+      writeFileSync(
+        fakeAgy,
+        `#!/usr/bin/env node
+const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify({ argv: process.argv.slice(2) }));
+process.exit(0);
+`,
+        "utf8",
+      );
+      chmodSync(fakeAgy, 0o755);
+
+      const cliMjs = resolve("dist/cli.mjs");
+      const res = spawnSync(
+        process.execPath,
+        [cliMjs, "open", "--cli", "agy", "--tier", "medium"],
+        {
+          encoding: "utf8",
+          cwd: tmp,
+          env: {
+            ...process.env,
+            PATH: `${fakeBinDir}${delimiter}${process.env.PATH ?? ""}`,
+            HUNGRY_AGENTS_CONFIG_DIR: paths.configDir,
+            HUNGRY_AGENTS_DATA_DIR: paths.dataDir,
+            HUNGRY_AGENTS_STATE_DIR: paths.stateDir,
+            HUNGRY_AGENTS_QUIET: "1",
+          },
+        },
+      );
+      assert.equal(res.status, 0, res.stderr);
+      const captured = JSON.parse(readFileSync(captureFile, "utf8")) as {
+        argv: string[];
+      };
+      assert.equal(
+        captured.argv.includes("--settings"),
+        false,
+        `agy must not be invoked with --settings (got ${JSON.stringify(captured.argv)})`,
+      );
+      assert.ok(captured.argv.includes("--model"));
+      assert.ok(captured.argv.includes("gemini-4-carbon-medium"));
+
+      runUninstall(paths, { homeDir: home, platform: "darwin" });
+      assert.equal(existsSync(pluginLink), false);
     });
   });
 });
