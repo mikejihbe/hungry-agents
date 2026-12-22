@@ -102,13 +102,19 @@ export async function runDispatch(
     triedInBurst.add(candidate.account_id);
     let cliArgs: string[];
     if (interactive) {
-      const seed =
-        activeHandoffPath && existsSync(activeHandoffPath)
-          ? buildEffectivePromptWithLeaseHandoff(
-              interactiveSeed,
-              activeHandoffPath,
-            )
-          : "";
+      let seed = "";
+      if (
+        opts.importContextFile &&
+        activeHandoffPath &&
+        existsSync(activeHandoffPath)
+      ) {
+        seed = "";
+      } else if (activeHandoffPath && existsSync(activeHandoffPath)) {
+        seed = buildEffectivePromptWithLeaseHandoff(
+          interactiveSeed,
+          activeHandoffPath,
+        );
+      }
       cliArgs = buildHarnessArgv(candidate.cli, {
         interactive: true,
         prompt: seed,
@@ -135,6 +141,7 @@ export async function runDispatch(
       resumeLeaseId: activeResumeLeaseId,
       parentLeaseId:
         activeResumeLeaseId || !opts.parentLeaseId ? null : opts.parentLeaseId,
+      importContextFile: opts.importContextFile ?? null,
       leaseOutFile,
     });
 

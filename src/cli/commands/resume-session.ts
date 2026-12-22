@@ -43,8 +43,8 @@ export async function tryResumeSessionCommand(
     typeof values["parent-lease"] === "string"
       ? values["parent-lease"].trim()
       : "";
+  const store = new FsStateStore(paths);
   if (parentLeaseId) {
-    const store = new FsStateStore(paths);
     if (!store.getLease(parentLeaseId)) {
       throw new Error(`Parent lease "${parentLeaseId}" not found`);
     }
@@ -55,10 +55,9 @@ export async function tryResumeSessionCommand(
   const harnessFilter = parseCliFlag(
     typeof values.cli === "string" ? values.cli : undefined,
   );
-
-  if (isLikelyHungryLeaseId(sessionId)) {
+  if (isLikelyHungryLeaseId(sessionId) && store.getLease(sessionId)) {
     process.stderr.write(
-      `[hungry-agents] "${sessionId}" looks like a Hungry Agents lease id. For quota handoffs use: hungry-agents resume <lease-id>\n`,
+      `[hungry-agents] "${sessionId}" is a Hungry Agents lease id. For quota handoffs use: hungry-agents resume <lease-id>\n`,
     );
   }
 
@@ -97,6 +96,11 @@ export async function tryResumeSessionCommand(
   }
 
   if (values["dry-run"]) {
+    if (!values.json) {
+      process.stderr.write(
+        "[hungry-agents] Dry-run complete (no session started). Omit --dry-run to launch an interactive quota-routed session with this import.\n",
+      );
+    }
     return true;
   }
 
@@ -112,15 +116,21 @@ export async function tryResumeSessionCommand(
 
   try {
     const tier = parseTierFlag(values.tier, config.defaults.default_tier);
+    const targetCli = harnessFilter ?? located.sourceCli;
+    if (!values.json) {
+      process.stderr.write(
+        `[hungry-agents] Launching interactive ${targetCli} session (transcript injected at SessionStart)…\n`,
+      );
+    }
     const res = await runDispatch(
       {
         tier,
-        cli: harnessFilter ?? undefined,
+        cli: targetCli,
         importContextFile: importFile,
         parentLeaseId: parentLeaseId || undefined,
         interactiveSeed: parentLeaseId
-          ? "You are a project-manager child session under the orchestration parent. Continue where the imported session left off. Post status and results upward via hungry-agents agents post / MCP post_to_parent. Full prior transcript is attached below."
-          : "Continue where the imported session left off. The full prior transcript is attached below.",
+          ? "You are a project-manager child under the orchestration parent. The prior transcript was loaded at session start. Post status/results upward via hungry-agents agents post or MCP post_to_parent."
+          : "Continue where the imported session left off. The prior transcript was loaded at session start.",
       },
       paths,
     );
