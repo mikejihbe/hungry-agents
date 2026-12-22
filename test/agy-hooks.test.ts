@@ -8,6 +8,7 @@ import { createEmptyConfig } from "../src/config/schema.js";
 import { resolveHungryPaths } from "../src/paths.js";
 import {
   HUNGRY_AGY_HOOK_SET_ID,
+  buildAgySessionSettings,
   ensureAgyProfileIntegration,
   resolveAgyHooksJsonPath,
   resolveAgyMcpConfigPath,
@@ -101,4 +102,23 @@ test("prepareSessionLaunchConfig avoids top-level --model on interactive opencod
     paths,
   });
   assert.deepEqual(runCfg.finalArgv, ["run", "--model", "omlx/Qwen4-35B", "hello"]);
+});
+
+test("agy session settings add our rules and keep the user's", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ha-agy-settings-"));
+  const dir = join(tmp, ".gemini", "antigravity-cli");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "settings.json");
+  const original = JSON.stringify({
+    permissions: { allow: ["command(git)"], deny: ["command(sudo)"] },
+  });
+  writeFileSync(file, original, "utf8");
+
+  assert.deepEqual(JSON.parse(buildAgySessionSettings({ HOME: tmp })), {
+    permissions: {
+      allow: ["command(git)", "mcp(hungry-agents/*)", "command(hungry-agents)"],
+      deny: ["command(sudo)"],
+    },
+  });
+  assert.equal(readFileSync(file, "utf8"), original);
 });

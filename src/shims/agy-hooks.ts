@@ -126,3 +126,40 @@ export function ensureAgyProfileIntegration(
     mcpFile: ensureAgyProfileMcp(env, bundles),
   };
 }
+
+const HUNGRY_AGY_ALLOW_RULES = [
+  "mcp(hungry-agents/*)",
+  "command(hungry-agents)",
+];
+
+/**
+ * Value for agy's `--settings`: pre-approves our own MCP tools and CLI for one
+ * session without writing to the user's settings. Their rules are carried over
+ * in case the flag replaces `permissions` instead of merging into it.
+ */
+export function buildAgySessionSettings(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const userFile = join(
+    env.HOME?.trim() || homedir(),
+    ".gemini",
+    "antigravity-cli",
+    "settings.json",
+  );
+  let permissions: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(readFileSync(userFile, "utf8")) as {
+      permissions?: Record<string, unknown>;
+    };
+    permissions = parsed.permissions ?? {};
+  } catch {
+    // No readable user settings: only our rules apply.
+  }
+  const allow = Array.isArray(permissions.allow) ? permissions.allow : [];
+  return JSON.stringify({
+    permissions: {
+      ...permissions,
+      allow: [...new Set([...allow, ...HUNGRY_AGY_ALLOW_RULES])],
+    },
+  });
+}

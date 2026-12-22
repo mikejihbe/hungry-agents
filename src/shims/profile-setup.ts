@@ -26,7 +26,10 @@ import { agentsDbPath } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { AccountSpec, LeaseRecord, ModelTierSpec } from "../types.js";
-import { ensureAgyProfileIntegration } from "./agy-hooks.js";
+import {
+  buildAgySessionSettings,
+  ensureAgyProfileIntegration,
+} from "./agy-hooks.js";
 
 function symlinkOpenCodePlugin(stubPath: string, profilePluginPath: string): void {
   if (!existsSync(stubPath)) return;
@@ -309,6 +312,9 @@ export function prepareSessionLaunchConfig(params: {
     }
   } else if (cli === "agy") {
     ensureAgyProfileIntegration(env, bundles);
+    if (!argvHasFlag(userArgv, ["--settings"])) {
+      injectedArgs.push("--settings", buildAgySessionSettings(env));
+    }
     if (
       params.modelSpec.model &&
       !argvHasFlag(userArgv, ["--model"])
