@@ -41,8 +41,8 @@ CLI Policy & Window Configuration:
                           [--role primary|overflow] [--turn-cost <pct>] [--windows a,b] [--rm]
 
 Telemetry, Scheduling & Debugging:
-  status | list [--json] [--color|--no-color]
-                                         Show live utilization, pace corridors, and active leases
+  status | list [--json] [--cached] [--color|--no-color]
+                                         Live probe by default (--cached: stored meters only); utilization & leases
   probe [<account>] [--debug] [--json]   Poll live quotas (auto-discovers new windows)
   set-quota <account> <win-id> <pct> [--resets-in <5h|7d|...>]
                                          Manually record a quota reading (0..100%)

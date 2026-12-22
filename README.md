@@ -39,9 +39,13 @@ Notes: `login opencode` without `--url` auto-detects the endpoint (and API key) 
 Check your live meters and setup health:
 
 ```bash
-hungry-agents status
+hungry-agents status              # live probe all accounts, then print meters
+hungry-agents status --cached     # read cached probes only (no network)
+hungry-agents probe               # refresh meters without the status table
 hungry-agents doctor
 ```
+
+`dispatch`, `pick`, and shim launches still re-probe only when an included-only account’s cached meters are stale; `status` (without `--cached`) always polls live first.
 
 ## Spend expiring quota first
 
