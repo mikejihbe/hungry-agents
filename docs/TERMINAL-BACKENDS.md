@@ -16,13 +16,13 @@ Default backend id: **`hooks_only`** — you launch the child yourself (`dispatc
 | `hooks_only` | **Available** | IPC only; nudges are hook-delivered unless you add a backend |
 | `internal` | **Available** | Per-root supervisor (`supervise`) + PTY children; `agents send --kind nudge` can inject the TUI; tails under `orchestration/{root}/tails/` |
 
-## Optional add-ons (stubs today)
+## Optional add-ons
 
-These ids are reserved in the registry. They register as **unavailable** until a separate module calls `registerTerminalBackend()` with a real implementation (or we ship optional npm packages later).
+`cmux` and `orca` remain stubs. **`rex`** has an in-tree implementation (see table below). Other ids can still be registered via `registerTerminalBackend()` from optional packages.
 
 | Id | Host | Notes |
 |----|------|-------|
-| `rex` | [Rex](https://www.superlogical.com/rex/docs) | Persistent multiplexer panes; validate core HA first |
+| `rex` | [Rex](https://www.superlogical.com/rex/docs) | **In progress:** `rex run` child spawn + `rex send`/`capture` nudge and tail (`--detach` required). Optional `HUNGRY_AGENTS_REX_SESSION` / `HUNGRY_AGENTS_REX_SERVER`. |
 | `cmux` | Community / TBD | Same contract as Rex; no Rex dependency |
 | `orca` | [Orca](https://orca.dev) | Optional terminal/orchestration host; not bundled in HA |
 
@@ -62,6 +62,22 @@ hungry-agents agents tail --child <child-lease>
 ```
 
 `internal` requires **`--detach`** on spawn. Hooks still deliver all message kinds; PTY injection is only for nudge wake when the supervisor is running.
+
+## Built-in `rex` flow (preview)
+
+Requires Rex installed and `rex ls` succeeding (override binary with `HUNGRY_AGENTS_REX_BIN`).
+
+```bash
+# Optional: place child blocks in an existing Rex session
+export HUNGRY_AGENTS_REX_SESSION=my-project
+
+hungry-agents spawn --tier medium --detach --terminal-backend rex --prompt "…"
+hungry-agents agents send --to <child-lease> --kind nudge --body "status?"
+```
+
+Children are started with `rex run --json --keep-open --shell=none`. Nudges use `rex send --submit`; tail fallback uses `rex capture`.
+
+When **`spawn` / MCP `spawn_child`** does not pass `--terminal-backend`, hungry-agents picks **`rex`** automatically if this process is inside a Rex terminal (`REX_BLOCK` + `REX_SERVER` set by Rex) and `rex ls` succeeds. Override with `--terminal-backend hooks_only` or `HUNGRY_AGENTS_TERMINAL_BACKEND`. Rex spawns always run detached (new block).
 
 ## Spawn flag
 

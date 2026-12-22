@@ -9,7 +9,7 @@ import { HarnessId, CapabilityTier } from "../types.js";
 import { openAgentsStore, tailLogPath } from "./db.js";
 import { resolveRootLeaseId } from "./root-lease.js";
 import {
-  DEFAULT_TERMINAL_BACKEND_ID,
+  resolveSpawnTerminalBackend,
   resolveTerminalBackend,
 } from "./terminal-backends/registry.js";
 import { supervisorSpawnPty } from "./supervisor-client.js";
@@ -70,10 +70,23 @@ export async function runSpawn(
 
   const rootLeaseId =
     resolveRootLeaseId(store, parentLeaseId) ?? parentLeaseId;
-  const terminalBackend =
-    opts.terminal_backend?.trim() || DEFAULT_TERMINAL_BACKEND_ID;
+  const terminalBackend = resolveSpawnTerminalBackend(
+    paths,
+    opts.terminal_backend,
+  );
   const backend = resolveTerminalBackend(terminalBackend);
   const bundles = resolveDistBundlePaths();
+
+  if (
+    terminalBackend === "rex" &&
+    !opts.terminal_backend?.trim() &&
+    !process.env.HUNGRY_AGENTS_TERMINAL_BACKEND?.trim() &&
+    !process.env.HUNGRY_AGENTS_QUIET
+  ) {
+    process.stderr.write(
+      "[hungry-agents] Spawn terminal backend: rex (inferred from REX_BLOCK)\n",
+    );
+  }
 
   if (terminalBackend === "internal") {
     await ensureSupervisor(paths, rootLeaseId, bundles);
@@ -125,13 +138,23 @@ export async function runSpawn(
   const shimArgv = buildShimNodeArgv(bundles, candidate.cli, cliArgs);
 
   let childPid: number | null = null;
-  const detached = opts.detach === true;
+  let detached = opts.detach === true;
+  if (terminalBackend === "rex") {
+    if (opts.detach === false) {
+      throw new Error(
+        'terminal backend "rex" cannot be used with --detach=false',
+      );
+    }
+    detached = true;
+  }
 
   if (terminalBackend === "internal" && !detached) {
     throw new Error(
       'terminal backend "internal" requires --detach (supervisor owns the child PTY)',
     );
   }
+
+  let rexSpawnHandle: Record<string, unknown> | null = null;
 
   if (terminalBackend === "internal") {
     const supervised = await supervisorSpawnPty(paths, rootLeaseId, {
@@ -141,6 +164,16 @@ export async function runSpawn(
       leaseOutFile: leaseOutFile,
     });
     childPid = supervised.pid;
+  } else if (terminalBackend === "rex") {
+    const { spawnChildInRex } = await import("./terminal-backends/rex.js");
+    const rexSpawn = spawnChildInRex(paths, {
+      argv: [bundles.nodeExecPath, ...shimArgv],
+      env: shimEnv,
+      cwd: process.cwd(),
+      label: `ha-spawn-${rootLeaseId.slice(0, 8)}`,
+    });
+    rexSpawnHandle = rexSpawn.handle.handle_json;
+    childPid = null;
   } else if (detached) {
     const child = spawn(bundles.nodeExecPath, shimArgv, {
       detached: true,
@@ -205,7 +238,13 @@ export async function runSpawn(
               child_pid: childPid,
               mode: "supervised-pty",
             })
-          : null,
+          : terminalBackend === "rex" && rexSpawnHandle
+            ? JSON.stringify({
+                ...rexSpawnHandle,
+                child_lease_id: childLeaseId,
+                mode: "rex-block",
+              })
+            : null,
       tail_log_path: tailPath,
     });
   } finally {
