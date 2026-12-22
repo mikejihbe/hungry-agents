@@ -1,8 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 
-const MAX_IMPORT_INJECT_CHARS = 350_000;
+/** Claude Code inlines at most 10,000 chars of hook context; leave room for the preamble. */
+const MAX_IMPORT_INJECT_CHARS = 7_000;
 
-/** Markdown injected on SessionStart when resume-session / dispatch sets the env var. */
+/**
+ * Context added on SessionStart when resume-session / dispatch sets the env var.
+ * A long transcript is pointed at, with only its most recent part inlined.
+ */
 export function importContextHookNotice(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
@@ -12,8 +16,13 @@ export function importContextHookNotice(
   if (!body) return undefined;
   if (body.length > MAX_IMPORT_INJECT_CHARS) {
     body =
-      body.slice(0, MAX_IMPORT_INJECT_CHARS) +
-      `\n\n…[import truncated at ${MAX_IMPORT_INJECT_CHARS.toLocaleString()} chars]`;
+      `Only the end of the transcript is shown here. Read the file for the rest.\n\n…` +
+      body.slice(-MAX_IMPORT_INJECT_CHARS);
   }
   return `## Imported prior agent session transcript (\`${path}\`)\n\n${body}`;
+}
+
+/** The opening prompt: without one an interactive session just sits idle. */
+export function buildImportSeedPrompt(seed: string, path: string): string {
+  return `${seed}\n\nThe prior session's transcript is at ${path}. Read it before doing anything else, starting from the end if it is long.`;
 }

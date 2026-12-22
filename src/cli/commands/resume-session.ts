@@ -11,6 +11,7 @@ import {
   locateProviderSession,
   writeImportedSessionHandoff,
 } from "../../session/cross-provider-resume.js";
+import { resolveResumeParent } from "../../orchestration/attach.js";
 
 export async function tryResumeSessionCommand(
   subcmd: string,
@@ -104,6 +105,17 @@ export async function tryResumeSessionCommand(
     return true;
   }
 
+  const attachTo = resolveResumeParent(
+    store,
+    located.sessionId,
+    parentLeaseId || undefined,
+  );
+  if (attachTo && !values.json) {
+    process.stderr.write(
+      `[hungry-agents] Attaching as a child of ${attachTo.slice(0, 8)}…\n`,
+    );
+  }
+
   const prevCwd = process.cwd();
   if (located.worktreePath && existsSync(located.worktreePath)) {
     process.chdir(located.worktreePath);
@@ -119,7 +131,7 @@ export async function tryResumeSessionCommand(
     const targetCli = harnessFilter ?? located.sourceCli;
     if (!values.json) {
       process.stderr.write(
-        `[hungry-agents] Launching interactive ${targetCli} session (transcript injected at SessionStart)…\n`,
+        `[hungry-agents] Launching interactive ${targetCli} session (it will be asked to read the transcript)…\n`,
       );
     }
     const res = await runDispatch(
@@ -128,10 +140,11 @@ export async function tryResumeSessionCommand(
         cli: targetCli,
         importContextFile: importFile,
         preferredAccountId: located.accountId ?? undefined,
-        parentLeaseId: parentLeaseId || undefined,
-        interactiveSeed: parentLeaseId
-          ? "You are a project-manager child under the orchestration parent. The prior transcript was loaded at session start. Post status/results upward via hungry-agents agents post or MCP post_to_parent."
-          : "Continue where the imported session left off. The prior transcript was loaded at session start.",
+        parentLeaseId: attachTo ?? undefined,
+        attachAsChild: Boolean(attachTo),
+        interactiveSeed: attachTo
+          ? "Continue where the imported session left off. You are a child of an orchestration parent: report status and results with MCP post_to_parent or hungry-agents agents post."
+          : "Continue where the imported session left off.",
       },
       paths,
     );

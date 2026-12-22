@@ -33,6 +33,16 @@ export function runManagedHookPipeline(
     leaseId: params.leaseId,
   };
 
+  const sessionId = normalized.sessionId;
+  if (sessionId) {
+    const lease = store.getLease(params.leaseId);
+    if (lease && lease.harness_session_id !== sessionId) {
+      store.updateLease(params.leaseId, (l) => {
+        l.harness_session_id = sessionId;
+      });
+    }
+  }
+
   let verdict = evaluateHookEvent(config, store, normalized, paths);
 
   // agy drops hook text on every other event, so don't consume mail or notices there.
