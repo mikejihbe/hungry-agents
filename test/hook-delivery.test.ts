@@ -126,3 +126,38 @@ test("a nested claude session uses its own account profile, not the parent's", (
   });
   assert.equal(env.CLAUDE_CONFIG_DIR, account.profile_dir);
 });
+
+test("cursor launches carry no --allow flag, which cursor-agent rejects", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ha-cursor-argv-"));
+  const paths = resolveHungryPaths({
+    HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "config"),
+    HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
+    HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
+  });
+  const config = createEmptyConfig();
+  const account = buildDefaultAccountSpec({
+    cli: "cursor",
+    name: "personal",
+    defaults: config.defaults,
+    paths,
+  });
+  const lease = new FsStateStore(paths).createLease({
+    parent_lease_id: null,
+    account_id: account.id,
+    cli: "cursor",
+    tier: "medium",
+    model_id: null,
+    pid: process.pid,
+    worktree_path: tmp,
+    grace_remaining: 1,
+  });
+  const { finalArgv } = prepareSessionLaunchConfig({
+    account,
+    modelSpec: account.models.medium!,
+    lease,
+    handoffFilePath: join(tmp, "handoff.md"),
+    userArgv: [],
+    paths,
+  });
+  assert.ok(!finalArgv.some((a) => a.startsWith("--allow")));
+});

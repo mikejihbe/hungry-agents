@@ -252,7 +252,8 @@ export function prepareSessionLaunchConfig(params: {
     if (!argvHasFlag(userArgv, ["--allowedTools", "--allowed-tools"])) {
       // Use `--allowedTools=...` single-token syntax so Commander variadic `<tools...>` never consumes positional `[prompt]`.
       injectedArgs.push(
-        "--allowedTools=mcp__hungry-agents__*,Bash(hungry-agents *)",
+        // Plugin-provided MCP tools are namespaced `mcp__plugin_<plugin>_<server>__`.
+        "--allowedTools=mcp__plugin_hungry-agents_hungry-agents__*,Bash(hungry-agents *)",
       );
     }
     if (
@@ -326,16 +327,6 @@ export function prepareSessionLaunchConfig(params: {
     // file-store sign-in via account.env (AGENT_CLI_CREDENTIAL_STORE=file plus a
     // redirected home/config dir — see shims/cursor-isolation.ts), which is
     // merged above; unnamed accounts share the machine-wide keychain sign-in.
-    if (
-      !argvHasFlag(userArgv, [
-        "--allow",
-        "--allowedTools",
-        "--allowed-tools",
-        "--always-approve",
-      ])
-    ) {
-      injectedArgs.push("--allow=Bash(hungry-agents *)");
-    }
     if (
       params.modelSpec.model &&
       !argvHasFlag(userArgv, ["--model", "-m"])
