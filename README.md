@@ -134,6 +134,9 @@ To route across harnesses automatically or roll long tasks across accounts when 
 # Run standalone with automatic cross-account rollover on exit code 75:
 hungry-agents dispatch --tier medium --prompt "Implement the retry backoff and run unit tests"
 
+# Pick the winning account and open its CLI interactively:
+hungry-agents open --tier medium
+
 # Query the winning account as JSON from scripts or skills:
 hungry-agents pick --tier medium --json
 

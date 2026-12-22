@@ -49,6 +49,8 @@ Telemetry, Scheduling & Debugging:
   explain [--tier <t>] [--cli <c>] [--json]
                                          Explain EDF scores, cache bonus, and disqualifications
   pick [--tier <t>] [--cli <c>] [--json] Output top healthy account as JSON
+  open [--tier <t>] [--cli <c>] [-- <args...>]
+                                         Pick the top healthy account and open its CLI agent
   dispatch [--tier <t>] [--cli <c>] [--prompt <text>] [--spec-file <path>] [--resume-lease <id>]
                                          (no prompt: open an interactive session on the best account)
                                          Dispatch work with automatic cross-account rollover
