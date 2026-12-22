@@ -58,11 +58,11 @@ Telemetry, Scheduling & Debugging:
   handoffs [--all] [--json]              List unclaimed per-lease rollover handoffs
   resume [<lease-id>] [--tier <t>] [--cli <c>]
                                          Resume an unclaimed per-lease handoff
-  resume-session <session-id> [--tier <t>] [--cli <c>] [--dry-run]
+  resume-session <session-id> [--tier <t>] [--cli <c>] [--parent-lease <id>] [--dry-run]
                                          Find a harness session id across logged-in
                                          accounts (incl. agy ~/.gemini/antigravity-cli),
                                          import its transcript, and open a quota-routed
-                                         interactive session
+                                         interactive session (optional child of a parent lease)
   agents send --to <lease> --body <text> [--kind nudge|context|...] [--json]
   agents post --body <text> [--kind status|result] [--outcome succeeded|failed|abandoned] [--json]
   agents status [--root <lease-id>] [--all] [--json]  Child health (or global view with --all)

@@ -11,4 +11,6 @@ export interface DispatchOptions {
   /** Markdown file seeded into an interactive TUI launch (does not claim a parent lease). */
   importContextFile?: string;
   interactiveSeed?: string;
+  /** New lease is a child of this orchestration parent (see spawn --parent-lease). */
+  parentLeaseId?: string;
 }

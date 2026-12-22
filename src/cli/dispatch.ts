@@ -37,6 +37,14 @@ export async function runDispatch(
 }> {
   const config = loadConfig(paths);
   const store = new FsStateStore(paths);
+  if (opts.parentLeaseId) {
+    if (opts.resumeLeaseId) {
+      throw new Error("dispatch cannot combine resumeLeaseId with parentLeaseId");
+    }
+    if (!store.getLease(opts.parentLeaseId)) {
+      throw new Error(`Parent lease "${opts.parentLeaseId}" not found`);
+    }
+  }
   const tier = opts.tier ?? config.defaults.default_tier;
   const maxRollovers = opts.maxRollovers ?? 3;
   const cwd = process.cwd();
@@ -125,6 +133,8 @@ export async function runDispatch(
       tier,
       cliArgs,
       resumeLeaseId: activeResumeLeaseId,
+      parentLeaseId:
+        activeResumeLeaseId || !opts.parentLeaseId ? null : opts.parentLeaseId,
       leaseOutFile,
     });
 
