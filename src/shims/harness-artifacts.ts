@@ -223,60 +223,8 @@ export function ensureHarnessPluginArtifacts(
   const agyDir = join(paths.pluginsDir, "agy");
   mkdirSync(agyDir, { recursive: true });
   const agySettingsFile = join(agyDir, "session-settings.json");
-  writeFileSync(
-    agySettingsFile,
-    JSON.stringify(
-      {
-        hooks: {
-          "hungry-agents-fuse": {
-            enabled: true,
-            PreToolUse: [
-              {
-                matcher: "*",
-                hooks: [
-                  {
-                    type: "command",
-                    command: buildCrossPlatformHookCommand(
-                      bundles,
-                      "agy",
-                      "PreToolUse",
-                    ),
-                    timeout: 5,
-                  },
-                ],
-              },
-            ],
-            PostToolUse: [
-              {
-                matcher: "*",
-                hooks: [
-                  {
-                    type: "command",
-                    command: buildCrossPlatformHookCommand(
-                      bundles,
-                      "agy",
-                      "PostToolUse",
-                    ),
-                    timeout: 5,
-                  },
-                ],
-              },
-            ],
-            Stop: [
-              {
-                type: "command",
-                command: buildCrossPlatformHookCommand(bundles, "agy", "Stop"),
-                timeout: 5,
-              },
-            ],
-          },
-        },
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
+  // agy hooks live in ~/.gemini/config/hooks.json (see agy-hooks.ts), not here.
+  writeFileSync(agySettingsFile, "{}\n", "utf8");
 
   const opencodeDir = join(paths.pluginsDir, "opencode");
   mkdirSync(opencodeDir, { recursive: true });

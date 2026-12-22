@@ -26,6 +26,7 @@ import { agentsDbPath } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { AccountSpec, LeaseRecord, ModelTierSpec } from "../types.js";
+import { ensureAgyProfileHooks } from "./agy-hooks.js";
 
 function symlinkOpenCodePlugin(stubPath: string, profilePluginPath: string): void {
   if (!existsSync(stubPath)) return;
@@ -260,8 +261,7 @@ export function prepareSessionLaunchConfig(params: {
       injectedArgs.push("--effort", params.modelSpec.effort);
     }
   } else if (cli === "agy") {
-    // agy --settings only accepts real settings.json keys; hooks are not valid here
-    // (see agy: unknown setting "hooks"). Quota hooks for agy are not wired via --settings.
+    ensureAgyProfileHooks(env, bundles);
     if (
       params.modelSpec.model &&
       !argvHasFlag(params.userArgv, ["--model"])

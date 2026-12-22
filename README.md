@@ -14,13 +14,36 @@ Install globally from npm (requires Node.js 22 or newer for orchestration SQLite
 npm install -g hungry-agents
 ```
 
-From a source checkout, install dependencies first: `npm install` runs the `prepare` build that produces `dist/`. Then run `npm install -g .`, which links the checkout globally, followed by `hungry-agents install` (npm does not run install scripts for a linked folder):
+From a source checkout:
 
 ```bash
-npm install && npm install -g . && hungry-agents install
+npm run install-global
 ```
 
-Global installation places `hungry-agents` and per-harness wrappers (`~/.local/share/hungry-agents/shims`) onto your `PATH` and links the `orchestration` skill into `~/.agents/skills/`. (If your package manager blocks install scripts, run `hungry-agents install` once.)
+(`install-global` = build + `npm install -g . --force …`. Without **`--force`**, npm often prints `up to date` and **leaves an old global `dist/`** at the same version.)
+
+Or manually:
+
+```bash
+npm run build
+npm install -g . --force --allow-scripts=hungry-agents,node-pty
+```
+
+**npm 11+** blocks lifecycle scripts on global installs unless you allow them. Without `--allow-scripts`, `prepare` never runs, `dist/` is not built (`dist/` is gitignored), and the global `hungry-agents` binary stays stale or missing. `postinstall` also skips, so run `hungry-agents install` once to add PATH shims.
+
+To allow global installs without passing the flag every time:
+
+```bash
+npm config set allow-scripts=hungry-agents,node-pty --location=user
+```
+
+Or build first and skip scripts entirely (you must run `hungry-agents install` yourself):
+
+```bash
+npm run build && npm install -g . --ignore-scripts && hungry-agents install
+```
+
+Global installation places `hungry-agents` and per-harness wrappers (`~/.local/share/hungry-agents/shims`) onto your `PATH` and links the `orchestration` skill into `~/.agents/skills/`.
 
 Sign in to each account you pay for. Each login runs inside an isolated profile directory, polls your live usage immediately, discovers that account's active quota windows, and turns on strict overage protection automatically when paid extra usage is enabled on the account:
 
