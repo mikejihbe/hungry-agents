@@ -95,6 +95,8 @@ export interface ShimLaunchRequest {
   cliArgs: string[];
   resumeLeaseId?: string | null;
   parentLeaseId?: string | null;
+  /** Injected via SessionStart hook; avoids huge argv on interactive resume. */
+  importContextFile?: string | null;
   leaseOutFile?: string;
   shimDepth?: number;
 }
@@ -114,6 +116,9 @@ export function buildShimLaunchEnv(req: ShimLaunchRequest): NodeJS.ProcessEnv {
   if (req.parentLeaseId) {
     env.HUNGRY_AGENTS_PARENT_LEASE_ID = req.parentLeaseId;
     delete env.HUNGRY_AGENTS_RESUME_LEASE;
+  }
+  if (req.importContextFile?.trim()) {
+    env.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE = req.importContextFile.trim();
   }
   return env;
 }

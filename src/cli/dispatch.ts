@@ -37,6 +37,19 @@ export async function runDispatch(
 }> {
   const config = loadConfig(paths);
   const store = new FsStateStore(paths);
+  if (opts.importContextFile && !opts.cli) {
+    throw new Error(
+      "dispatch with imported session context requires an explicit harness (--cli)",
+    );
+  }
+  if (opts.parentLeaseId) {
+    if (opts.resumeLeaseId) {
+      throw new Error("dispatch cannot combine resumeLeaseId with parentLeaseId");
+    }
+    if (!store.getLease(opts.parentLeaseId)) {
+      throw new Error(`Parent lease "${opts.parentLeaseId}" not found`);
+    }
+  }
   const tier = opts.tier ?? config.defaults.default_tier;
   const maxRollovers = opts.maxRollovers ?? 3;
   const cwd = process.cwd();
@@ -94,13 +107,19 @@ export async function runDispatch(
     triedInBurst.add(candidate.account_id);
     let cliArgs: string[];
     if (interactive) {
-      const seed =
-        activeHandoffPath && existsSync(activeHandoffPath)
-          ? buildEffectivePromptWithLeaseHandoff(
-              interactiveSeed,
-              activeHandoffPath,
-            )
-          : "";
+      let seed = "";
+      if (
+        opts.importContextFile &&
+        activeHandoffPath &&
+        existsSync(activeHandoffPath)
+      ) {
+        seed = "";
+      } else if (activeHandoffPath && existsSync(activeHandoffPath)) {
+        seed = buildEffectivePromptWithLeaseHandoff(
+          interactiveSeed,
+          activeHandoffPath,
+        );
+      }
       cliArgs = buildHarnessArgv(candidate.cli, {
         interactive: true,
         prompt: seed,
@@ -125,6 +144,9 @@ export async function runDispatch(
       tier,
       cliArgs,
       resumeLeaseId: activeResumeLeaseId,
+      parentLeaseId:
+        activeResumeLeaseId || !opts.parentLeaseId ? null : opts.parentLeaseId,
+      importContextFile: opts.importContextFile ?? null,
       leaseOutFile,
     });
 
