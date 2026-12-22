@@ -260,9 +260,8 @@ export function prepareSessionLaunchConfig(params: {
       injectedArgs.push("--effort", params.modelSpec.effort);
     }
   } else if (cli === "agy") {
-    if (!argvHasFlag(params.userArgv, ["--settings"])) {
-      injectedArgs.push("--settings", artifacts.agySettingsFile);
-    }
+    // agy --settings only accepts real settings.json keys; hooks are not valid here
+    // (see agy: unknown setting "hooks"). Quota hooks for agy are not wired via --settings.
     if (
       params.modelSpec.model &&
       !argvHasFlag(params.userArgv, ["--model"])

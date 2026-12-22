@@ -37,6 +37,11 @@ export async function runDispatch(
 }> {
   const config = loadConfig(paths);
   const store = new FsStateStore(paths);
+  if (opts.importContextFile && !opts.cli) {
+    throw new Error(
+      "dispatch with imported session context requires an explicit harness (--cli)",
+    );
+  }
   if (opts.parentLeaseId) {
     if (opts.resumeLeaseId) {
       throw new Error("dispatch cannot combine resumeLeaseId with parentLeaseId");

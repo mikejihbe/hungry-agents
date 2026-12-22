@@ -137,7 +137,17 @@ export async function tryResumeSessionCommand(
     if (values.json) {
       process.stdout.write(JSON.stringify({ ...report, dispatch: res }, null, 2) + "\n");
     }
-    if (!res.ok) process.exitCode = 1;
+    if (!res.ok) {
+      const last = res.attempts.at(-1);
+      const detail =
+        last != null
+          ? `last attempt: ${last.cli} account ${last.account_id}, exit ${last.exit_code}`
+          : "no launch attempts recorded";
+      throw new Error(
+        `Failed to open interactive session (${detail}). ` +
+          `Expected harness "${targetCli}" — if routing picked another CLI, upgrade hungry-agents to the latest build.`,
+      );
+    }
   } finally {
     process.chdir(prevCwd);
   }
