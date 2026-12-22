@@ -55,7 +55,7 @@ Telemetry, Scheduling & Debugging:
                                          (no prompt: open an interactive session on the best account)
                                          Dispatch work with automatic cross-account rollover
   spawn [--tier <t>] [--cli <c>] [--prompt <text>] [--spec-file <path>] [--parent-lease <id>]
-        [--terminal-backend hooks_only|internal] [--detach] [--json]
+        [--terminal-backend hooks_only|internal|rex] [--detach] [--json]
                                          Quota-routed child session under parent lease (orchestration)
   supervise --root-lease <id>              Long-lived supervisor for a root lease (internal backend)
   handoffs [--all] [--json]              List unclaimed per-lease rollover handoffs

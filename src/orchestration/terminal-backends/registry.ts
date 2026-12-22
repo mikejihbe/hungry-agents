@@ -49,8 +49,14 @@ export function resolveSpawnTerminalBackend(
   if (fromFlag) return fromFlag;
   const fromEnv = env.HUNGRY_AGENTS_TERMINAL_BACKEND?.trim();
   if (fromEnv) return fromEnv;
-  if (isInsideRexTerminal(env) && rexServerReachable(paths, env)) {
-    return "rex";
+  if (isInsideRexTerminal(env)) {
+    if (rexServerReachable(paths, env)) {
+      return "rex";
+    }
+    throw new Error(
+      'Inside Rex (REX_BLOCK + REX_SERVER) but `rex ls` failed — often agy command sandbox blocking ~/Library. ' +
+        "Re-run spawn from an unsandboxed shell, pass --terminal-backend hooks_only, or set HUNGRY_AGENTS_TERMINAL_BACKEND=hooks_only.",
+    );
   }
   return DEFAULT_TERMINAL_BACKEND_ID;
 }

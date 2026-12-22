@@ -2,6 +2,7 @@ import { loadConfig } from "../config/schema.js";
 import { HungryPaths, resolveHungryPaths } from "../paths.js";
 import { drainAgentsForHook } from "../orchestration/hook-drain.js";
 import { importContextHookNotice } from "../session/import-context.js";
+import { buildHungryAgentsSessionPreamble } from "./session-preamble.js";
 import { evaluateHookEvent } from "../scheduler/fuse-engine.js";
 import { HookVerdict, NormalizedHookInput } from "../scheduler/fuse-types.js";
 import { FsStateStore } from "../state/fs-store.js";
@@ -34,14 +35,13 @@ export function runManagedHookPipeline(
   let verdict = evaluateHookEvent(config, store, normalized, paths);
 
   if (normalized.event === "SessionStart") {
-    const imported = importContextHookNotice();
-    if (imported) {
-      verdict = {
-        ...verdict,
-        systemNotice: [verdict.systemNotice, imported]
-          .filter(Boolean)
-          .join("\n\n"),
-      };
+    const parts = [
+      buildHungryAgentsSessionPreamble(params.leaseId, config, store),
+      importContextHookNotice(),
+      verdict.systemNotice,
+    ].filter(Boolean);
+    if (parts.length > 0) {
+      verdict = { ...verdict, systemNotice: parts.join("\n\n") };
     }
   }
 

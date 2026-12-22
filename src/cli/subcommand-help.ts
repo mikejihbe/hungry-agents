@@ -1,0 +1,63 @@
+/** Per-subcommand --help text (parseArgs rejects unknown --help unless listed per option). */
+
+export function argvWantsHelp(args: string[]): boolean {
+  return args.includes("-h") || args.includes("--help");
+}
+
+export const SPAWN_HELP = `hungry-agents spawn — quota-routed child under the current parent lease
+
+Usage:
+  hungry-agents spawn [options] [-- <harness args...>]
+
+Requires HUNGRY_AGENTS_LEASE_ID on the parent (or --parent-lease <id>).
+
+Options:
+  --tier <max|high|medium|low>     Capability tier (default: config default_tier)
+  --cli <claude|grok|agy|cursor|opencode>
+  --prompt <text>                One-shot task: non-interactive headless run with this prompt
+  --spec-file <path>             Same as --prompt but read from file
+  --parent-lease <lease-id>      Parent lease (default: env HUNGRY_AGENTS_LEASE_ID)
+  --terminal-backend <id>        hooks_only | internal | rex (default: hooks_only, or rex inside Rex)
+  --detach                       Detach child process (default false; required for rex/internal)
+  --json                         Print spawn result JSON
+  -h, --help                     Show this help
+
+Modes:
+  With --prompt or --spec-file: child runs headless until the harness exits; use agents send for follow-ups.
+  Without --prompt: interactive TUI child; assign work with agents send --kind context.
+
+Inside agy: run spawn from an unsandboxed shell when Rex or ~/.config must be reachable.
+`;
+
+export const DISPATCH_HELP = `hungry-agents dispatch — route work with automatic quota rollover
+
+Usage:
+  hungry-agents dispatch [options] [-- <harness args...>]
+
+Options:
+  --tier <max|high|medium|low>
+  --cli <harness>
+  --prompt <text>                Non-interactive when set
+  --spec-file <path>
+  --resume-lease <id>            Continue from a prior lease handoff
+  --max-rollovers <n>            Default 3
+  --json
+  -h, --help
+`;
+
+export const AGENTS_HELP = `hungry-agents agents — orchestration IPC (parent ↔ child)
+
+Usage:
+  hungry-agents agents <subcommand> [options]
+
+Subcommands:
+  send   --to <lease> --body <text> [--kind context|nudge|...] [--json]
+  post   --body <text> [--kind status|result] [--outcome succeeded|failed|abandoned] [--json]
+  status [--root <lease-id>] [--all] [--json]
+  tail   --child <lease-id> [--lines N]
+  vacuum [--root <lease-id>] [--older-than-days 90]
+  backends [--json]
+
+Use "hungry-agents agents <subcommand> --help" for subcommand-specific flags (when implemented).
+Global: -h, --help on this list.
+`;

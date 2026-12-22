@@ -66,7 +66,12 @@ export function renderHookOutcome(
 
   if (harness === "grok" || harness === "agy") {
     if (input.event === "PreToolUse") {
-      return jsonOutcome(decisionPayload(verdict));
+      const base = decisionPayload(verdict);
+      return jsonOutcome(
+        verdict.systemNotice
+          ? { ...base, additionalContext: verdict.systemNotice }
+          : base,
+      );
     }
     if (input.event === "SessionStart" && verdict.systemNotice) {
       if (harness === "agy") {
@@ -76,6 +81,9 @@ export function renderHookOutcome(
           ],
         });
       }
+      return jsonOutcome({ additionalContext: verdict.systemNotice });
+    }
+    if (verdict.systemNotice) {
       return jsonOutcome({ additionalContext: verdict.systemNotice });
     }
     if (harness === "agy") {

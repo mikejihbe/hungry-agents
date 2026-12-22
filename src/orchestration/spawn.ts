@@ -132,7 +132,8 @@ export async function runSpawn(
     cliArgs,
     parentLeaseId,
     leaseOutFile,
-    shimDepth: Number(process.env.HUNGRY_AGENTS_SHIM_DEPTH ?? "0") + 1,
+    // Child is invoked via `node shim.mjs` (not the PATH shim wrapper); reset depth.
+    shimDepth: 0,
   });
 
   const shimArgv = buildShimNodeArgv(bundles, candidate.cli, cliArgs);

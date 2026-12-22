@@ -10,17 +10,29 @@ import {
 
 export const HUNGRY_AGY_HOOK_SET_ID = "hungry-agents-fuse";
 
-export function resolveAgyHooksJsonPath(
+export function resolveAgyGeminiConfigDir(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const configHome = env.XDG_CONFIG_HOME
     ? expandTilde(env.XDG_CONFIG_HOME.trim())
     : join(homedir(), ".config");
-  const geminiConfig =
+  return expandTilde(
     env.GEMINI_CONFIG_DIR?.trim() ||
-    env.ANTIGRAVITY_CONFIG_DIR?.trim() ||
-    join(configHome, "gemini", "config");
-  return join(expandTilde(geminiConfig), "hooks.json");
+      env.ANTIGRAVITY_CONFIG_DIR?.trim() ||
+      join(configHome, "gemini", "config"),
+  );
+}
+
+export function resolveAgyHooksJsonPath(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return join(resolveAgyGeminiConfigDir(env), "hooks.json");
+}
+
+export function resolveAgyMcpConfigPath(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return join(resolveAgyGeminiConfigDir(env), "mcp_config.json");
 }
 
 /** agy reads named hook sets from ~/.gemini/config/hooks.json (not --settings). */
@@ -40,6 +52,7 @@ export function ensureAgyProfileHooks(
   });
 
   const hungrySet: Record<string, unknown> = {
+    enabled: true,
     PreToolUse: [
       {
         matcher: "*",
@@ -74,4 +87,40 @@ export function ensureAgyProfileHooks(
   root[HUNGRY_AGY_HOOK_SET_ID] = hungrySet;
   writeFileSync(hooksFile, JSON.stringify(root, null, 2) + "\n", "utf8");
   return hooksFile;
+}
+
+/** Merge Hungry Agents MCP tools into agy ~/.gemini/config/mcp_config.json. */
+export function ensureAgyProfileMcp(
+  env: NodeJS.ProcessEnv,
+  bundles: DistBundlePaths = resolveDistBundlePaths(),
+): string {
+  const mcpFile = resolveAgyMcpConfigPath(env);
+  mkdirSync(join(mcpFile, ".."), { recursive: true });
+
+  let root: Record<string, unknown> = {};
+  if (existsSync(mcpFile)) {
+    try {
+      root = JSON.parse(readFileSync(mcpFile, "utf8")) as Record<string, unknown>;
+    } catch {
+      root = {};
+    }
+  }
+
+  root["hungry-agents"] = {
+    command: bundles.nodeExecPath,
+    args: [bundles.mcpMjs],
+  };
+  writeFileSync(mcpFile, JSON.stringify(root, null, 2) + "\n", "utf8");
+  return mcpFile;
+}
+
+/** Hooks + MCP for agy (Antigravity CLI customization dir). */
+export function ensureAgyProfileIntegration(
+  env: NodeJS.ProcessEnv,
+  bundles: DistBundlePaths = resolveDistBundlePaths(),
+): { hooksFile: string; mcpFile: string } {
+  return {
+    hooksFile: ensureAgyProfileHooks(env, bundles),
+    mcpFile: ensureAgyProfileMcp(env, bundles),
+  };
 }

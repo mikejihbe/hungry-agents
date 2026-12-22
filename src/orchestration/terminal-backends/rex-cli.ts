@@ -8,7 +8,7 @@ export function resolveRexBinary(
 ): string | null {
   const override = env.HUNGRY_AGENTS_REX_BIN?.trim();
   if (override) return override;
-  return resolveUpstreamBinary("rex", paths.shimsDir, env.PATH ?? "");
+  return resolveUpstreamBinary("rex", paths.shimsDir, env);
 }
 
 export interface RexExecResult {
@@ -89,7 +89,15 @@ export function parseRexCreationJson(stdout: string): RexCreationResult | null {
   if (!trimmed) return null;
   try {
     const raw = JSON.parse(trimmed) as Record<string, unknown>;
+    const blockIds = raw.block_ids;
+    const blockFromArray =
+      Array.isArray(blockIds) &&
+      typeof blockIds[0] === "string" &&
+      blockIds[0].trim()
+        ? blockIds[0].trim()
+        : null;
     const block =
+      blockFromArray ||
       (typeof raw.block_id === "string" && raw.block_id) ||
       (typeof raw.block === "string" && raw.block) ||
       (raw.block &&
