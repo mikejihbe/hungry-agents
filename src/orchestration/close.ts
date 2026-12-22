@@ -50,8 +50,13 @@ function rexBlockId(agents: AgentsStore, leaseId: string): string | null {
     return null;
   }
   try {
-    const id = (JSON.parse(spawn.backend_handle_json) as { block_id?: unknown })
-      .block_id;
+    const handle = JSON.parse(spawn.backend_handle_json) as {
+      block_id?: unknown;
+      borrowed?: boolean;
+    };
+    // A resumed session runs in the user's own shell; don't close that.
+    if (handle.borrowed) return null;
+    const id = handle.block_id;
     return typeof id === "string" && id.trim() ? id.trim() : null;
   } catch {
     return null;

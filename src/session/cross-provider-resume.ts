@@ -328,10 +328,22 @@ function tryLocateClaude(
     sessionId,
     sourceCli: "claude",
     accountId: owning?.id ?? null,
-    worktreePath: decodeClaudeProjectsPath(jsonl),
+    worktreePath: readClaudeSessionCwd(jsonl) ?? decodeClaudeProjectsPath(jsonl),
     title: null,
     transcriptMarkdown: markdown,
   };
+}
+
+/**
+ * The directory a claude session last ran in, as recorded in its transcript.
+ * The project folder name can't be decoded reliably: it uses "-" for "/" too.
+ */
+export function readClaudeSessionCwd(jsonlPath: string): string | null {
+  const matches = readFileSync(jsonlPath, "utf8").match(
+    /"cwd":"(?:\\.|[^"\\])*"/g,
+  );
+  const last = matches?.at(-1);
+  return last ? (JSON.parse(`{${last}}`) as { cwd: string }).cwd : null;
 }
 
 export function decodeClaudeProjectsPath(jsonlPath: string): string | null {

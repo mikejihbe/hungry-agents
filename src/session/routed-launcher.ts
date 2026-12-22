@@ -110,6 +110,7 @@ export interface ShimLaunchRequest {
   importContextFile?: string | null;
   leaseOutFile?: string;
   shimDepth?: number;
+  attachAsChild?: boolean;
 }
 
 export function buildShimLaunchEnv(req: ShimLaunchRequest): NodeJS.ProcessEnv {
@@ -127,6 +128,9 @@ export function buildShimLaunchEnv(req: ShimLaunchRequest): NodeJS.ProcessEnv {
   if (req.parentLeaseId) {
     env.HUNGRY_AGENTS_PARENT_LEASE_ID = req.parentLeaseId;
     delete env.HUNGRY_AGENTS_RESUME_LEASE;
+  }
+  if (req.attachAsChild) {
+    env.HUNGRY_AGENTS_ATTACH_CHILD = "1";
   }
   if (req.importContextFile?.trim()) {
     env.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE = req.importContextFile.trim();

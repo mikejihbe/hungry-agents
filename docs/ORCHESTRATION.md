@@ -59,6 +59,7 @@ hungry-agents agents post --body "…" [--kind status|result] [--outcome …]
 hungry-agents agents status [--root <lease>] [--all] [--json]
 hungry-agents agents tail --child <lease>
 hungry-agents agents close --child <lease> [--force]   # after accepting the result
+hungry-agents resume-session <session-id> [--parent-lease <lease>]   # rejoins its old parent
 hungry-agents agents vacuum [--root <lease>] [--no-compact]
 hungry-agents agents backends [--json]
 ```

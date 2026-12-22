@@ -249,6 +249,10 @@ export function prepareSessionLaunchConfig(params: {
 
   let userArgv = [...params.userArgv];
 
+  // An imported transcript lives outside the worktree; let claude read that one file.
+  const importFile = env.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE?.trim();
+  const importReadRule = importFile ? `,Read(/${importFile})` : "";
+
   if (cli === "claude") {
     env.CLAUDE_CONFIG_DIR = params.account.env.CLAUDE_CONFIG_DIR ?? profileDir;
     injectedArgs.push("--plugin-dir", artifacts.claudePluginDir);
@@ -256,7 +260,7 @@ export function prepareSessionLaunchConfig(params: {
       // Use `--allowedTools=...` single-token syntax so Commander variadic `<tools...>` never consumes positional `[prompt]`.
       injectedArgs.push(
         // Plugin-provided MCP tools are namespaced `mcp__plugin_<plugin>_<server>__`.
-        "--allowedTools=mcp__plugin_hungry-agents_hungry-agents__*,Bash(hungry-agents *)",
+        `--allowedTools=mcp__plugin_hungry-agents_hungry-agents__*,Bash(hungry-agents *)${importReadRule}`,
       );
     }
     if (

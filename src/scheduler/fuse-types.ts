@@ -17,6 +17,7 @@ export interface NormalizedHookInput {
     | "SessionStart";
   leaseId: string | null;
   cwd: string;
+  sessionId?: string;
   toolName?: string;
   category?: NormalizedToolCategory;
   shellCommand?: string;

@@ -196,35 +196,11 @@ export function spawnChildInRex(
   }
 
   if (creation.window_id) {
-    if (windowLabel) {
-      execRex(
-        paths,
-        [
-          ...server,
-          "window",
-          "rename",
-          ...(session ? ["-s", session] : []),
-          creation.window_id,
-          windowLabel,
-        ],
-        { env: input.env },
-      );
-    }
-    if (anchorWindowId && anchorWindowId !== creation.window_id) {
-      execRex(
-        paths,
-        [
-          ...server,
-          "window",
-          "move",
-          ...(session ? ["-s", session] : []),
-          creation.window_id,
-          "--after",
-          anchorWindowId,
-        ],
-        { env: input.env },
-      );
-    }
+    placeRexWindow(paths, input.env, {
+      windowId: creation.window_id,
+      label: windowLabel,
+      afterCandidates: anchorWindowId ? [anchorWindowId] : [],
+    });
   }
 
   const handle: TerminalSpawnHandle = {
@@ -240,4 +216,35 @@ export function spawnChildInRex(
   };
 
   return { handle, creation };
+}
+/** Names a window and moves it after the first other candidate window. */
+export function placeRexWindow(
+  paths: HungryPaths,
+  env: NodeJS.ProcessEnv,
+  input: { windowId: string; label: string; afterCandidates: string[] },
+): void {
+  const server = rexServerTarget(env);
+  const session = rexSessionTarget(env);
+  const inSession = session ? ["-s", session] : [];
+  execRex(
+    paths,
+    [...server, "window", "rename", ...inSession, input.windowId, input.label],
+    { env },
+  );
+  const after = input.afterCandidates.find((id) => id !== input.windowId);
+  if (after) {
+    execRex(
+      paths,
+      [
+        ...server,
+        "window",
+        "move",
+        ...inSession,
+        input.windowId,
+        "--after",
+        after,
+      ],
+      { env },
+    );
+  }
 }

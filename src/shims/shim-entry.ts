@@ -2,6 +2,10 @@ import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { loadConfig } from "../config/schema.js";
+import {
+  ATTACH_CHILD_ENV,
+  attachChildSession,
+} from "../orchestration/attach.js";
 import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { resolveHungryPaths } from "../paths.js";
 import { routeWorkForTier } from "../session/routed-launcher.js";
@@ -221,6 +225,19 @@ async function runShim(): Promise<void> {
 
   if (parentLeaseId) {
     store.claimLeaseHandoff(parentLeaseId, lease.lease_id);
+  }
+
+  if (process.env[ATTACH_CHILD_ENV]) {
+    // One launch only: sessions started from inside this one must not re-attach.
+    delete process.env[ATTACH_CHILD_ENV];
+    delete cleanEnvBase[ATTACH_CHILD_ENV];
+    try {
+      attachChildSession(store, paths, lease);
+    } catch (err) {
+      process.stderr.write(
+        `[hungry-agents] Could not attach to parent: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
+    }
   }
 
   // Allow `dispatch` caller to learn the exact spawned lease_id for per-lease handoff chaining
