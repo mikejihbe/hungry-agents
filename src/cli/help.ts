@@ -73,7 +73,9 @@ Telemetry, Scheduling & Debugging:
   agents backends [--json]                   List terminal backends (add-ons optional)
   agents vacuum [--root <lease-id>] [--older-than-days 90] [--no-compact]
   which <cli> [--tier <t>] [--json]      Show [shim] -> [account + env + args] -> [real binary]
-  doctor [--json]                        Verify Node, config, JSON state dirs, PATH shims, and CLIs
+  smoke [--json] [--harness <c>] [--backend <ids>|all] [--live] [--live-spawn] [--strict]
+                                         All-harness + terminal-backend smoke (offline by default)
+  doctor [--json] [--smoke] [--live] …   Health checks; --smoke runs full harness smoke suite
   daemon [--once]                        Run periodic background probe loop
 `;
 
