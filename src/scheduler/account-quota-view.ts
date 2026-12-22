@@ -59,6 +59,43 @@ function buildWindowEvaluation(
   return evaluation;
 }
 
+function formatDurationShort(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.round(s / 60)}m`;
+  if (s < 86400) return `${(s / 3600).toFixed(1).replace(/\.0$/, "")}h`;
+  return `${(s / 86400).toFixed(1).replace(/\.0$/, "")}d`;
+}
+
+function formatProbeFailureReason(
+  account: AccountSpec,
+  quote: StoredWindowQuote,
+): string {
+  const detail = quote.error_msg?.trim() || "";
+  switch (quote.status) {
+    case "auth_err": {
+      const loginHint = `run "hungry-agents login ${account.id}"`;
+      if (!detail) {
+        return `auth error — ${loginHint}`;
+      }
+      if (/hungry-agents login/i.test(detail)) {
+        return `auth error: ${detail}`;
+      }
+      return `auth error: ${detail} — ${loginHint}`;
+    }
+    case "rate_limited":
+      return detail ? `probe rate-limited: ${detail}` : "probe rate-limited";
+    case "unreachable":
+      return detail ? `probe unreachable: ${detail}` : "probe unreachable";
+    case "parse_err":
+      return detail ? `probe parse error: ${detail}` : "probe parse error";
+    default:
+      return detail
+        ? `probe failed (${quote.status}): ${detail}`
+        : `probe failed (${quote.status})`;
+  }
+}
+
 function evaluateWindowWithoutProbe(
   spec: WindowSpec,
   account: AccountSpec,
@@ -77,28 +114,13 @@ function evaluateWindowWithoutProbe(
       verdict,
     );
 
-  if (account.included_only) {
-    const statusReason = quote
-      ? `probe error (${quote.status}: ${quote.error_msg ?? "no detail"})`
-      : "missing authoritative probe";
-    return build({
-      probedUtilization: 0,
-      probeAgeSec: quote
-        ? Math.max(0, (nowMs - quote.probed_at_ms) / 1000)
-        : null,
-      probeStatus: quote ? quote.status : "missing",
-      eligible: false,
-      disqualifyReason: `fail-closed on included_only account: ${statusReason}`,
-    });
-  }
-
   if (quote) {
     return build({
       probedUtilization: 0,
       probeAgeSec: Math.max(0, (nowMs - quote.probed_at_ms) / 1000),
       probeStatus: quote.status,
       eligible: false,
-      disqualifyReason: `latest probe failed (${quote.status})`,
+      disqualifyReason: formatProbeFailureReason(account, quote),
     });
   }
 
@@ -108,7 +130,17 @@ function evaluateWindowWithoutProbe(
       probeAgeSec: null,
       probeStatus: "missing",
       eligible: false,
-      disqualifyReason: `no quota snapshot recorded yet (run "hungry-agents probe")`,
+      disqualifyReason: `no quota snapshot yet — run "hungry-agents probe"`,
+    });
+  }
+
+  if (account.included_only) {
+    return build({
+      probedUtilization: 0,
+      probeAgeSec: null,
+      probeStatus: "missing",
+      eligible: false,
+      disqualifyReason: `no quota snapshot yet (included-only requires a recorded reading — run "hungry-agents set-quota ${account.id} ${spec.id} <pct>")`,
     });
   }
 
@@ -121,7 +153,7 @@ function evaluateWindowWithoutProbe(
     eligible,
     disqualifyReason: eligible
       ? undefined
-      : `effective ${(optimisticDelta * 100).toFixed(1)}% >= ceiling ${(corridorCeiling * 100).toFixed(1)}%`,
+      : `at ${(optimisticDelta * 100).toFixed(1)}% >= ceiling ${(corridorCeiling * 100).toFixed(1)}%`,
   });
 }
 
@@ -157,14 +189,14 @@ function evaluateWindowWithProbe(
   ) {
     return build({
       eligible: false,
-      disqualifyReason: `stale probe (${Math.round(probeAgeSec)}s > ${defaults.max_probe_staleness_sec}s) on included_only account`,
+      disqualifyReason: `stale probe (${formatDurationShort(probeAgeSec)} old; max ${formatDurationShort(defaults.max_probe_staleness_sec)} for included-only) — run "hungry-agents probe"`,
     });
   }
 
   if (effectiveUtilization >= spec.hard_limit) {
     return build({
       eligible: false,
-      disqualifyReason: `window "${spec.id}" at ${(effectiveUtilization * 100).toFixed(1)}% >= hard_limit ${(spec.hard_limit * 100).toFixed(1)}%`,
+      disqualifyReason: `window "${spec.id}" at ${(effectiveUtilization * 100).toFixed(1)}% >= hard limit ${(spec.hard_limit * 100).toFixed(1)}%`,
     });
   }
 

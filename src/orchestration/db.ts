@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { HungryPaths } from "../paths.js";
 import {
   AckType,
@@ -10,6 +11,21 @@ import {
   MessageRow,
   SpawnRow,
 } from "./types.js";
+
+const require = createRequire(import.meta.url);
+type SqliteModule = typeof import("node:sqlite");
+let cachedSqlite: SqliteModule | null = null;
+
+/**
+ * Load `node:sqlite` lazily so non-orchestration CLI commands (`status`,
+ * `probe`, `explain`, etc.) do not emit Node's SQLite ExperimentalWarning.
+ */
+function loadSqlite(): SqliteModule {
+  if (!cachedSqlite) {
+    cachedSqlite = require("node:sqlite") as SqliteModule;
+  }
+  return cachedSqlite;
+}
 
 const SCHEMA_VERSION = 1;
 const DEFAULT_BUSY_TIMEOUT_MS = 5000;
@@ -33,10 +49,11 @@ export function tailLogPath(
 }
 
 export class AgentsStore {
-  private db: DatabaseSync;
+  private db: DatabaseSyncType;
 
   constructor(dbPath: string) {
     mkdirSync(join(dbPath, ".."), { recursive: true });
+    const { DatabaseSync } = loadSqlite();
     this.db = new DatabaseSync(dbPath);
     this.db.exec(`PRAGMA journal_mode = WAL;`);
     this.db.exec(`PRAGMA synchronous = NORMAL;`);

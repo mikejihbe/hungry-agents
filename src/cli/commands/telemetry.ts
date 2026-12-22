@@ -1,40 +1,23 @@
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { delimiter, join } from "node:path";
 import { parseArgs } from "node:util";
 import { probeAndRecordAccounts } from "../../collectors/index.js";
 import {
-  applyAutoDiscoveryToAccount,
-  buildDefaultAccountSpec,
-  buildDefaultWindowSpec,
   parseDurationHours,
   parseFlexibleFraction,
   resolveAccountLookup,
 } from "../../config/mutate.js";
-import { loadConfig, saveConfig, writeEmptyConfigIfMissing } from "../../config/schema.js";
-import { detectOpenCodeEndpoint, OpenCodeEndpoint } from "../../config/opencode-endpoint.js";
-import { normalizePathForComparison, resolveHungryPaths, toSafeFileSlug, HungryPaths } from "../../paths.js";
+import { loadConfig } from "../../config/schema.js";
+import { HungryPaths } from "../../paths.js";
 import { evaluateAccountWindows, selectAccount } from "../../scheduler/engine.js";
-import { ensureOpenCodeProviderConfig, prepareSessionLaunchConfig } from "../../shims/profile-setup.js";
-import { resolveUpstreamBinary } from "../../shims/resolve-binary.js";
 import { FsStateStore } from "../../state/fs-store.js";
-import {
-  CAPABILITY_TIERS, CapabilityTier, HARNESS_BINARY_NAMES, HARNESS_IDS, HarnessId,
-  LeaseRecord, ModelTierSpec, TierRole, WindowKind, WindowPacing,
-} from "../../types.js";
-import { normalizeOriginUrl } from "../../project/origin.js";
-import { REPO_SCOPE_FILENAME, resolveProjectScope, writeRepoScopeTags } from "../../project/resolve.js";
-import { emitScopeWarning, isUntaggedProjectPolicy, parseTagList } from "../../project/scope.js";
+import { emitScopeWarning } from "../../project/scope.js";
 import { loadOverageLedger } from "../../overage/ledger.js";
 import { accountMaxOverageUsd } from "../../overage/account.js";
 import { runDispatch } from "../dispatch.js";
 import { ensureFreshProbesForRouting } from "../../scheduler/probe-refresh.js";
-import { runDoctor } from "../doctor.js";
-import { claudeProfileCredentialsChanged, runInteractiveLogin, snapshotClaudeProfileCredentials } from "../interactive-login.js";
-import { runInstall, runUninstall } from "../installer.js";
 import { parseCliFlag, parseTierFlag } from "../flags.js";
-import { runSupervisorMain } from "../../orchestration/supervisor.js";
-import { formatHours, isCursorAgentAuthenticated, parseBoolValue, parseMaxOverageUsd, pct } from "../help.js";
+import { formatHours, pct } from "../help.js";
+import { renderStatusReport, StatusAccountRow } from "../status-view.js";
+import { supportsColor } from "../terminal.js";
 
 export async function tryTelemetryCommands(
   subcmd: string,
@@ -204,14 +187,18 @@ if (subcmd === "daemon") {
 if (subcmd === "status" || subcmd === "list") {
   const { values } = parseArgs({
     args: rawArgv.slice(1),
-    options: { json: { type: "boolean", default: false } },
+    options: {
+      json: { type: "boolean", default: false },
+      color: { type: "boolean", default: false },
+      "no-color": { type: "boolean", default: false },
+    },
   });
   const config = loadConfig(paths);
   const store = new FsStateStore(paths);
   const nowMs = Date.now();
   store.reapDeadLeases(nowMs);
 
-  const rows = config.accounts.map((acct) => {
+  const rows: StatusAccountRow[] = config.accounts.map((acct) => {
     const leases = store.getActiveLeases(acct.id);
     const windows = evaluateAccountWindows(
       acct,
@@ -232,6 +219,7 @@ if (subcmd === "status" || subcmd === "list") {
       id: acct.id,
       cli: acct.cli,
       enabled: acct.enabled,
+      tags: acct.tags,
       included_only: acct.included_only,
       max_overage_usd: maxOverage,
       overage_attributed_usd: overageLedger?.attributed_usd ?? null,
@@ -239,6 +227,7 @@ if (subcmd === "status" || subcmd === "list") {
       active_leases: leases.length,
       max_concurrency: acct.max_concurrency ?? null,
       local_health: healthSnap?.status ?? null,
+      local_health_error: healthSnap?.error_msg ?? null,
       tiers: Object.keys(acct.models),
       windows,
     };
@@ -249,47 +238,16 @@ if (subcmd === "status" || subcmd === "list") {
     return true;
   }
 
-  if (rows.length === 0) {
-    process.stdout.write(
-      `No accounts configured yet.\nAdd your first account with: hungry-agents login <claude|grok|agy|cursor|opencode> [name]\n`,
-    );
-    return true;
-  }
-
-  for (const r of rows) {
-    const capTag = r.included_only ? "HARD-CAP(included-only)" : "SOFT-CAP";
-    const overageTag =
-      r.max_overage_usd !== null
-        ? `paid-overflow=$${(r.overage_attributed_usd ?? 0).toFixed(2)}/$${r.max_overage_usd.toFixed(0)} (${r.overage_period ?? "?"})`
-        : "paid-overflow=off";
-    const leaseTag =
-      r.max_concurrency !== null
-        ? `leases=${r.active_leases}/${r.max_concurrency}`
-        : `leases=${r.active_leases}`;
-    process.stdout.write(
-      `${r.enabled ? "*" : "-"} ${r.id} [${r.cli}]  ${capTag}  ${overageTag}  ${leaseTag}  tiers=${r.tiers.join(",")}\n`,
-    );
-    if (r.windows.length === 0) {
-      process.stdout.write(
-        `    local-slot: status=${r.local_health ?? "unprobed"}\n`,
-      );
-    }
-    for (const w of r.windows) {
-      const stateBadge = w.eligible ? "READY" : "HOLD ";
-      const deltaStr =
-        w.optimistic_delta > 0 ? `+${pct(w.optimistic_delta)}` : "+0.0%";
-      const ageStr =
-        w.probe_age_sec !== null
-          ? `${Math.round(w.probe_age_sec)}s ago`
-          : "never";
-      process.stdout.write(
-        `    [${stateBadge}] ${w.window_id.padEnd(14)} eff=${pct(w.effective_utilization).padStart(6)} (probe ${pct(w.probed_utilization)} ${deltaStr})  corridor=${pct(w.corridor_ceiling)}  hard=${pct(w.hard_limit)}  resets=${formatHours(w.remaining_hours).padStart(5)}  probed=${ageStr}\n`,
-      );
-      if (!w.eligible && w.disqualify_reason) {
-        process.stdout.write(`            reason: ${w.disqualify_reason}\n`);
-      }
-    }
-  }
+  process.stdout.write(
+    renderStatusReport(rows, {
+      color: supportsColor({
+        colorFlag: values.color,
+        noColorFlag: values["no-color"],
+      }),
+      columns: process.stdout.columns,
+      maxProbeStalenessSec: config.defaults.max_probe_staleness_sec,
+    }),
+  );
   return true;
 }
 
