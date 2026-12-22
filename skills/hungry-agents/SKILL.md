@@ -60,4 +60,6 @@ hungry-agents spawn --help   # flags without reading source
 
 Harness ids: `claude`, `grok`, `agy`, `cursor`, `opencode`. Tiers: `max`, `high`, `medium`, `low`.
 
+Validate setup: `hungry-agents smoke --live --json` (all harnesses; use `--live-spawn` for real child spawns). See `docs/SMOKE-HARNESSES.md`.
+
 See `docs/ORCHESTRATION.md` in the hungry-agents repo.

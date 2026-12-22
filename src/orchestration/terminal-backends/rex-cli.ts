@@ -90,11 +90,10 @@ export function parseRexCreationJson(stdout: string): RexCreationResult | null {
   try {
     const raw = JSON.parse(trimmed) as Record<string, unknown>;
     const blockIds = raw.block_ids;
+    const firstBlockId = Array.isArray(blockIds) ? blockIds[0] : undefined;
     const blockFromArray =
-      Array.isArray(blockIds) &&
-      typeof blockIds[0] === "string" &&
-      blockIds[0].trim()
-        ? blockIds[0].trim()
+      typeof firstBlockId === "string" && firstBlockId.trim()
+        ? firstBlockId.trim()
         : null;
     const block =
       blockFromArray ||
