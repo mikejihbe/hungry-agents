@@ -91,6 +91,7 @@ export async function runDispatch(
       cli: opts.cli,
       worktreePath: cwd,
       emitScope: attempt === 0,
+      preferredAccountId: opts.preferredAccountId,
     });
 
     const candidate =

@@ -236,6 +236,28 @@ function walkForFile(
   return null;
 }
 
+function claudeJsonlOwningAccount(
+  jsonl: string,
+  accounts: AccountSpec[],
+  paths: HungryPaths,
+): AccountSpec | null {
+  for (const a of accounts) {
+    if (a.cli !== "claude" || !a.enabled) continue;
+    const root = join(accountProfileDir(a, paths), "projects");
+    if (jsonl.startsWith(root)) return a;
+  }
+  const defaultProjects = join(homedir(), ".claude", "projects");
+  if (!jsonl.startsWith(defaultProjects)) return null;
+
+  for (const a of accounts) {
+    if (a.cli !== "claude" || !a.enabled) continue;
+    const profile = accountProfileDir(a, paths);
+    if (profile === join(homedir(), ".claude")) return a;
+  }
+  const enabled = accounts.filter((a) => a.cli === "claude" && a.enabled);
+  return enabled.length === 1 ? (enabled[0] ?? null) : null;
+}
+
 function claudeProjectRoots(
   accounts: AccountSpec[],
   paths: HungryPaths,
@@ -297,15 +319,7 @@ function tryLocateClaude(
   const jsonl = findClaudeSessionJsonl(roots, sessionId);
   if (!jsonl) return null;
 
-  let owning: AccountSpec | null = null;
-  for (const a of accounts) {
-    if (a.cli !== "claude" || !a.enabled) continue;
-    const root = join(accountProfileDir(a, paths), "projects");
-    if (jsonl.startsWith(root)) {
-      owning = a;
-      break;
-    }
-  }
+  const owning = claudeJsonlOwningAccount(jsonl, accounts, paths);
 
   const markdown = claudeJsonlToMarkdown(jsonl);
   if (!markdown) return null;

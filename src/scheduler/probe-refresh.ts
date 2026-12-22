@@ -10,6 +10,25 @@ import {
 import { evaluateAccountQuota } from "./account-quota-view.js";
 import { StoreEvaluationContext } from "./evaluation-context.js";
 
+const RATE_LIMIT_PROBE_COOLDOWN_SEC = 120;
+
+function accountRecentlyRateLimited(
+  account: AccountSpec,
+  store: FsStateStore,
+  nowMs: number,
+): boolean {
+  const winIds =
+    account.windows.length > 0
+      ? account.windows.map((w) => w.id)
+      : ["__health__"];
+  return winIds.some((wid) => {
+    const q = store.getWindowQuote(account.id, wid);
+    if (!q || q.status !== "rate_limited") return false;
+    const ageSec = Math.max(0, (nowMs - q.probed_at_ms) / 1000);
+    return ageSec < RATE_LIMIT_PROBE_COOLDOWN_SEC;
+  });
+}
+
 /** True when an included-only account must not route until quota is re-fetched. */
 export function accountNeedsRoutingProbeRefresh(
   account: AccountSpec,
@@ -21,6 +40,9 @@ export function accountNeedsRoutingProbeRefresh(
     return false;
   }
   if (!account.included_only) {
+    return false;
+  }
+  if (accountRecentlyRateLimited(account, store, nowMs)) {
     return false;
   }
 

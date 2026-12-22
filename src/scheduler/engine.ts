@@ -121,6 +121,8 @@ export interface SelectAccountOptions {
   cli?: HarnessId;
   worktreePath?: string;
   nowMs?: number;
+  /** When set, only consider this account (e.g. resume-session on the profile that owns the harness id). */
+  preferredAccountId?: string;
 }
 
 export function selectAccount(
@@ -164,8 +166,10 @@ export function selectAccount(
 
   const candidates: CandidateEvaluation[] = [];
 
+  const preferredAccountId = options.preferredAccountId?.trim();
   for (const account of config.accounts) {
     if (!account.enabled) continue;
+    if (preferredAccountId && account.id !== preferredAccountId) continue;
     if (reqCli && account.cli !== reqCli) continue;
 
     const modelSpec = account.models[tier];
