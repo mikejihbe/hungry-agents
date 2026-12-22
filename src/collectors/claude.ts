@@ -6,6 +6,10 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expandTilde } from "../paths.js";
 import { AccountSpec, ProbeStatus } from "../types.js";
+import {
+  ensureClaudeOAuthFresh,
+  oauthNeedsRefresh,
+} from "./claude-oauth-refresh.js";
 import type {
   CollectedWindowReading,
   CollectorRunResult,
@@ -61,7 +65,7 @@ export interface ExtractedClaudeCredentials {
   expiresAtMs: number | null;
 }
 
-function normalizeExpiresAtMs(raw: unknown): number | null {
+export function normalizeExpiresAtMs(raw: unknown): number | null {
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
     return null;
   }
@@ -293,11 +297,28 @@ async function extractAnthropicErrorDetail(res: Response): Promise<string | null
   }
 }
 
+async function fetchClaudeUsage(
+  token: string,
+  url: string,
+  timeoutMs: number,
+): Promise<Response> {
+  return await fetch(url, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "anthropic-beta": "oauth-2025-04-20",
+      Accept: "application/json",
+      "User-Agent": "hungry-agents/0.4.0",
+    },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+}
+
 export async function collectClaudeQuota(
   account: AccountSpec,
 ): Promise<CollectorRunResult> {
   const start = Date.now();
-  const { token, source, expiresAtMs } = await resolveClaudeOAuthToken(account);
+  let { token, source, expiresAtMs } = await resolveClaudeOAuthToken(account);
   if (!token) {
     return {
       account_id: account.id,
@@ -309,22 +330,43 @@ export async function collectClaudeQuota(
     };
   }
 
+  if (oauthNeedsRefresh(expiresAtMs)) {
+    try {
+      await ensureClaudeOAuthFresh(account);
+      const reread = await resolveClaudeOAuthToken(account);
+      token = reread.token ?? token;
+      source = reread.source;
+      expiresAtMs = reread.expiresAtMs;
+    } catch {
+      // Probe with the current token; 401 path may force-refresh once.
+    }
+  }
+
   const baseUrl =
     account.collector_options.base_url ?? "https://api.anthropic.com";
   const url = `${baseUrl.replace(/\/$/, "")}/api/oauth/usage`;
   const timeoutMs = account.collector_options.timeout_ms ?? 10000;
 
   try {
-    const res = await fetch(url, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "anthropic-beta": "oauth-2025-04-20",
-        Accept: "application/json",
-        "User-Agent": "hungry-agents/0.4.0",
-      },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    let res = await fetchClaudeUsage(token, url, timeoutMs);
+
+    if (res.status === 401 || res.status === 403) {
+      const tokenBeforeRecovery = token;
+      try {
+        await ensureClaudeOAuthFresh(account, { force: true });
+        const reread = await resolveClaudeOAuthToken(account);
+        if (reread.token) {
+          token = reread.token;
+          source = reread.source;
+          expiresAtMs = reread.expiresAtMs;
+        }
+        if (token && token !== tokenBeforeRecovery) {
+          res = await fetchClaudeUsage(token, url, timeoutMs);
+        }
+      } catch {
+        // Report the original auth failure below.
+      }
+    }
 
     const latency = Date.now() - start;
     if (res.status === 401 || res.status === 403) {
