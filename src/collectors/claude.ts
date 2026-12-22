@@ -56,27 +56,57 @@ export function computeClaudeKeychainServiceName(
   return `Claude Code-credentials-${suffix}`;
 }
 
-export function extractClaudeCredentialToken(rawText: string): string | null {
+export interface ExtractedClaudeCredentials {
+  token: string | null;
+  expiresAtMs: number | null;
+}
+
+function normalizeExpiresAtMs(raw: unknown): number | null {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+    return null;
+  }
+  // Claude Code writes ms timestamps (~1e12+); tolerate seconds just in case.
+  return raw < 1e12 ? raw * 1000 : raw;
+}
+
+export function extractClaudeCredentials(
+  rawText: string,
+): ExtractedClaudeCredentials {
   try {
     const parsed = JSON.parse(rawText.trim()) as ClaudeCredentialsJson;
     const tok = parsed?.claudeAiOauth?.accessToken ?? parsed?.accessToken;
-    return typeof tok === "string" && tok.length > 0 ? tok : null;
+    const token = typeof tok === "string" && tok.length > 0 ? tok : null;
+    const expiresAtMs = normalizeExpiresAtMs(parsed?.claudeAiOauth?.expiresAt);
+    return { token, expiresAtMs };
   } catch {
     const trimmed = rawText.trim();
-    return trimmed.startsWith("sk-ant-") ? trimmed : null;
+    return {
+      token: trimmed.startsWith("sk-ant-") ? trimmed : null,
+      expiresAtMs: null,
+    };
   }
+}
+
+export function extractClaudeCredentialToken(rawText: string): string | null {
+  return extractClaudeCredentials(rawText).token;
 }
 
 export async function resolveClaudeOAuthToken(
   account: AccountSpec,
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
-): Promise<{ token: string | null; source: string }> {
+): Promise<{ token: string | null; source: string; expiresAtMs: number | null }> {
   const envToken =
     account.env.CLAUDE_CODE_OAUTH_TOKEN ?? process.env.CLAUDE_CODE_OAUTH_TOKEN;
   if (envToken) {
-    const tok = extractClaudeCredentialToken(envToken);
-    if (tok) return { token: tok, source: "env:CLAUDE_CODE_OAUTH_TOKEN" };
+    const creds = extractClaudeCredentials(envToken);
+    if (creds.token) {
+      return {
+        token: creds.token,
+        source: "env:CLAUDE_CODE_OAUTH_TOKEN",
+        expiresAtMs: creds.expiresAtMs,
+      };
+    }
   }
 
   const configDir = resolve(
@@ -90,8 +120,14 @@ export async function resolveClaudeOAuthToken(
 
   const credFile = join(configDir, ".credentials.json");
   if (existsSync(credFile)) {
-    const tok = extractClaudeCredentialToken(readFileSync(credFile, "utf8"));
-    if (tok) return { token: tok, source: `file:${credFile}` };
+    const creds = extractClaudeCredentials(readFileSync(credFile, "utf8"));
+    if (creds.token) {
+      return {
+        token: creds.token,
+        source: `file:${credFile}`,
+        expiresAtMs: creds.expiresAtMs,
+      };
+    }
   }
 
   if (platform === "darwin") {
@@ -102,14 +138,20 @@ export async function resolveClaudeOAuthToken(
         ["find-generic-password", "-s", service, "-w"],
         { timeout: 4000 },
       );
-      const tok = extractClaudeCredentialToken(stdout);
-      if (tok) return { token: tok, source: `keychain:${service}` };
+      const creds = extractClaudeCredentials(stdout);
+      if (creds.token) {
+        return {
+          token: creds.token,
+          source: `keychain:${service}`,
+          expiresAtMs: creds.expiresAtMs,
+        };
+      }
     } catch {
       // Keychain entry missing for this profile
     }
   }
 
-  return { token: null, source: `missing(${configDir})` };
+  return { token: null, source: `missing(${configDir})`, expiresAtMs: null };
 }
 
 const KNOWN_CLAUDE_BUCKETS: Array<{
@@ -226,18 +268,43 @@ export function parseAnthropicUsageBody(
   return { readings, discovered, extraUsageEnabled };
 }
 
+async function extractAnthropicErrorDetail(res: Response): Promise<string | null> {
+  try {
+    const text = (await res.text()).trim();
+    if (!text) return null;
+    try {
+      const parsed = JSON.parse(text) as {
+        error?: { message?: unknown };
+        message?: unknown;
+      };
+      const msg =
+        typeof parsed?.error?.message === "string"
+          ? parsed.error.message
+          : typeof parsed?.message === "string"
+            ? parsed.message
+            : null;
+      if (msg) return msg.trim().slice(0, 160);
+    } catch {
+      // Non-JSON response body
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function collectClaudeQuota(
   account: AccountSpec,
 ): Promise<CollectorRunResult> {
   const start = Date.now();
-  const { token, source } = await resolveClaudeOAuthToken(account);
+  const { token, source, expiresAtMs } = await resolveClaudeOAuthToken(account);
   if (!token) {
     return {
       account_id: account.id,
       ok: false,
       status: "auth_err",
       latency_ms: Date.now() - start,
-      error_msg: `No Claude OAuth credentials for "${account.id}" (${source}). Run: hungry-agents login claude ${account.id.split(":")[1] ?? ""}`.trim(),
+      error_msg: `No Claude OAuth credentials found for "${account.id}" (${source}) — run "hungry-agents login ${account.id}"`,
       readings: [],
     };
   }
@@ -254,20 +321,33 @@ export async function collectClaudeQuota(
         Authorization: `Bearer ${token}`,
         "anthropic-beta": "oauth-2025-04-20",
         Accept: "application/json",
-        "User-Agent": "hungry-agents/0.1.0",
+        "User-Agent": "hungry-agents/0.4.0",
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
 
     const latency = Date.now() - start;
     if (res.status === 401 || res.status === 403) {
+      const apiDetail = await extractAnthropicErrorDetail(res);
+      const tokenExpired = expiresAtMs !== null && expiresAtMs <= Date.now();
+      const headline = tokenExpired
+        ? `Claude OAuth token expired (HTTP ${res.status})`
+        : `Claude OAuth token rejected (HTTP ${res.status})`;
+      const detailSuffix = apiDetail ? `: ${apiDetail}` : "";
       return {
         account_id: account.id,
         ok: false,
         status: "auth_err",
         latency_ms: latency,
-        error_msg: `Anthropic usage endpoint returned HTTP ${res.status}`,
+        error_msg: `${headline}${detailSuffix} — run "hungry-agents login ${account.id}"`,
         readings: [],
+        debug_payload: {
+          token_source: source,
+          expires_at_ms: expiresAtMs,
+          token_expired: tokenExpired,
+          http_status: res.status,
+          api_detail: apiDetail,
+        },
       };
     }
     if (res.status === 429) {

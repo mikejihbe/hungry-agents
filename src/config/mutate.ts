@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type { CollectorRunResult, DiscoveredWindowMeta } from "../collectors/types.js";
+import { accountMaxOverageUsd } from "../overage/account.js";
 import { HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
 import {
   AccountSpec,
@@ -375,9 +376,11 @@ export function applyAutoDiscoveryToAccount(params: {
   let changed = false;
   const notes: string[] = [];
 
-  // 1. Auto-detect extra paid usage billing on OAuth accounts unless caller explicitly set overage mode
+  // 1. Auto-detect extra paid usage billing on OAuth accounts unless caller
+  // explicitly set overage mode or already configured a paid-overflow budget.
   if (
     !params.explicitOverageFlagPassed &&
+    accountMaxOverageUsd(account) === null &&
     probeResult.extra_usage_enabled === true &&
     !account.included_only
   ) {
