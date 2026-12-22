@@ -189,6 +189,7 @@ if (subcmd === "status" || subcmd === "list") {
     args: rawArgv.slice(1),
     options: {
       json: { type: "boolean", default: false },
+      cached: { type: "boolean", default: false },
       color: { type: "boolean", default: false },
       "no-color": { type: "boolean", default: false },
     },
@@ -197,6 +198,10 @@ if (subcmd === "status" || subcmd === "list") {
   const store = new FsStateStore(paths);
   const nowMs = Date.now();
   store.reapDeadLeases(nowMs);
+
+  if (!values.cached) {
+    await probeAndRecordAccounts(config, store, paths);
+  }
 
   const rows: StatusAccountRow[] = config.accounts.map((acct) => {
     const leases = store.getActiveLeases(acct.id);

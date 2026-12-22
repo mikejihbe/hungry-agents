@@ -420,7 +420,7 @@ describe("Rich terminal status rendering", () => {
     );
   });
 
-  it("runs `hungry-agents status` cleanly without SQLite ExperimentalWarning", () => {
+  it("runs `hungry-agents status --cached` cleanly without SQLite ExperimentalWarning", () => {
     withTempEnv((paths, store) => {
       const cfg = createEmptyConfig();
       const acct = buildDefaultAccountSpec({
@@ -455,7 +455,7 @@ describe("Rich terminal status rendering", () => {
       ]);
 
       const cliMjs = resolve("dist/cli.mjs");
-      const res = spawnSync(process.execPath, [cliMjs, "status", "--no-color"], {
+      const res = spawnSync(process.execPath, [cliMjs, "status", "--cached", "--no-color"], {
         encoding: "utf8",
         env: {
           ...process.env,
