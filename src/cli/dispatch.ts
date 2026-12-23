@@ -134,6 +134,16 @@ export async function runDispatch(
       });
     }
 
+    if (opts.modelOverride && candidate.cli === opts.cli) {
+      const { model, effort } = opts.modelOverride;
+      cliArgs = [
+        "--model",
+        model,
+        ...(effort ? ["--effort", effort] : []),
+        ...cliArgs,
+      ];
+    }
+
     const leaseOutFile = newLeaseOutFilePath();
     const res = runShimSessionSync(bundles, {
       bundles,

@@ -200,6 +200,16 @@ export class FsStateStore {
     return lease;
   }
 
+  /** Full lease id for an unambiguous prefix; anything else is returned as given. */
+  expandLeaseId(ref: string): string {
+    if (!ref || this.getLease(ref)) return ref;
+    const hits = this.listAllLeases().filter((l) => l.lease_id.startsWith(ref));
+    if (hits.length > 1) {
+      throw new Error(`Lease prefix "${ref}" matches ${hits.length} leases`);
+    }
+    return hits[0]?.lease_id ?? ref;
+  }
+
   saveLease(record: LeaseRecord): void {
     atomicWriteJson(this.leaseFilePath(record.lease_id), record);
   }

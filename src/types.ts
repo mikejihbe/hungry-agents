@@ -206,6 +206,8 @@ export interface LeaseRecord {
   notified_state?: LeaseState;
   /** The harness's own session id, so a resumed session can find its old parent. */
   harness_session_id?: string;
+  /** Rex block the session was started in, to say which window it is. */
+  rex_block?: string;
 }
 
 export interface WindowEvaluation {

@@ -222,6 +222,12 @@ async function runShim(): Promise<void> {
     worktree_path: process.cwd(),
     grace_remaining: config.defaults.wrap_up_grace_calls,
   });
+  const rexBlock = process.env.REX_BLOCK?.trim();
+  if (rexBlock) {
+    store.updateLease(lease.lease_id, (l) => {
+      l.rex_block = rexBlock;
+    });
+  }
 
   if (parentLeaseId) {
     store.claimLeaseHandoff(parentLeaseId, lease.lease_id);

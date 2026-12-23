@@ -11,6 +11,12 @@ import {
   runAgentsVacuum,
 } from "../../orchestration/agents-cli.js";
 import { closeChild } from "../../orchestration/close.js";
+import {
+  buildSessionTree,
+  formatSessionTree,
+} from "../../orchestration/session-list.js";
+import { resolveRootLeaseId } from "../../orchestration/root-lease.js";
+import { supportsColor } from "../terminal.js";
 
 import { AGENTS_HELP, argvWantsHelp } from "../subcommand-help.js";
 
@@ -140,54 +146,38 @@ export async function runAgentsCommand(
       options: {
         root: { type: "string" },
         all: { type: "boolean", default: false },
+        done: { type: "boolean", default: false },
         json: { type: "boolean", default: false },
       },
     });
-    const res = runAgentsStatus(store, paths, {
-      root_lease_id:
-        typeof values.root === "string" ? values.root : undefined,
-      all: values.all === true,
-    });
+    const rootId =
+      typeof values.root === "string"
+        ? store.expandLeaseId(values.root)
+        : undefined;
     if (values.json) {
+      const res = runAgentsStatus(store, paths, {
+        root_lease_id: rootId,
+        all: values.all === true,
+      });
       process.stdout.write(JSON.stringify(res, null, 2) + "\n");
-    } else if (res.scope === "global") {
-      if (res.streams.length === 0) {
-        process.stdout.write(
-          `No orchestration streams in ${res.agents_db}.\n`,
-        );
-      } else {
-        for (const stream of res.streams) {
-          process.stdout.write(`## root ${stream.root_lease_id}\n`);
-          if (stream.children.length === 0) {
-            process.stdout.write("  (no child sessions)\n");
-            continue;
-          }
-          for (const c of stream.children) {
-            process.stdout.write(
-              `* ${c.child_lease_id.slice(0, 8)}… ${c.cli}/${c.tier}@${c.account_id} ` +
-                `pid=${c.pid} alive=${c.process_alive} suspicion=${c.suspicion}\n` +
-                `    unread→child=${c.unread_to_child} unread→parent=${c.unread_to_parent} ` +
-                `result=${c.has_result} tail_fallback=${c.tail_available}\n` +
-                `    ${c.suspicion_detail}\n`,
-            );
-          }
-        }
-      }
-    } else if (res.children.length === 0) {
-      process.stdout.write(
-        `No child sessions under root ${res.root_lease_id}.\n`,
-      );
-    } else {
-      for (const c of res.children) {
-        process.stdout.write(
-          `* ${c.child_lease_id.slice(0, 8)}… ${c.cli}/${c.tier}@${c.account_id} ` +
-            `pid=${c.pid} alive=${c.process_alive} suspicion=${c.suspicion}\n` +
-            `    unread→child=${c.unread_to_child} unread→parent=${c.unread_to_parent} ` +
-            `result=${c.has_result} tail_fallback=${c.tail_available}\n` +
-            `    ${c.suspicion_detail}\n`,
-        );
-      }
+      return;
     }
+    // Inside a session, default to its own tree; otherwise show every session.
+    const actor = process.env.HUNGRY_AGENTS_LEASE_ID?.trim();
+    const scope = values.all
+      ? undefined
+      : (rootId ?? (actor ? resolveRootLeaseId(store, actor) : undefined));
+    const tree = buildSessionTree(store, paths);
+    process.stdout.write(
+      formatSessionTree(
+        scope ? tree.filter((node) => node.lease_id === scope) : tree,
+        {
+          showDone: values.done || Boolean(scope),
+          color: supportsColor(),
+          columns: process.stdout.columns,
+        },
+      ),
+    );
     return;
   }
 
@@ -205,7 +195,7 @@ export async function runAgentsCommand(
       throw new Error(`agents tail requires --child <lease-id>`);
     }
     const res = runAgentsTail(store, paths, {
-      child_lease_id: values.child,
+      child_lease_id: store.expandLeaseId(values.child),
       lines: values.lines ? Number(values.lines) : undefined,
       root_lease_id:
         typeof values.root === "string" ? values.root : undefined,
@@ -232,7 +222,7 @@ export async function runAgentsCommand(
       throw new Error(`agents close requires --child <lease-id>`);
     }
     const res = await closeChild(store, paths, {
-      child_lease_id: values.child,
+      child_lease_id: store.expandLeaseId(values.child),
       force: values.force === true,
     });
     if (values.json) {
