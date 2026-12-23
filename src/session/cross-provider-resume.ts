@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { HungryConfig, AccountSpec, HarnessId, HARNESS_BINARY_NAMES } from "../types.js";
+import { HungryConfig, AccountSpec, HarnessId, HARNESS_BINARY_NAMES, CapabilityTier } from "../types.js";
 import { HungryPaths, toSafeFileSlug, expandTilde } from "../paths.js";
 import { harnessArtifactPaths } from "../shims/harness-artifacts.js";
 import {
@@ -23,6 +23,9 @@ export interface LocatedProviderSession {
   /** Hungry Agents account that owns the profile used to reach this session (if known). */
   accountId: string | null;
   worktreePath: string | null;
+  /** What the session was last running on, when its transcript says. */
+  model?: string;
+  effort?: string;
   title: string | null;
   /** Markdown transcript body (without outer wrapper). */
   transcriptMarkdown: string;
@@ -329,6 +332,7 @@ function tryLocateClaude(
     sourceCli: "claude",
     accountId: owning?.id ?? null,
     worktreePath: readClaudeSessionCwd(jsonl) ?? decodeClaudeProjectsPath(jsonl),
+    ...readClaudeSessionModel(jsonl),
     title: null,
     transcriptMarkdown: markdown,
   };
@@ -344,6 +348,47 @@ export function readClaudeSessionCwd(jsonlPath: string): string | null {
   );
   const last = matches?.at(-1);
   return last ? (JSON.parse(`{${last}}`) as { cwd: string }).cwd : null;
+}
+
+/** The model and effort of the last reply in the main thread. */
+export function readClaudeSessionModel(jsonlPath: string): {
+  model?: string;
+  effort?: string;
+} {
+  const lines = readFileSync(jsonlPath, "utf8").split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i]!.includes('"model"')) continue;
+    try {
+      const row = JSON.parse(lines[i]!) as {
+        type?: string;
+        isSidechain?: boolean;
+        effort?: string;
+        message?: { model?: string };
+      };
+      const model = row.message?.model;
+      if (row.type !== "assistant" || row.isSidechain) continue;
+      if (!model || model.startsWith("<")) continue;
+      return { model, ...(row.effort ? { effort: row.effort } : {}) };
+    } catch {
+      // A partly written last line.
+    }
+  }
+  return {};
+}
+
+/** The tier whose configured model is this one, e.g. "claude-opus-5-5" → opus. */
+export function tierForModel(
+  accounts: AccountSpec[],
+  cli: HarnessId,
+  model: string,
+): CapabilityTier | null {
+  for (const account of accounts) {
+    if (account.cli !== cli) continue;
+    for (const [tier, spec] of Object.entries(account.models)) {
+      if (spec?.model && model.includes(spec.model)) return tier as CapabilityTier;
+    }
+  }
+  return null;
 }
 
 export function decodeClaudeProjectsPath(jsonlPath: string): string | null {

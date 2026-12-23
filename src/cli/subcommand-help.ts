@@ -57,7 +57,9 @@ Usage:
 Subcommands:
   send   --to <lease> --body <text> [--kind context|nudge|...] [--json]
   post   --body <text> [--kind status|result] [--outcome succeeded|failed|abandoned] [--json]
-  status [--root <lease-id>] [--all] [--json]
+  status [--root <lease-id>] [--all] [--done] [--json]
+         --all lists every session by title and terminal; --done adds finished ones
+         Lease ids may be shortened to any unique prefix.
   tail   --child <lease-id> [--lines N]
   vacuum [--root <lease-id>] [--older-than-days 90]
   backends [--json]

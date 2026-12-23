@@ -3,10 +3,15 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createEmptyConfig } from "../src/config/schema.js";
 import { runManagedHookPipeline } from "../src/hooks/managed-pipeline.js";
 import { resolveHungryPaths } from "../src/paths.js";
-import { readClaudeSessionCwd } from "../src/session/cross-provider-resume.js";
+import { buildDefaultAccountSpec } from "../src/config/mutate.js";
+import { createEmptyConfig } from "../src/config/schema.js";
+import {
+  readClaudeSessionCwd,
+  readClaudeSessionModel,
+  tierForModel,
+} from "../src/session/cross-provider-resume.js";
 import {
   buildImportSeedPrompt,
   importContextHookNotice,
@@ -76,4 +81,31 @@ test("claude worktree comes from the transcript, hyphens intact", () => {
     readClaudeSessionCwd(file),
     "/w/telescope-v2/Telescope-v2-Remote",
   );
+});
+
+test("resume keeps the session's last main-thread model and its tier", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ha-import-model-"));
+  const file = join(tmp, "session.jsonl");
+  const row = (model: string, extra = {}) =>
+    JSON.stringify({ type: "assistant", message: { model }, ...extra });
+  writeFileSync(
+    file,
+    [
+      row("claude-sonnet-5-5"),
+      row("claude-opus-5-5", { effort: "medium" }),
+      row("claude-haiku-5-5", { isSidechain: true }),
+      row("<synthetic>"),
+    ].join("\n"),
+    "utf8",
+  );
+  assert.deepEqual(readClaudeSessionModel(file), {
+    model: "claude-opus-5-5",
+    effort: "medium",
+  });
+  const account = buildDefaultAccountSpec({
+    cli: "claude",
+    name: "test",
+    defaults: createEmptyConfig().defaults,
+  });
+  assert.equal(tierForModel([account], "claude", "claude-opus-5-5"), "high");
 });

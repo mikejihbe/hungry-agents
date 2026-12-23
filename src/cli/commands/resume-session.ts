@@ -9,6 +9,7 @@ import {
   buildImportedSessionMarkdown,
   isLikelyHungryLeaseId,
   locateProviderSession,
+  tierForModel,
   writeImportedSessionHandoff,
 } from "../../session/cross-provider-resume.js";
 import { resolveResumeParent } from "../../orchestration/attach.js";
@@ -40,11 +41,12 @@ export async function tryResumeSessionCommand(
   }
 
   const config = loadConfig(paths);
-  const parentLeaseId =
+  let parentLeaseId =
     typeof values["parent-lease"] === "string"
       ? values["parent-lease"].trim()
       : "";
   const store = new FsStateStore(paths);
+  parentLeaseId = store.expandLeaseId(parentLeaseId);
   if (parentLeaseId) {
     if (!store.getLease(parentLeaseId)) {
       throw new Error(`Parent lease "${parentLeaseId}" not found`);
@@ -80,6 +82,8 @@ export async function tryResumeSessionCommand(
     source_account: located.accountId,
     worktree_path: located.worktreePath,
     title: located.title,
+    model: located.model ?? null,
+    effort: located.effort ?? null,
     import_file: importFile,
     parent_lease_id: parentLeaseId || null,
     dry_run: Boolean(values["dry-run"]),
@@ -127,8 +131,24 @@ export async function tryResumeSessionCommand(
   }
 
   try {
-    const tier = parseTierFlag(values.tier, config.defaults.default_tier);
     const targetCli = harnessFilter ?? located.sourceCli;
+    // Keep the session's own model unless a tier was asked for.
+    const keepModel =
+      !values.tier && targetCli === located.sourceCli ? located.model : undefined;
+    const tier = parseTierFlag(
+      values.tier ??
+        (keepModel
+          ? (tierForModel(config.accounts, targetCli, keepModel) ?? undefined)
+          : undefined),
+      config.defaults.default_tier,
+    );
+    if (keepModel && !values.json) {
+      process.stderr.write(
+        `[hungry-agents] Keeping the session's model: ${keepModel}` +
+          (located.effort ? ` (${located.effort} effort)` : "") +
+          "\n",
+      );
+    }
     if (!values.json) {
       process.stderr.write(
         `[hungry-agents] Launching interactive ${targetCli} session (it will be asked to read the transcript)…\n`,
@@ -139,6 +159,9 @@ export async function tryResumeSessionCommand(
         tier,
         cli: targetCli,
         importContextFile: importFile,
+        modelOverride: keepModel
+          ? { model: keepModel, effort: located.effort }
+          : undefined,
         preferredAccountId: located.accountId ?? undefined,
         parentLeaseId: attachTo ?? undefined,
         attachAsChild: Boolean(attachTo),

@@ -1,3 +1,4 @@
+import { FsStateStore } from "../../state/fs-store.js";
 import { parseArgs } from "node:util";
 import { loadConfig } from "../../config/schema.js";
 import { HungryPaths } from "../../paths.js";
@@ -48,7 +49,7 @@ export async function runSpawnCommand(
           : undefined,
       parent_lease_id:
         typeof values["parent-lease"] === "string"
-          ? values["parent-lease"]
+          ? new FsStateStore(paths).expandLeaseId(values["parent-lease"].trim())
           : undefined,
       terminal_backend:
         typeof values["terminal-backend"] === "string"
