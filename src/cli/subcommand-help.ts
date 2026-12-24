@@ -57,6 +57,9 @@ Usage:
 Subcommands:
   send   --to <lease> --body <text> [--kind context|nudge|...] [--json]
   post   --body <text> [--kind status|result] [--outcome succeeded|failed|abandoned] [--json]
+  wait   [--lease <lease>]
+         Blocks until a child posts a result or question, prints it, then exits.
+         Non-Claude parents run it as a background command so completion wakes them.
   status [--root <lease-id>] [--all] [--done] [--json]
          --all lists every session by title and terminal; --done adds finished ones
          Lease ids may be shortened to any unique prefix.

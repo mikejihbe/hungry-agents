@@ -1,6 +1,7 @@
 import { loadConfig } from "../config/schema.js";
 import { HungryPaths, resolveHungryPaths } from "../paths.js";
 import { drainAgentsForHook } from "../orchestration/hook-drain.js";
+import { stopWakeDirective } from "./mail-watch.js";
 import { importContextHookNotice } from "../session/import-context.js";
 import { buildHungryAgentsSessionPreamble } from "./session-preamble.js";
 import { evaluateHookEvent } from "../scheduler/fuse-engine.js";
@@ -44,6 +45,20 @@ export function runManagedHookPipeline(
   }
 
   let verdict = evaluateHookEvent(config, store, normalized, paths);
+
+  // agy and grok take Stop output only as a reason to keep going.
+  if (
+    normalized.event === "Stop" &&
+    (params.harness === "agy" || params.harness === "grok")
+  ) {
+    const continueWith = stopWakeDirective({
+      leaseId: params.leaseId,
+      alreadyContinued: normalized.stopContinued === true,
+      store,
+      paths,
+    });
+    return continueWith ? { ...verdict, continueWith } : verdict;
+  }
 
   // agy drops hook text on every other event, so don't consume mail or notices there.
   if (params.harness === "agy") {

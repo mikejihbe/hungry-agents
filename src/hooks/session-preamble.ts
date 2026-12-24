@@ -1,5 +1,6 @@
 import { FsStateStore } from "../state/fs-store.js";
 import { HungryConfig } from "../types.js";
+import { waitInstruction } from "./mail-watch.js";
 import { isInsideRexTerminal } from "../orchestration/terminal-backends/rex-cli.js";
 
 /** Short SessionStart context so leased agy/claude sessions know how to spawn children without printenv. */
@@ -23,5 +24,8 @@ export function buildHungryAgentsSessionPreamble(
     "After you accept a child's result, close it with MCP `close_child` or `hungry-agents agents close --child <lease>`.",
     "Do not use the host in-process subagent/Task tools for quota-routed children.",
     "Child workers: report completion via MCP `post_to_parent` (`kind=\"result\"`, `outcome=\"succeeded|failed\"`, `body=\"…\"`) or `hungry-agents agents post --kind result --outcome succeeded|failed --body \"…\"`; parent integrates via hooks.",
+    ...(lease.cli === "claude"
+      ? []
+      : [`Parents: after spawning children, ${waitInstruction(leaseId)}`]),
   ].join("\n");
 }

@@ -158,6 +158,7 @@ export function parseStdinHookPayload(
     shellCommand: classified.shellCommand,
     targetPath: classified.targetPath,
     transcriptPath: trimmedTranscript !== "" ? trimmedTranscript : undefined,
+    stopContinued: Boolean(obj.continuationActive ?? obj.stopHookActive),
   };
 }
 

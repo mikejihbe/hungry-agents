@@ -23,6 +23,8 @@ export interface NormalizedHookInput {
   shellCommand?: string;
   targetPath?: string;
   transcriptPath?: string;
+  /** The turn is already running because a Stop hook continued it. */
+  stopContinued?: boolean;
 }
 
 export interface HookVerdict {
@@ -32,6 +34,8 @@ export interface HookVerdict {
   maxUtilization: number;
   reason?: string;
   systemNotice?: string;
+  /** Stop event only: keep the turn going with this text. */
+  continueWith?: string;
 }
 
 export interface ThresholdVerdict {

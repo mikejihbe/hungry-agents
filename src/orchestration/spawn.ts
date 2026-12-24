@@ -23,6 +23,7 @@ import {
   routeWorkForTier,
   waitForLeaseOutFile,
 } from "../session/routed-launcher.js";
+import { waitInstruction } from "../hooks/mail-watch.js";
 
 export interface SpawnOptions {
   tier?: CapabilityTier;
@@ -385,8 +386,13 @@ export async function runSpawn(
     );
   }
 
+  // Claude parents are woken by a hook; the others need a background command.
+  const parentCli = store.getLease(parentLeaseId)?.cli;
   return {
     ok: true,
+    ...(parentCli && parentCli !== "claude"
+      ? { next_step: waitInstruction(parentLeaseId) }
+      : {}),
     child_lease_id: childLeaseId,
     spawn_id: spawnId,
     root_lease_id: rootLeaseId,

@@ -12,6 +12,7 @@ import {
   renderHookOutcome,
   renderNoLeaseOutcome,
 } from "./adapters.js";
+import { watchForChildMail } from "./mail-watch.js";
 import { runManagedHookPipeline } from "./managed-pipeline.js";
 import { parseStdinHookPayload } from "./normalize.js";
 
@@ -33,6 +34,25 @@ function main(): void {
   const leaseId = process.env.HUNGRY_AGENTS_LEASE_ID;
   if (!leaseId) {
     applyHookIo(renderNoLeaseOutcome(harness, explicitEvent));
+  }
+
+  // Runs as an asyncRewake hook: exit 2 wakes an idle session with stderr as the message.
+  if (explicitEvent === "MailWatch") {
+    watchForChildMail({
+      leaseId: leaseId!,
+      store: new FsStateStore(resolveHungryPaths()),
+      paths: resolveHungryPaths(),
+    }).then(
+      (mail) => {
+        if (!mail) process.exit(0);
+        process.stderr.write(mail + "\n", () => process.exit(2));
+      },
+      (err) => {
+        process.stderr.write(`[hungry-agents] mail watch error: ${err}\n`);
+        process.exit(0);
+      },
+    );
+    return;
   }
 
   let stdinText = "";

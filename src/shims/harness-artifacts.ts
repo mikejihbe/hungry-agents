@@ -39,7 +39,8 @@ export function buildCrossPlatformHookCommand(
     | "PostToolUse"
     | "PreInvocation"
     | "Stop"
-    | "SessionStart",
+    | "SessionStart"
+    | "MailWatch",
 ): string {
   return `"${bundles.nodeExecPath}" "${bundles.hookMjs}" --harness ${harness} --event ${event}`;
 }
@@ -70,6 +71,14 @@ export function ensureHarnessPluginArtifacts(
     ),
     "utf8",
   );
+
+  // Stays running while the session is idle, so a child's result can start a turn.
+  const mailWatch = {
+    type: "command",
+    command: buildCrossPlatformHookCommand(bundles, "claude", "MailWatch"),
+    asyncRewake: true,
+    timeout: 86_400,
+  };
 
   writeFileSync(
     join(claudePluginDir, "hooks", "hooks.json"),
@@ -120,6 +129,7 @@ export function ensureHarnessPluginArtifacts(
                   ),
                   timeout: 5,
                 },
+                mailWatch,
               ],
             },
           ],
@@ -135,6 +145,7 @@ export function ensureHarnessPluginArtifacts(
                   ),
                   timeout: 5,
                 },
+                mailWatch,
               ],
             },
           ],
