@@ -74,7 +74,7 @@ Text mode prints `agent_feedback` markdown (failures + hints). JSON includes `ch
 | grok | SessionStart | GROK_HOME hooks | unified CLI |
 | agy | SessionStart + injectSteps | `mcp_config.json` | EPERM sandbox; headless vs TUI (`--prompt`) |
 | cursor | — | file-store isolation | no fuse hooks in hook.mjs |
-| opencode | plugin | `plugins/hungry-agents.mjs` | local HTTP health |
+| opencode | plugin | `plugins/hungry-agents.js` | local HTTP health |
 
 Terminal backends:
 

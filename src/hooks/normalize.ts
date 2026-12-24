@@ -186,3 +186,25 @@ export function normalizeOpenCodeHookInput(params: {
     targetPath: classified.targetPath,
   };
 }
+
+/** What our OpenCode plugin sends on stdin. */
+export function parseOpenCodeHookPayload(
+  stdin: string,
+  explicitEvent?: string,
+): NormalizedHookInput {
+  const payload = JSON.parse(stdin || "{}") as {
+    tool?: string;
+    args?: Record<string, unknown>;
+    sessionID?: string;
+    cwd?: string;
+  };
+  return {
+    ...normalizeOpenCodeHookInput({
+      tool: payload.tool,
+      args: payload.args,
+      event: explicitEvent as NormalizedHookInput["event"],
+      cwd: payload.cwd,
+    }),
+    sessionId: payload.sessionID,
+  };
+}

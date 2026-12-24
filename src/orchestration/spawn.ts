@@ -393,7 +393,7 @@ export async function runSpawn(
   return {
     ok: true,
     ...(parentCli && parentCli !== "claude"
-      ? { next_step: waitInstruction(parentLeaseId) }
+      ? { next_step: waitInstruction(parentLeaseId, parentCli) }
       : {}),
     child_lease_id: childLeaseId,
     spawn_id: spawnId,

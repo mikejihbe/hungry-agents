@@ -14,7 +14,10 @@ import {
 } from "./adapters.js";
 import { watchForChildMail } from "./mail-watch.js";
 import { runManagedHookPipeline } from "./managed-pipeline.js";
-import { parseStdinHookPayload } from "./normalize.js";
+import {
+  parseOpenCodeHookPayload,
+  parseStdinHookPayload,
+} from "./normalize.js";
 
 export { classifyTool, parseStdinHookPayload } from "./normalize.js";
 
@@ -64,7 +67,10 @@ function main(): void {
 
   try {
     const paths = resolveHungryPaths();
-    const input = parseStdinHookPayload(stdinText, explicitEvent);
+    const input =
+      harness === "opencode"
+        ? parseOpenCodeHookPayload(stdinText, explicitEvent)
+        : parseStdinHookPayload(stdinText, explicitEvent);
     const verdict = runManagedHookPipeline({
       leaseId: leaseId!,
       input,

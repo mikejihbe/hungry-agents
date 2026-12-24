@@ -26,6 +26,6 @@ export function buildHungryAgentsSessionPreamble(
     "Child workers: report completion via MCP `post_to_parent` (`kind=\"result\"`, `outcome=\"succeeded|failed\"`, `body=\"…\"`) or `hungry-agents agents post --kind result --outcome succeeded|failed --body \"…\"`; parent integrates via hooks.",
     ...(lease.cli === "claude"
       ? []
-      : [`Parents: after spawning children, ${waitInstruction(leaseId)}`]),
+      : [`Parents: after spawning children, ${waitInstruction(leaseId, lease.cli)}`]),
   ].join("\n");
 }

@@ -84,6 +84,11 @@ export function runManagedHookPipeline(
     }
   }
 
+  // OpenCode runs hooks around every step and tool call.
+  if (params.harness === "opencode" && normalized.event !== "SessionStart") {
+    verdict = onlyOnStateChange(store, params.leaseId, verdict);
+  }
+
   // Claude gets no text on Stop, so leave mail unread for the next event.
   if (params.harness === "claude" && normalized.event === "Stop") {
     return verdict;
