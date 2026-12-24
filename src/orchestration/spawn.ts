@@ -60,6 +60,15 @@ export interface SpawnResult {
   next_step?: string;
 }
 
+/**
+ * Grok pre-approves `hungry-agents` only as a whole command. A child that chains
+ * it to anything else is refused when headless, and never reports.
+ */
+export function childPrompt(cli: HarnessId, prompt: string): string {
+  if (cli !== "grok" || !prompt.trim()) return prompt;
+  return `${prompt}\n\nRun each \`hungry-agents\` command on its own, with nothing chained before or after it (no \`cd\`, \`echo\`, \`&&\`, \`;\` or pipes). Chained commands need an approval you may not get.`;
+}
+
 function computeChildDepth(store: FsStateStore, parentLeaseId: string): number {
   let depth = 1;
   let cur: string | null = parentLeaseId;
@@ -207,7 +216,7 @@ export async function runSpawn(
             : !initialPrompt.trim();
   const cliArgs = buildHarnessArgv(candidate.cli, {
     interactive,
-    prompt: initialPrompt,
+    prompt: childPrompt(candidate.cli, initialPrompt),
     extraArgs: opts.extraArgs,
   });
 
