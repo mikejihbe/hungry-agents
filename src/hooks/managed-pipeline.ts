@@ -2,6 +2,7 @@ import { loadConfig } from "../config/schema.js";
 import { HungryPaths, resolveHungryPaths } from "../paths.js";
 import { drainAgentsForHook } from "../orchestration/hook-drain.js";
 import { stopWakeDirective } from "./mail-watch.js";
+import { canaryNote } from "./canary.js";
 import { importContextHookNotice } from "../session/import-context.js";
 import { buildHungryAgentsSessionPreamble } from "./session-preamble.js";
 import { evaluateHookEvent } from "../scheduler/fuse-engine.js";
@@ -25,6 +26,19 @@ export interface ManagedHookPipelineInput {
 export function runManagedHookPipeline(
   params: ManagedHookPipelineInput,
 ): HookVerdict {
+  const verdict = runPipeline(params);
+  const { event } = params.input;
+  const canary =
+    event === "SessionStart" || event === "Stop" ? null : canaryNote("turn");
+  return canary
+    ? {
+        ...verdict,
+        systemNotice: [verdict.systemNotice, canary].filter(Boolean).join("\n\n"),
+      }
+    : verdict;
+}
+
+function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
   const paths = params.paths ?? resolveHungryPaths();
   const config = params.config ?? loadConfig(paths);
   const store = params.store ?? new FsStateStore(paths);

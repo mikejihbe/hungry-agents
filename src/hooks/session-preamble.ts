@@ -1,6 +1,7 @@
 import { FsStateStore } from "../state/fs-store.js";
 import { HungryConfig } from "../types.js";
 import { waitInstruction } from "./mail-watch.js";
+import { canaryNote } from "./canary.js";
 import { isInsideRexTerminal } from "../orchestration/terminal-backends/rex-cli.js";
 
 /** Short SessionStart context so leased agy/claude sessions know how to spawn children without printenv. */
@@ -27,5 +28,6 @@ export function buildHungryAgentsSessionPreamble(
     ...(lease.cli === "claude"
       ? []
       : [`Parents: after spawning children, ${waitInstruction(leaseId, lease.cli)}`]),
+    ...[canaryNote("session")].filter((n): n is string => n !== null),
   ].join("\n");
 }

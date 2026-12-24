@@ -1,7 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { randomBytes } from "node:crypto";
+import { CANARY_ENV } from "../hooks/canary.js";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createEmptyConfig, loadConfig } from "../config/schema.js";
 import { HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
 import {
@@ -36,7 +39,7 @@ import {
 import { ChildIntrospectionBundle } from "./child-introspect.js";
 import { SmokeCheck, SmokeReport, SmokeRunOptions } from "./types.js";
 
-const HOOK_HARNESSES: HookHarness[] = ["claude", "grok", "agy"];
+const HOOK_HARNESSES: HookHarness[] = ["claude", "grok", "agy", "opencode"];
 const DEFAULT_BACKENDS = ["hooks_only", "rex", "internal"] as const;
 
 function push(checks: SmokeCheck[], check: SmokeCheck): void {
@@ -129,11 +132,29 @@ function harnessAccountCheck(
   };
 }
 
-function harnessArtifactsCheck(
+/** OpenCode 2 loads only `.js`/`.ts` files with a default `{ id, setup }`. */
+export async function openCodePluginCheck(stub: string): Promise<SmokeCheck> {
+  const base = { id: "opencode:artifacts:plugin_stub", harness: "opencode" as const };
+  const hint = "Run `npm run build` and `hungry-agents install`.";
+  try {
+    const plugin = (await import(pathToFileURL(stub).href)).default;
+    const loadable =
+      /\.(js|ts)$/.test(stub) &&
+      typeof plugin?.id === "string" &&
+      typeof plugin?.setup === "function";
+    return loadable
+      ? { ...base, severity: "pass", detail: stub }
+      : { ...base, severity: "fail", detail: `OpenCode cannot load ${stub}`, hint };
+  } catch (err) {
+    return { ...base, severity: "fail", detail: `${stub}: ${err}`, hint };
+  }
+}
+
+async function harnessArtifactsCheck(
   harness: HarnessId,
   paths: HungryPaths,
   accountReady: boolean,
-): SmokeCheck[] {
+): Promise<SmokeCheck[]> {
   if (!accountReady) return [];
   const artifacts = harnessArtifactPaths(paths);
   const out: SmokeCheck[] = [];
@@ -165,12 +186,7 @@ function harnessArtifactsCheck(
       break;
     }
     case "opencode": {
-      out.push({
-        id: "opencode:artifacts:plugin_stub",
-        harness,
-        severity: existsSync(artifacts.opencodePluginStub) ? "pass" : "fail",
-        detail: artifacts.opencodePluginStub,
-      });
+      out.push(await openCodePluginCheck(artifacts.opencodePluginStub));
       break;
     }
     default:
@@ -279,6 +295,7 @@ function runHookSubprocessSmoke(
       stdout.includes("Quota-managed") ||
       stdout.includes("injectSteps") ||
       stdout.includes("additionalContext") ||
+      stdout.includes('"allow":true') ||
       stdout.trim() === "{}";
     return {
       id: `${harness}:hook:session_start`,
@@ -397,11 +414,13 @@ async function liveSpawnChecks(
     for (const harness of harnesses) {
       const account = config.accounts.find((a) => a.enabled && a.cli === harness);
       if (!account) {
+        // Cursor is not a required target; a silent skip elsewhere reads as covered.
         push(out, {
           id: `live_spawn:${harness}:skip`,
           harness,
-          severity: "skip",
-          detail: "No account",
+          severity: harness === "cursor" ? "skip" : "warn",
+          detail: "No account, so this harness was not tested",
+          hint: `hungry-agents login ${harness} <name>`,
         });
         continue;
       }
@@ -442,7 +461,10 @@ async function liveSpawnChecks(
           continue;
         }
 
+        const canary = randomBytes(3).toString("hex");
+        const prevCanary = process.env[CANARY_ENV];
         try {
+          if (opts.validateSpawn) process.env[CANARY_ENV] = canary;
           const res = await runSpawn(
             {
               tier: tier as "medium",
@@ -477,6 +499,7 @@ async function liveSpawnChecks(
               timeoutMs: opts.spawnTimeoutMs,
               pollMs: opts.spawnPollMs,
               childQuotaProbe: opts.childQuotaProbe,
+              canary,
             });
             for (const c of validated) {
               push(out, c);
@@ -494,6 +517,9 @@ async function liveSpawnChecks(
                 ? "Sandbox blocked config — run smoke unsandboxed."
                 : undefined,
           });
+        } finally {
+          if (prevCanary === undefined) delete process.env[CANARY_ENV];
+          else process.env[CANARY_ENV] = prevCanary;
         }
       }
     }
@@ -619,7 +645,7 @@ export async function runSmoke(
     const acctCheck = harnessAccountCheck(harness, config.accounts);
     push(checks, acctCheck);
     const hasAccount = acctCheck.severity === "pass";
-    for (const c of harnessArtifactsCheck(harness, paths, hasAccount)) {
+    for (const c of await harnessArtifactsCheck(harness, paths, hasAccount)) {
       push(checks, c);
     }
     if (hasAccount) {

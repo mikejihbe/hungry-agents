@@ -47,6 +47,28 @@ npm run test:smoke:matrix   # live matrix + validators (needs lease; unsandboxed
 | **--validate-spawn** | With `--live-spawn`: run post-spawn checks after each detach spawn |
 | **child introspection** | Each validated spawn adds `matrix:*:child_bundle` and a `child_sessions[]` entry: `ChildSessionStatus`, up to 8k terminal text, `result_message`, `parent_mail_preview.hook_context_block` (same as hook drain), `quota_probe`, `cli_hints` |
 
+## Hook receipts
+
+`hook.mjs` notes each event a lease's harness calls it for, in
+`state/hook-receipts/<lease>.jsonl`. The matrix fails a spawned child that was never
+seen to call its quota fuse, context and wake hooks. Only this shows the harness
+loaded what we installed: the other checks run our own code, and a child with no
+hooks can still print the marker and post a result.
+
+A new harness, or a hook we start depending on, goes in `REQUIRED_HOOKS` in
+`src/smoke/post-spawn-validate.ts`.
+
+## Checking our assumptions
+
+A hook can run while the harness drops what it answers. Each matrix child is
+given one code in its opening note and another in a mid-turn note, and fails
+unless its result quotes both.
+
+Every validated run appends to `state/smoke-history/<harness>.jsonl`: harness
+version, events called, the field names sent and answered (never values), the
+tools seen, each check's outcome and any refused permissions. The `drift` check
+warns when something differs from the previous run.
+
 ## Output for agents
 
 Text mode prints `agent_feedback` markdown (failures + hints). JSON includes `checks[]` with stable `id`, `severity`, `hint`, and `evidence` for automated iteration.
