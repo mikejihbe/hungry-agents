@@ -133,7 +133,7 @@ export function rexLocations(
       // Unnamed windows get a meaningless id-based label.
       const name = /^Window [0-9a-f]{8}$/.test(window.label)
         ? ""
-        : ` "${String(window.label).trim()}"`;
+        : ` "${String(window.label).replace(/^[\s\u2800]+/, "")}"`;
       for (const layer of window.layers ?? []) {
         for (const block of layer.blocks ?? []) {
           out.set(

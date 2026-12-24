@@ -77,10 +77,12 @@ export function childWindowLabel(
   parentLeaseId: string,
   seq: number,
   child: { cli: string; account_id: string },
+  name?: string,
 ): string {
   const depth = computeChildDepth(store, parentLeaseId);
-  const indent = "  ".repeat(Math.max(0, depth - 1));
-  return `${indent}↳ #${seq} ${child.cli} (${child.account_id})`;
+  // Rex strips leading spaces, even non-breaking ones; a blank braille cell stays.
+  const indent = "\u2800\u2800".repeat(Math.max(0, depth - 1));
+  return `${indent}↳ #${seq} ${name?.trim() || `${child.cli} (${child.account_id})`}`;
 }
 
 function parseWindowIdFromHandle(rawJson: string | null): string | null {
@@ -269,16 +271,17 @@ export async function runSpawn(
     childPid = supervised.pid;
   } else if (terminalBackend === "rex") {
     const { spawnChildInRex } = await import("./terminal-backends/rex.js");
-    const defaultWindowLabel = childWindowLabel(
+    // A caller's label names the child; the tree prefix stays either way.
+    const windowLabel = childWindowLabel(
       store,
       parentLeaseId,
       plannedSeq,
       candidate,
+      opts.label,
     );
     const blockLabel =
       opts.label?.trim() ||
       `ha-${candidate.cli}-${plannedSeq}-${rootLeaseId.slice(0, 6)}`;
-    const windowLabel = opts.label?.trim() || defaultWindowLabel;
     const rexSpawn = spawnChildInRex(paths, {
       argv: [bundles.nodeExecPath, ...shimArgv],
       env: shimEnv,

@@ -143,7 +143,8 @@ export function spawnChildInRex(
   const label =
     input.label?.trim() ||
     `ha-child-${Math.random().toString(36).slice(2, 8)}`;
-  const windowLabel = input.windowLabel?.trim() || label;
+  // Leading spaces are the tree indent, so only the end is trimmed.
+  const windowLabel = input.windowLabel?.trimEnd() || label;
 
   const envFocus = parseEnvBool(input.env.HUNGRY_AGENTS_REX_FOCUS);
   const focus = input.focus ?? envFocus ?? true;
