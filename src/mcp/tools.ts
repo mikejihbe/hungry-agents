@@ -60,7 +60,7 @@ export const MCP_TOOLS = [
   {
     name: "post_to_parent",
     description:
-      "Append a child→parent orchestration message (status or result). Unread mail is delivered to the parent on its next hook, not by polling.",
+      "Append a child→parent orchestration message (status or result). A result or question wakes an idle Claude Code parent; other parents see it on their next hook.",
     inputSchema: {
       type: "object",
       properties: {

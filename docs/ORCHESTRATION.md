@@ -23,7 +23,7 @@ Terminal plugins are documented in [TERMINAL-BACKENDS.md](TERMINAL-BACKENDS.md).
 | Mechanism | Role |
 |-----------|------|
 | **Messages** | Typed mail between leases (`context`, `nudge`, `status`, `result`, …) in `agents.sqlite` |
-| **Hooks** | Unread mail becomes `[hungry-agents overseer]` context on the next hook event |
+| **Hooks** | Unread mail becomes `[hungry-agents overseer]` context on the next hook event. A `result` or `question` also wakes an idle parent (see Waking an idle parent) |
 | **Spawn** | New shimmed CLI process on a routed account (`spawn` / MCP `spawn_child`) |
 | **Leases** | JSON lease records under state dir (account, tier, parent link, heartbeat) |
 
@@ -71,3 +71,16 @@ hungry-agents agents backends [--json]
 ## Status heuristics
 
 `agents status` reports per-child `suspicion` (`heartbeat_stale`, `zombie`, `idle_maybe_stuck`, `ipc_stale`, …), unread counts, and optional tail availability. These guide nudges and human attention; they do not auto-kill processes.
+
+## Waking an idle parent
+
+No terminal backend is involved.
+
+| Parent | How it is woken | If the parent forgets |
+| --- | --- | --- |
+| Claude Code | An `asyncRewake` hook waits while children run | Not needed: the hook is automatic |
+| AGY, Grok | The parent runs `hungry-agents agents wait` in the background; the harness wakes it when the command exits | The Stop hook continues the turn once and tells it to |
+| OpenCode | Same background command | Nothing enforces it: OpenCode has no Stop hook here |
+
+The spawn result (`next_step`) and, for AGY, the session preamble carry the command.
+Hook changes reach a machine through `hungry-agents install`.

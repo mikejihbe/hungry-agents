@@ -78,6 +78,9 @@ export function renderHookOutcome(
   }
 
   if (harness === "agy") {
+    if (input.event === "Stop" && verdict.continueWith) {
+      return jsonOutcome({ decision: "continue", reason: verdict.continueWith });
+    }
     if (input.event === "PreToolUse") {
       return verdict.allow
         ? { exitCode: 0, stdout: "", stderr: "" }
@@ -97,6 +100,9 @@ export function renderHookOutcome(
   }
 
   if (harness === "grok") {
+    if (input.event === "Stop" && verdict.continueWith) {
+      return jsonOutcome({ decision: "block", reason: verdict.continueWith });
+    }
     if (input.event === "PreToolUse") {
       const base = decisionPayload(verdict);
       return jsonOutcome(

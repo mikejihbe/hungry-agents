@@ -1,0 +1,27 @@
+# Development guidance
+
+Rules for anyone, human or agent, changing hungry-agents.
+
+## Agent-to-agent features work without a terminal backend
+
+Spawning, messaging, delivery, wake-up, status and close must all work with no
+Rex and no other terminal backend. A backend may add things on top, such as
+windows, titles, placement or tail capture, but nothing may depend on it to
+function. Test each feature with no backend.
+
+## Features work across agent harnesses
+
+Every feature must work on each of these:
+
+| Harness | CLI |
+| --- | --- |
+| Claude Code | `claude` |
+| Antigravity | `agy` |
+| Grok | `grok` |
+| OpenCode | `opencode` |
+
+Cursor (`cursor-agent`) is being superseded by Grok and is not a required target.
+
+The harnesses differ in hooks, permissions and how they take input, so one
+harness passing says nothing about the others. A change is done when it works on
+all four. If one can't support it yet, say which and why in the PR.

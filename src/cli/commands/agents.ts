@@ -10,6 +10,7 @@ import {
   runAgentsTail,
   runAgentsVacuum,
 } from "../../orchestration/agents-cli.js";
+import { watchForChildMail } from "../../hooks/mail-watch.js";
 import { closeChild } from "../../orchestration/close.js";
 import {
   buildSessionTree,
@@ -31,7 +32,7 @@ export async function runAgentsCommand(
   const sub = argv[0];
   if (!sub) {
     throw new Error(
-      `Usage: hungry-agents agents <send|post|status|tail|close|vacuum|backends> ...`,
+      `Usage: hungry-agents agents <send|post|wait|status|tail|close|vacuum|backends> ...`,
     );
   }
   const store = new FsStateStore(paths);
@@ -137,6 +138,25 @@ export async function runAgentsCommand(
         `Posted ${res.message_id} (root=${res.root_lease_id})\n`,
       );
     }
+    return;
+  }
+
+  if (sub === "wait") {
+    const { values } = parseArgs({
+      args: argv.slice(1),
+      options: { lease: { type: "string" } },
+      strict: true,
+    });
+    const leaseId = values.lease
+      ? store.expandLeaseId(values.lease)
+      : process.env.HUNGRY_AGENTS_LEASE_ID;
+    if (!leaseId) {
+      throw new Error("agents wait requires HUNGRY_AGENTS_LEASE_ID or --lease");
+    }
+    const mail = await watchForChildMail({ leaseId, store, paths });
+    process.stdout.write(
+      (mail ?? "No child results to wait for, or another wait is already running.") + "\n",
+    );
     return;
   }
 
