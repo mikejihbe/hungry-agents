@@ -42,6 +42,13 @@ export function renderNoLeaseOutcome(
   return { exitCode: 0, stdout: "", stderr: "" };
 }
 
+/** Grok reads a note for the model only here; a top-level field is dropped. */
+function grokNote(event: string, notice: string | undefined): object {
+  return notice
+    ? { hookSpecificOutput: { hookEventName: event, additionalContext: notice } }
+    : {};
+}
+
 export function renderHookOutcome(
   harness: HookHarness,
   input: NormalizedHookInput,
@@ -112,15 +119,13 @@ export function renderHookOutcome(
       return jsonOutcome({ decision: "block", reason: verdict.continueWith });
     }
     if (input.event === "PreToolUse") {
-      const base = decisionPayload(verdict);
-      return jsonOutcome(
-        verdict.systemNotice
-          ? { ...base, additionalContext: verdict.systemNotice }
-          : base,
-      );
+      return jsonOutcome({
+        ...decisionPayload(verdict),
+        ...grokNote(input.event, verdict.systemNotice),
+      });
     }
     if (verdict.systemNotice) {
-      return jsonOutcome({ additionalContext: verdict.systemNotice });
+      return jsonOutcome(grokNote(input.event, verdict.systemNotice));
     }
     return { exitCode: 0, stdout: "", stderr: "" };
   }

@@ -23,6 +23,8 @@ export {
   harnessArtifactPaths,
   resolveDistBundlePaths,
 } from "./harness-artifacts.js";
+import { buildHungryAgentsSessionPreamble } from "../hooks/session-preamble.js";
+import { loadConfig } from "../config/schema.js";
 import { agentsDbPath } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import { FsStateStore } from "../state/fs-store.js";
@@ -333,6 +335,16 @@ export function prepareSessionLaunchConfig(params: {
     ) {
       injectedArgs.push("--allow=Bash(hungry-agents *)");
     }
+    // Grok's SessionStart hook cannot reach the model, so the opening note
+    // goes into the system prompt instead.
+    const rules = argvHasFlag(userArgv, ["--rules"])
+      ? null
+      : buildHungryAgentsSessionPreamble(
+          params.lease.lease_id,
+          loadConfig(params.paths),
+          new FsStateStore(params.paths),
+        );
+    if (rules) injectedArgs.push(`--rules=${rules}`);
   } else if (cli === "agy") {
     ensureAgyProfileIntegration(env, bundles);
     if (!argvHasFlag(userArgv, ["--settings"])) {
