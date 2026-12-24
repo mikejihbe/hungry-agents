@@ -1,6 +1,6 @@
 import { HookVerdict, NormalizedHookInput } from "../scheduler/fuse-types.js";
 
-export type HookHarness = "claude" | "grok" | "agy";
+export type HookHarness = "claude" | "grok" | "agy" | "opencode";
 
 export interface HookIoResult {
   exitCode: number;
@@ -47,6 +47,14 @@ export function renderHookOutcome(
   input: NormalizedHookInput,
   verdict: HookVerdict,
 ): HookIoResult {
+  if (harness === "opencode") {
+    return jsonOutcome({
+      allow: verdict.allow,
+      reason: verdict.reason,
+      notice: verdict.systemNotice,
+    });
+  }
+
   if (harness === "claude") {
     if (input.event === "PreToolUse" && !verdict.allow) {
       return {
@@ -129,6 +137,16 @@ export function renderHookError(
   const errorStderr = `[hungry-agents] hook error: ${msg}\n`;
   // A missing explicit event counts as PreToolUse for every harness.
   const isPreEvent = explicitEvent === "PreToolUse" || !explicitEvent;
+
+  if (harness === "opencode") {
+    return {
+      ...jsonOutcome({
+        allow: !isPreEvent,
+        reason: isPreEvent ? `[hungry-agents] Quota fuse error: ${msg}` : undefined,
+      }),
+      stderr: errorStderr,
+    };
+  }
 
   if (harness === "claude") {
     if (!isPreEvent) {

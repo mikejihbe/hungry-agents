@@ -48,7 +48,10 @@ export function waitCommand(leaseId: string): string {
   return `hungry-agents agents wait --lease ${leaseId}`;
 }
 
-export function waitInstruction(leaseId: string): string {
+export function waitInstruction(leaseId: string, cli?: string): string {
+  if (cli === "opencode") {
+    return "you are woken with each child's result, so carry on or end your turn. Do not poll or run `agents wait`.";
+  }
   return (
     `Run \`${waitCommand(leaseId)}\` as a background command (do not wait on it), then carry on or end your turn. ` +
     "It prints your child's result and exits, which wakes you. Start it again while other children are still working."

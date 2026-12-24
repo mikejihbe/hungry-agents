@@ -244,10 +244,11 @@ export function ensureHarnessPluginArtifacts(
 
   const opencodeDir = join(paths.pluginsDir, "opencode");
   mkdirSync(opencodeDir, { recursive: true });
-  const opencodePluginStub = join(opencodeDir, "hungry-agents.mjs");
+  // OpenCode ignores `.mjs` files in its plugins folder.
+  const opencodePluginStub = join(opencodeDir, "hungry-agents.js");
   writeFileSync(
     opencodePluginStub,
-    `export { HungryAgentsOpenCodePlugin, default } from ${JSON.stringify(bundles.opencodePluginMjs)};\n`,
+    `export { default } from ${JSON.stringify(bundles.opencodePluginMjs)};\n`,
     "utf8",
   );
 
@@ -267,6 +268,6 @@ export function harnessArtifactPaths(paths: HungryPaths): HarnessArtifactPaths {
     claudePluginDir: join(paths.pluginsDir, "claude-plugin"),
     grokCompatConfigDir: join(paths.pluginsDir, "grok-compat"),
     agySettingsFile: join(paths.pluginsDir, "agy", "session-settings.json"),
-    opencodePluginStub: join(paths.pluginsDir, "opencode", "hungry-agents.mjs"),
+    opencodePluginStub: join(paths.pluginsDir, "opencode", "hungry-agents.js"),
   };
 }

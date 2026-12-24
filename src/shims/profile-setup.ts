@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readFileSync,
   writeFileSync,
+  rmSync,
 } from "node:fs";
 import { join } from "node:path";
 import { symlinkSync } from "node:fs";
@@ -30,6 +31,24 @@ import {
   buildAgySessionSettings,
   ensureAgyProfileIntegration,
 } from "./agy-hooks.js";
+
+const OPENCODE_SUBCOMMANDS = new Set([
+  "upgrade", "update", "uninstall", "acp", "api", "debug", "auth", "mcp",
+  "plugin", "models", "stats", "mini", "session", "service", "serve",
+]);
+
+/**
+ * OpenCode's shared background server keeps the environment of whoever started
+ * it, so a plugin there would see another session's lease. Only a session's own
+ * server sees its own.
+ */
+export function withPrivateOpenCodeServer(argv: string[]): string[] {
+  if (argv.some((a) => a === "--standalone" || a.startsWith("--server"))) {
+    return argv;
+  }
+  if (argv[0] === "run") return ["run", "--standalone", ...argv.slice(1)];
+  return OPENCODE_SUBCOMMANDS.has(argv[0] ?? "") ? argv : ["--standalone", ...argv];
+}
 
 function symlinkOpenCodePlugin(stubPath: string, profilePluginPath: string): void {
   if (!existsSync(stubPath)) return;
@@ -355,8 +374,9 @@ export function prepareSessionLaunchConfig(params: {
     mkdirSync(pluginsFolder, { recursive: true });
     symlinkOpenCodePlugin(
       artifacts.opencodePluginStub,
-      join(pluginsFolder, "hungry-agents.mjs"),
+      join(pluginsFolder, "hungry-agents.js"),
     );
+    rmSync(join(pluginsFolder, "hungry-agents.mjs"), { force: true });
     // Top-level interactive `opencode` rejects `--model` (`opencode.json` sets it);
     // `opencode run` only accepts `--model` after the `run` subcommand.
     if (
@@ -366,6 +386,9 @@ export function prepareSessionLaunchConfig(params: {
     ) {
       userArgv = ["run", "--model", params.modelSpec.model, ...userArgv.slice(1)];
     }
+    env.HUNGRY_AGENTS_NODE = process.execPath;
+    env.HUNGRY_AGENTS_OPENCODE_MODE = userArgv[0] === "run" ? "run" : "tui";
+    userArgv = withPrivateOpenCodeServer(userArgv);
   }
 
   return {

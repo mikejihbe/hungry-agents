@@ -23,7 +23,7 @@ description: >-
 | `spawn --tier <t> --detach` (no `--prompt`) | **Interactive TUI child** in Rex or local terminal. Assign work with `agents send --to <lease> --kind context --body "…"`. |
 | MCP `spawn_child` | Same routing as CLI spawn. |
 
-**Child completion:** Workers must run `hungry-agents agents post --kind result --outcome succeeded|failed --body "summary"`. Hooks do **not** auto-inject that instruction; a `result` or `question` wakes an idle parent. Claude Code parents are woken by a hook. AGY, Grok and OpenCode parents must run `hungry-agents agents wait` as a background command after spawning (the spawn result's `next_step` gives the exact command).
+**Child completion:** Workers must run `hungry-agents agents post --kind result --outcome succeeded|failed --body "summary"`. Hooks do **not** auto-inject that instruction; a `result` or `question` wakes an idle parent. Claude Code and OpenCode parents are woken automatically. AGY and Grok parents must run `hungry-agents agents wait` as a background command after spawning (the spawn result's `next_step` gives the exact command).
 
 **Follow-up after headless spawn:** `agents send --to <child-lease> --kind context|nudge` (no need to re-spawn).
 

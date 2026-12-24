@@ -91,7 +91,7 @@ test("prepareSessionLaunchConfig avoids top-level --model on interactive opencod
     userArgv: ["--prompt", "hello"],
     paths,
   });
-  assert.deepEqual(interactiveCfg.finalArgv, ["--prompt", "hello"]);
+  assert.deepEqual(interactiveCfg.finalArgv, ["--standalone", "--prompt", "hello"]);
 
   const runCfg = prepareSessionLaunchConfig({
     account: acct,
@@ -101,7 +101,9 @@ test("prepareSessionLaunchConfig avoids top-level --model on interactive opencod
     userArgv: ["run", "hello"],
     paths,
   });
-  assert.deepEqual(runCfg.finalArgv, ["run", "--model", "omlx/Qwen4-35B", "hello"]);
+  assert.deepEqual(runCfg.finalArgv, [
+    "run", "--standalone", "--model", "omlx/Qwen4-35B", "hello",
+  ]);
 });
 
 test("agy session settings add our rules and keep the user's", () => {
