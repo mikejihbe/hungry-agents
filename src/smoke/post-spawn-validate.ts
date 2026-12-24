@@ -10,11 +10,69 @@ import { execRex } from "../orchestration/terminal-backends/rex-cli.js";
 import { rexBackend } from "../orchestration/terminal-backends/rex.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { HarnessId } from "../types.js";
+import { readHookReceipts } from "../hooks/receipts.js";
+import { canaryCode } from "../hooks/canary.js";
+import {
+  harnessVersion,
+  observe,
+  recordObservation,
+} from "./observations.js";
 import { buildChildIntrospectionBundle } from "./child-introspect.js";
 import { SmokeCheck } from "./types.js";
 
 export function smokeMarker(harness: HarnessId): string {
   return `SMOKED-${harness}`;
+}
+
+/**
+ * What each harness must be seen to call: one of each group. A missing group
+ * means that feature is off in real sessions, whatever is installed on disk.
+ */
+const REQUIRED_HOOKS: Partial<
+  Record<HarnessId, Record<"fuse" | "context" | "wake", string[]>>
+> = {
+  claude: { fuse: ["PreToolUse"], context: ["SessionStart"], wake: ["MailWatch"] },
+  agy: { fuse: ["PreToolUse"], context: ["PreInvocation"], wake: ["Stop"] },
+  grok: { fuse: ["PreToolUse"], context: ["PreToolUse"], wake: ["Stop"] },
+  opencode: { fuse: ["PreToolUse"], context: ["SessionStart"], wake: ["MailWatch"] },
+};
+
+/** Waits for the child's hooks to be seen; the idle ones arrive after its result. */
+export async function checkHookReceipts(
+  paths: HungryPaths,
+  harness: HarnessId,
+  backend: string,
+  childLeaseId: string,
+  timeoutMs = 20_000,
+  pollMs = 1_000,
+): Promise<SmokeCheck[]> {
+  const required = REQUIRED_HOOKS[harness];
+  if (!required) return [];
+  const groups = Object.entries(required);
+  const deadline = Date.now() + timeoutMs;
+  let seen = readHookReceipts(paths, childLeaseId).map((r) => r.event);
+  while (
+    groups.some(([, any]) => !any.some((e) => seen.includes(e))) &&
+    Date.now() < deadline
+  ) {
+    await delay(pollMs);
+    seen = readHookReceipts(paths, childLeaseId).map((r) => r.event);
+  }
+  return groups.map(([feature, any]) => {
+    const ok = any.some((e) => seen.includes(e));
+    return {
+      id: pushId(harness, backend, `hook_${feature}`),
+      harness,
+      backend,
+      severity: ok ? "pass" : "fail",
+      detail: ok
+        ? `${harness} called ${any.join("|")}`
+        : `${harness} never called ${any.join("|")} (seen: ${[...new Set(seen)].join(", ") || "nothing"})`,
+      hint: ok
+        ? undefined
+        : "The harness did not load or run our hooks. Check its log for plugin/hook load errors and run `hungry-agents install`.",
+    };
+  });
 }
 
 export function buildMatrixSpawnPrompt(
@@ -23,12 +81,39 @@ export function buildMatrixSpawnPrompt(
 ): string {
   const marker = smokeMarker(harness);
   const interactive = backend === "rex" || backend === "internal";
-  const tail = interactive ? "and stay ready for follow-up." : "then finish.";
+  const tail = interactive ? "and stay ready for follow-up" : "then finish";
   return (
-    `SMOKE matrix ${harness}/${backend}: print exactly ${marker} on its own line, ` +
-    `then report completion via MCP post_to_parent (kind="result", outcome="succeeded", body="${marker}") ` +
-    `or shell: hungry-agents agents post --kind result --outcome succeeded --body "${marker}", ${tail}`
+    `SMOKE matrix ${harness}/${backend}. Step 1: run the shell command \`hungry-agents agents status\` on its own. ` +
+    `Step 2: print exactly ${marker} on its own line. ` +
+    `Step 3: report completion via MCP post_to_parent (kind="result", outcome="succeeded") ` +
+    `or shell: hungry-agents agents post --kind result --outcome succeeded --body "..." run on its own, ${tail}. ` +
+    `The body is ${marker} followed by every "Smoke canary" code you have been shown in your instructions or in hook notes ` +
+    `(they look like S-xxxx and T-xxxx), or NONE. Do not run commands or read files to find them.`
   );
+}
+
+/** Whether our text reached the model, at session start and during a turn. */
+export function checkCanaries(
+  harness: HarnessId,
+  backend: string,
+  seed: string,
+  resultBody: string,
+): SmokeCheck[] {
+  return (["session", "turn"] as const).map((channel) => {
+    const ok = resultBody.includes(canaryCode(seed, channel));
+    return {
+      id: pushId(harness, backend, `model_saw_${channel}_note`),
+      harness,
+      backend,
+      severity: ok ? "pass" : "fail",
+      detail: ok
+        ? `The child quoted the ${channel} note`
+        : `The child never saw the ${channel} note (result: ${resultBody.slice(0, 80) || "none"})`,
+      hint: ok
+        ? undefined
+        : "The hook may run while the harness drops its reply. Compare our reply shape with the harness's hook docs.",
+    };
+  });
 }
 
 export interface PostSpawnValidateOptions {
@@ -39,6 +124,8 @@ export interface PostSpawnValidateOptions {
   timeoutMs?: number;
   pollMs?: number;
   childQuotaProbe?: boolean;
+  /** Seed of the codes hidden in the child's notes. */
+  canary?: string;
 }
 
 function pushId(
@@ -297,13 +384,14 @@ export async function validatePostSpawn(
       id: id("agents_result_post"),
       harness,
       backend,
-      severity: hasResult ? "pass" : markerFound ? "warn" : "fail",
+      // A parent waits on this; the marker can match text the child never ran.
+      severity: hasResult ? "pass" : "fail",
       detail: hasResult
         ? "Child posted kind=result to agents DB"
         : "No result message from child (prompt may be ignored in headless mode)",
       hint: hasResult
         ? undefined
-        : "Headless harness may not run shell; marker pass is still primary signal.",
+        : "Check the child output for a refused permission; its parent would wait for ever.",
     });
 
     const unreadParent = agents.countUnread(parentLeaseId);
@@ -314,6 +402,33 @@ export async function validatePostSpawn(
       severity: hasResult && unreadParent > 0 ? "pass" : hasResult ? "warn" : "skip",
       detail: `unread_to_parent=${unreadParent} (hook drain is separate live check)`,
     });
+
+    checks.push(
+      ...(await checkHookReceipts(paths, harness, backend, childLeaseId)),
+    );
+    if (options.canary && REQUIRED_HOOKS[harness]) {
+      checks.push(
+        ...checkCanaries(
+          harness,
+          backend,
+          options.canary,
+          agents.getLatestResultForChild(childLeaseId)?.body ?? "",
+        ),
+      );
+    }
+    checks.push(
+      recordObservation(
+        paths,
+        observe({
+          harness,
+          backend,
+          version: harnessVersion(harness, paths),
+          receipts: readHookReceipts(paths, childLeaseId),
+          checks,
+          output: lastCapture?.text ?? "",
+        }),
+      ),
+    );
 
     const bundle = await buildChildIntrospectionBundle({
       paths,

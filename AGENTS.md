@@ -25,3 +25,7 @@ Cursor (`cursor-agent`) is being superseded by Grok and is not a required target
 The harnesses differ in hooks, permissions and how they take input, so one
 harness passing says nothing about the others. A change is done when it works on
 all four. If one can't support it yet, say which and why in the PR.
+
+To check this against the real CLIs, run `npm run test:smoke:matrix` from a
+managed session. Unit tests and offline smoke cannot show that a harness loaded
+our hooks.

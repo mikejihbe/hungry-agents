@@ -14,6 +14,7 @@ import {
 } from "./adapters.js";
 import { watchForChildMail } from "./mail-watch.js";
 import { runManagedHookPipeline } from "./managed-pipeline.js";
+import { keyPaths, recordHookReceipt } from "./receipts.js";
 import {
   parseOpenCodeHookPayload,
   parseStdinHookPayload,
@@ -39,8 +40,20 @@ function main(): void {
     applyHookIo(renderNoLeaseOutcome(harness, explicitEvent));
   }
 
+  // hook.mjs without --event is a pre-tool call for every harness.
+  const event = explicitEvent ?? "PreToolUse";
+  const receipt = (stdin: string, reply: string, tool?: string): void =>
+    recordHookReceipt(resolveHungryPaths(), leaseId!, {
+      event,
+      payload_keys: keyPaths(stdin),
+      reply_keys: keyPaths(reply),
+      tool,
+    });
+
   // Runs as an asyncRewake hook: exit 2 wakes an idle session with stderr as the message.
   if (explicitEvent === "MailWatch") {
+    // Recorded on entry: it blocks for as long as a child runs.
+    receipt("", "");
     watchForChildMail({
       leaseId: leaseId!,
       store: new FsStateStore(resolveHungryPaths()),
@@ -90,8 +103,11 @@ function main(): void {
       // A failed refresh must never change the fuse verdict.
     }
 
-    applyHookIo(renderHookOutcome(harness, input, verdict));
+    const outcome = renderHookOutcome(harness, input, verdict);
+    receipt(stdinText, outcome.stdout, input.toolName);
+    applyHookIo(outcome);
   } catch (err) {
+    receipt(stdinText, "");
     applyHookIo(renderHookError(harness, explicitEvent, err));
   }
 }
