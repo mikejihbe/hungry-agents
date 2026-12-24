@@ -56,6 +56,8 @@ export interface SpawnResult {
   detached: boolean;
   interactive?: boolean;
   pid: number | null;
+  /** What a parent that no hook wakes has to run to hear back. */
+  next_step?: string;
 }
 
 function computeChildDepth(store: FsStateStore, parentLeaseId: string): number {

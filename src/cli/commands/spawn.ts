@@ -70,6 +70,9 @@ export async function runSpawnCommand(
   );
   if (values.json) {
     process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } else if (res.next_step) {
+    // Without this a parent that omits --json never learns how to be woken.
+    process.stdout.write(`[hungry-agents] ${res.next_step}\n`);
   }
   if (!res.ok) process.exitCode = 1;
 }
