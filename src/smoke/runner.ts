@@ -464,7 +464,8 @@ async function liveSpawnChecks(
 
         const canary = randomBytes(3).toString("hex");
         const prevCanary = process.env[CANARY_ENV];
-        const mcp = opts.validateSpawn ? startMcpProbe(paths) : null;
+        // Cursor gets no shared servers, so there is nothing to look for.
+        const mcp = opts.validateSpawn && harness !== "cursor" ? startMcpProbe(paths) : null;
         try {
           if (opts.validateSpawn) process.env[CANARY_ENV] = canary;
           const res = await runSpawn(
