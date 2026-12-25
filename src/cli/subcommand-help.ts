@@ -44,7 +44,7 @@ Options:
   --prompt <text>                Non-interactive when set
   --spec-file <path>
   --resume-lease <id>            Continue from a prior lease handoff
-  --max-rollovers <n>            Default 3
+  --max-rollovers <n>            Most account moves; unlimited by default
   --json
   -h, --help
 `;

@@ -294,7 +294,7 @@ export function decidePreToolUseVerdict(params: {
       leaseState: "FUSED",
       graceRemaining: 0,
       maxUtilization: thresholds.maxUtil,
-      reason: `[hungry-agents] Quota fuse exhausted on ${accountId} (${thresholds.summary}). All tools are now blocked to prevent overage. End your turn immediately; the outer wrapper will save your per-lease handoff (${handoffTarget}).`,
+      reason: `[hungry-agents] Quota fuse exhausted on ${accountId} (${thresholds.summary}). All tools are now blocked to prevent overage. End your turn now; hungry-agents then saves your handoff (${handoffTarget}) and moves this session to another account. Do not ask the user to exit.`,
     };
   }
 
@@ -372,10 +372,10 @@ export function buildPostHookNotice(params: {
     return `[hungry-agents] Account ${accountId} is draining (${thresholds.summary}). Wrap up current step, commit/stash, call checkpoint_handoff (or write ${handoffTarget}), and stop before 90%.`;
   }
   if (nextState === "WRAPPING_UP") {
-    return `[hungry-agents] Account ${accountId} hit fuse watermark (${thresholds.summary}). Only git status/diff/add/commit/stash and checkpoint_handoff / ${handoffTarget} are permitted (${graceRemaining} calls left).`;
+    return `[hungry-agents] Account ${accountId} hit fuse watermark (${thresholds.summary}). Only git status/diff/add/commit/stash and checkpoint_handoff / ${handoffTarget} are permitted (${graceRemaining} calls left). End your turn when done; hungry-agents then moves this session to another account.`;
   }
   if (nextState === "FUSED") {
-    return `[hungry-agents] Account ${accountId} is FUSED (${thresholds.summary}). Stop immediately so hungry-agents can roll work over to the next account.`;
+    return `[hungry-agents] Account ${accountId} is FUSED (${thresholds.summary}). End your turn now; hungry-agents then moves this session to another account.`;
   }
   return undefined;
 }

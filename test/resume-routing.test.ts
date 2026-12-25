@@ -83,6 +83,7 @@ function setup(used: { agy: number; claude: number }) {
     spawnSync(process.execPath, [resolve("dist/cli.mjs"), ...args], {
       cwd: tmp,
       encoding: "utf8",
+      timeout: 15_000,
       env: {
         PATH: `${bin}${delimiter}${process.env.PATH}`,
         HOME: tmp,
@@ -118,13 +119,16 @@ describe("resume-session routing", () => {
     });
   }
 
-  it("names each account and its reason when none can take the session", () => {
+  it("waits, saying when, if no account has quota", () => {
     const t = setup({ agy: 0.99, claude: 0.99 });
     try {
       const res = t.run("resume-session", SESSION);
-      assert.notEqual(res.status, 0);
       assert.match(res.stderr, /agy:default: window/);
       assert.match(res.stderr, /claude:default: window/);
+      assert.match(
+        res.stderr,
+        /no quota available, checking again in 1h0\dm at .*[AP]M \S+ when \S+ regains quota/,
+      );
       assert.deepEqual(t.launches(), []);
     } finally {
       t.cleanup();

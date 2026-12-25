@@ -55,9 +55,10 @@ export class AgentsStore {
     mkdirSync(join(dbPath, ".."), { recursive: true });
     const { DatabaseSync } = loadSqlite();
     this.db = new DatabaseSync(dbPath);
+    // First, so that the pragmas below also wait for a lock instead of failing.
+    this.db.exec(`PRAGMA busy_timeout = ${DEFAULT_BUSY_TIMEOUT_MS};`);
     this.db.exec(`PRAGMA journal_mode = WAL;`);
     this.db.exec(`PRAGMA synchronous = NORMAL;`);
-    this.db.exec(`PRAGMA busy_timeout = ${DEFAULT_BUSY_TIMEOUT_MS};`);
     this.migrate();
   }
 

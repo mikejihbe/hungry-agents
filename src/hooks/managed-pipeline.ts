@@ -65,6 +65,10 @@ function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
     normalized.event === "Stop" &&
     (params.harness === "agy" || params.harness === "grok")
   ) {
+    // A spent session is about to move; its mail waits for the next account.
+    if (verdict.leaseState === "FUSED" || verdict.leaseState === "WRAPPING_UP") {
+      return verdict;
+    }
     const continueWith = stopWakeDirective({
       leaseId: params.leaseId,
       alreadyContinued: normalized.stopContinued === true,
@@ -103,8 +107,11 @@ function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
     verdict = onlyOnStateChange(store, params.leaseId, verdict);
   }
 
-  // Claude gets no text on Stop, so leave mail unread for the next event.
-  if (params.harness === "claude" && normalized.event === "Stop") {
+  // Claude and OpenCode get no text on Stop, so leave mail unread for the next event.
+  if (
+    (params.harness === "claude" || params.harness === "opencode") &&
+    normalized.event === "Stop"
+  ) {
     return verdict;
   }
 

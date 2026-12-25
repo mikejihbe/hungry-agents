@@ -72,6 +72,8 @@ export function evaluateHookEvent(
         l.grace_remaining = graceRemaining;
       }
       l.heartbeat_at_ms = nowMs;
+      if (input.event === "Stop") l.turn_ended_at_ms = nowMs;
+      else delete l.turn_ended_at_ms;
     });
   };
 

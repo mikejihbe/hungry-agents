@@ -1,0 +1,233 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { buildHeadlessOrPromptArgs, buildInteractiveArgs } from "../harness/argv.js";
+import { openAgentsStore } from "../orchestration/db.js";
+import { HungryPaths } from "../paths.js";
+import { FsStateStore } from "../state/fs-store.js";
+import {
+  CandidateEvaluation,
+  HarnessId,
+  HungryConfig,
+  LeaseRecord,
+} from "../types.js";
+import {
+  buildImportedSessionMarkdown,
+  locateProviderSession,
+  writeImportedSessionHandoff,
+} from "./cross-provider-resume.js";
+
+/** Gives a Stop hook time to continue the turn before we call it over. */
+const SETTLE_MS = 3_000;
+/** A spent session that has gone this long without a hook is stuck. */
+const IDLE_MS = 5 * 60_000;
+/** How long an account we just left stays out, whatever its meter says. */
+const LEFT_ACCOUNT_HOLD_MS = 15 * 60_000;
+
+export function isQuotaSpent(lease: LeaseRecord): boolean {
+  return lease.state === "WRAPPING_UP" || lease.state === "FUSED";
+}
+
+function checkpointed(lease: LeaseRecord): boolean {
+  const path = lease.handoff_path;
+  return (
+    lease.state === "DRAINING" &&
+    path !== null &&
+    existsSync(path) &&
+    statSync(path).mtimeMs >= lease.started_at_ms
+  );
+}
+
+/** Whether a running harness should be stopped so the session can move. */
+export function isRotationDue(lease: LeaseRecord, nowMs: number): boolean {
+  const spent = isQuotaSpent(lease);
+  if (!spent && !checkpointed(lease)) return false;
+  const ended = lease.turn_ended_at_ms;
+  if (ended) return nowMs - ended >= SETTLE_MS;
+  return spent && nowMs - lease.heartbeat_at_ms >= IDLE_MS;
+}
+
+/** A child that has reported its result has nothing left to carry over. */
+export function hasReported(paths: HungryPaths, leaseId: string): boolean {
+  const agents = openAgentsStore(paths);
+  try {
+    return agents.hasResultForChild(leaseId);
+  } finally {
+    agents.close();
+  }
+}
+
+export function notifyParent(
+  paths: HungryPaths,
+  leaseId: string,
+  body: string,
+): void {
+  const agents = openAgentsStore(paths);
+  try {
+    const spawn = agents.getSpawnByChild(leaseId);
+    if (!spawn) return;
+    agents.insertMessage({
+      root_lease_id: spawn.root_lease_id,
+      from_lease_id: leaseId,
+      to_lease_id: spawn.parent_lease_id,
+      kind: "status",
+      deliver: "hook",
+      body,
+    });
+  } finally {
+    agents.close();
+  }
+}
+
+export interface SessionTask {
+  cli: HarnessId;
+  args: string[];
+  headless: boolean;
+  /** Index of the prompt in `args`, or -1 for a session started without one. */
+  promptAt: number;
+}
+
+/** Flags that reopen a conversation the next account does not have. */
+const RESUME_FLAGS = new Set(["-c", "--continue"]);
+const RESUME_VALUE_FLAGS = new Set(["-r", "--resume", "--conversation", "--session"]);
+
+export function readSessionTask(cli: HarnessId, args: string[]): SessionTask {
+  const kept: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (RESUME_FLAGS.has(arg)) continue;
+    if (RESUME_VALUE_FLAGS.has(arg)) {
+      if (args[i + 1] && !args[i + 1]!.startsWith("-")) i++;
+      continue;
+    }
+    if (/^--(resume|conversation|session)=/.test(arg)) continue;
+    kept.push(arg);
+  }
+
+  const headless =
+    cli === "opencode"
+      ? kept[0] === "run"
+      : kept.includes("-p") || kept.includes("--print");
+  let promptAt = kept.findIndex((a) => ["-p", "--print", "-i", "--prompt"].includes(a));
+  if (promptAt !== -1) {
+    promptAt = kept[promptAt + 1] === undefined ? -1 : promptAt + 1;
+  } else if (cli !== "agy") {
+    const last = kept.length - 1;
+    const positional =
+      last >= 0 &&
+      !kept[last]!.startsWith("-") &&
+      !kept[last - 1]?.startsWith("-") &&
+      !(cli === "opencode" && last === 0);
+    promptAt = positional ? last : -1;
+  }
+  return { cli, args: kept, headless, promptAt };
+}
+
+/** Argv that carries `task` on with `prompt`, on the same harness or another. */
+export function rotatedArgs(
+  task: SessionTask,
+  cli: HarnessId,
+  prompt: string,
+): string[] {
+  if (cli !== task.cli) {
+    return task.headless
+      ? buildHeadlessOrPromptArgs(cli, prompt, [])
+      : buildInteractiveArgs(cli, prompt);
+  }
+  if (task.promptAt !== -1) {
+    return task.args.map((a, i) => (i === task.promptAt ? prompt : a));
+  }
+  return [...task.args, ...buildInteractiveArgs(cli, prompt)];
+}
+
+export function rotationPrompt(
+  task: SessionTask,
+  handoffPath: string | null,
+  transcriptPath: string | null,
+): string {
+  const parts = [
+    "Continue this task. The session ran out of quota on its previous account and has been moved to this one.",
+  ];
+  const original = task.args[task.promptAt];
+  if (original) parts.push(`## Original task\n\n${original}`);
+  if (transcriptPath) {
+    parts.push(
+      `The previous transcript is at ${transcriptPath}. Read it before doing anything else, starting from the end if it is long.`,
+    );
+  }
+  if (handoffPath && existsSync(handoffPath)) {
+    parts.push(
+      `## Handoff (\`${handoffPath}\`)\n\n${readFileSync(handoffPath, "utf8").trim()}`,
+    );
+  }
+  return parts.join("\n\n");
+}
+
+/** Best effort: the old harness's transcript, as a file the next one can read. */
+export function exportTranscript(
+  config: HungryConfig,
+  paths: HungryPaths,
+  lease: LeaseRecord,
+): string | null {
+  if (!lease.harness_session_id) return null;
+  try {
+    const located = locateProviderSession(config, paths, lease.harness_session_id, {
+      cli: lease.cli,
+    });
+    if (!located) return null;
+    return writeImportedSessionHandoff(
+      paths,
+      lease.harness_session_id,
+      buildImportedSessionMarkdown(located),
+    );
+  } catch {
+    return null;
+  }
+}
+
+export function heldAccounts(lease: LeaseRecord): Map<string, number> {
+  return new Map(
+    (lease.left_accounts ?? []).map((l) => [
+      l.account_id,
+      l.at_ms + LEFT_ACCOUNT_HOLD_MS,
+    ]),
+  );
+}
+
+/** Marks the session as between accounts: it holds no account while it waits. */
+export function leaveAccount(store: FsStateStore, leaseId: string): LeaseRecord | null {
+  return store.updateLease(leaseId, (l) => {
+    l.left_accounts = [
+      ...(l.left_accounts ?? []).filter((a) => a.account_id !== l.account_id),
+      { account_id: l.account_id, at_ms: Date.now() },
+    ];
+    l.between_accounts = true;
+  });
+}
+
+/**
+ * Moves the lease to a new account. The id stays, so the parent, running
+ * children and unread messages all still find this session.
+ */
+export function moveLease(
+  store: FsStateStore,
+  leaseId: string,
+  to: CandidateEvaluation,
+  graceCalls: number,
+): LeaseRecord | null {
+  return store.updateLease(leaseId, (l) => {
+    // Burn already spent stays charged to the account that spent it.
+    for (const turn of l.turns) turn.account_id ??= l.account_id;
+    const now = Date.now();
+    l.account_id = to.account_id;
+    l.cli = to.cli;
+    l.model_id = to.model_spec.model ?? null;
+    l.state = "ACTIVE";
+    l.grace_remaining = graceCalls;
+    l.started_at_ms = now;
+    l.heartbeat_at_ms = now;
+    l.handoff_path = null;
+    l.between_accounts = false;
+    delete l.turn_ended_at_ms;
+    delete l.notified_state;
+    delete l.harness_session_id;
+  });
+}

@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { loadConfig } from "../config/schema.js";
@@ -8,7 +8,21 @@ import {
 } from "../orchestration/attach.js";
 import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { resolveHungryPaths } from "../paths.js";
+import { waitForAccount } from "../scheduler/recovery.js";
 import { routeWorkForTier } from "../session/routed-launcher.js";
+import {
+  exportTranscript,
+  hasReported,
+  heldAccounts,
+  isQuotaSpent,
+  isRotationDue,
+  leaveAccount,
+  moveLease,
+  notifyParent,
+  readSessionTask,
+  rotatedArgs,
+  rotationPrompt,
+} from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   CAPABILITY_TIERS,
@@ -25,6 +39,18 @@ import {
 } from "./resolve-binary.js";
 
 export const EXIT_QUOTA_ROLLOVER = 75;
+
+const WATCH_MS = 1_000;
+const KILL_AFTER_MS = 5_000;
+
+/** Puts a terminal back after we stop a full-screen harness under it. */
+function restoreTerminal(): void {
+  if (!process.stdin.isTTY) return;
+  process.stdout.write(
+    "\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1006l\x1b[?2004l\x1b[<u\x1b[?25h\x1b[0m\n",
+  );
+  spawnSync("stty", ["sane"], { stdio: ["inherit", "ignore", "ignore"] });
+}
 
 const PASSTHROUGH_FIRST_ARGS = new Set([
   "-v",
@@ -229,8 +255,11 @@ async function runShim(): Promise<void> {
     });
   }
 
-  if (parentLeaseId) {
-    store.claimLeaseHandoff(parentLeaseId, lease.lease_id);
+  // Only a resume takes over a handoff; a child must leave its parent's alone.
+  const resumedLeaseId = process.env.HUNGRY_AGENTS_RESUME_LEASE;
+  if (resumedLeaseId) {
+    store.claimLeaseHandoff(resumedLeaseId, lease.lease_id);
+    delete cleanEnvBase.HUNGRY_AGENTS_RESUME_LEASE;
   }
 
   if (process.env[ATTACH_CHILD_ENV]) {
@@ -259,29 +288,29 @@ async function runShim(): Promise<void> {
     }
   }
 
-  if (!process.env.HUNGRY_AGENTS_QUIET) {
-    process.stderr.write(
-      `[hungry-agents] Leased "${chosenAccount.id}" (${cli}, tier=${tier}${chosenModelSpec.model ? `, model=${chosenModelSpec.model}` : ""}, lease=${lease.lease_id.slice(0, 8)})\n`,
+  const log = (line: string): void => {
+    process.stderr.write(`[hungry-agents] ${line}\n`);
+  };
+  const announce = (): void => {
+    if (process.env.HUNGRY_AGENTS_QUIET) return;
+    log(
+      `Leased "${chosenAccount!.id}" (${chosenAccount!.cli}, tier=${tier}${chosenModelSpec!.model ? `, model=${chosenModelSpec!.model}` : ""}, lease=${lease.lease_id.slice(0, 8)})`,
     );
-  }
+  };
 
-  const handoffFilePath = store.handoffFilePath(lease.lease_id);
-  const launchCfg = prepareSessionLaunchConfig({
-    account: chosenAccount,
-    modelSpec: chosenModelSpec,
-    lease,
-    handoffFilePath,
-    userArgv: forwardedArgs,
-    paths,
-    baseEnv: cleanEnvBase,
-  });
-
-  const child = spawn(realBinary, launchCfg.finalArgv, {
-    stdio: "inherit",
-    env: launchCfg.env,
-  });
-
+  let child: ReturnType<typeof spawn> | null = null;
+  let stoppedBySignal = false;
   const forwardSignal = (sig: NodeJS.Signals) => {
+    stoppedBySignal = true;
+    // Between accounts there is no harness to pass it to.
+    if (!child) {
+      store.updateLease(lease.lease_id, (l) => {
+        l.state = "EXITED";
+        l.ended_at_ms = Date.now();
+        l.exit_code = EXIT_QUOTA_ROLLOVER;
+      });
+      process.exit(130);
+    }
     if (!child.killed) {
       try {
         child.kill(sig);
@@ -296,22 +325,124 @@ async function runShim(): Promise<void> {
     process.on("SIGHUP", () => forwardSignal("SIGHUP"));
   }
 
-  child.on("close", (code) => {
-    try {
-      const latestLease = store.getLease(lease.lease_id) ?? lease;
-      const rolledOver =
-        latestLease.state === "FUSED" || latestLease.state === "WRAPPING_UP";
-      ensureFallbackHandoffOnExit(store, latestLease);
+  /** Runs one harness until it exits, stopping it once the session should move. */
+  const runHarness = (
+    binary: string,
+    argv: string[],
+    headless: boolean,
+  ): Promise<{ code: number | null; stopped: boolean }> => {
+    const launchCfg = prepareSessionLaunchConfig({
+      account: chosenAccount!,
+      modelSpec: chosenModelSpec!,
+      lease: store.getLease(lease.lease_id) ?? lease,
+      handoffFilePath: store.handoffFilePath(lease.lease_id),
+      userArgv: argv,
+      paths,
+      baseEnv: cleanEnvBase,
+    });
+    const running = spawn(binary, launchCfg.finalArgv, {
+      stdio: "inherit",
+      env: launchCfg.env,
+    });
+    child = running;
+    return new Promise((resolve, reject) => {
+      let stopped = false;
+      let killTimer: NodeJS.Timeout | undefined;
+      const watch = setInterval(() => {
+        const current = store.getLease(lease.lease_id);
+        if (stopped || !current || !isRotationDue(current, Date.now())) return;
+        // A headless run ends by itself when its turn does; only unstick it.
+        if (headless && current.turn_ended_at_ms) return;
+        if (hasReported(paths, lease.lease_id)) return;
+        stopped = true;
+        running.kill("SIGTERM");
+        killTimer = setTimeout(() => running.kill("SIGKILL"), KILL_AFTER_MS);
+      }, WATCH_MS);
+      const done = (): void => {
+        clearInterval(watch);
+        clearTimeout(killTimer);
+        child = null;
+      };
+      running.on("error", (err) => {
+        done();
+        reject(err);
+      });
+      running.on("close", (code) => {
+        done();
+        resolve({ code, stopped });
+      });
+    });
+  };
+
+  // `open --cli` or `agy` picks where to start; a later move may go anywhere.
+  const task = readSessionTask(cli, forwardedArgs);
+  const maxMoves = Number(process.env.HUNGRY_AGENTS_MAX_ROLLOVERS ?? Infinity);
+  delete cleanEnvBase.HUNGRY_AGENTS_MAX_ROLLOVERS;
+  let binary = realBinary;
+  let argv = forwardedArgs;
+
+  for (let moves = 0; ; moves++) {
+    announce();
+    const { code, stopped } = await runHarness(binary, argv, task.headless);
+    if (stopped) restoreTerminal();
+
+    const latest = store.getLease(lease.lease_id) ?? lease;
+    const move =
+      !stoppedBySignal &&
+      (stopped || isQuotaSpent(latest)) &&
+      !hasReported(paths, lease.lease_id);
+    ensureFallbackHandoffOnExit(store, latest);
+
+    const finish = (exitCode: number): never => {
       store.updateLease(lease.lease_id, (l) => {
         l.state = "EXITED";
         l.ended_at_ms = Date.now();
-        l.exit_code = rolledOver ? EXIT_QUOTA_ROLLOVER : (code ?? 0);
+        l.exit_code = exitCode;
       });
-      process.exit(rolledOver ? EXIT_QUOTA_ROLLOVER : (code ?? 0));
-    } catch {
-      process.exit(code ?? 0);
+      process.exit(exitCode);
+    };
+    if (!move) finish(code ?? 0);
+    if (moves >= maxMoves) finish(EXIT_QUOTA_ROLLOVER);
+
+    const transcript = exportTranscript(config, paths, latest);
+    const handoffPath = store.handoffFilePath(lease.lease_id);
+    const prompt = rotationPrompt(task, handoffPath, transcript);
+    const left = leaveAccount(store, lease.lease_id) ?? latest;
+    log(`"${left.account_id}" is out of quota; moving this session to another account.`);
+
+    let found: ReturnType<typeof resolveUpstreamBinary> = null;
+    const { candidate } = await waitForAccount({
+      config,
+      route: () => routeWorkForTier(config, store, paths, { tier, emitScope: false }),
+      pick: (eligible) => eligible.find((c) => c.cli === left.cli),
+      heldUntil: heldAccounts(left),
+      log,
+      onWait: (recovery) =>
+        notifyParent(
+          paths,
+          lease.lease_id,
+          `Out of quota and waiting; next check at ${new Date(recovery.atMs).toISOString()}. Not finished and not hung.`,
+        ),
+    });
+    if (candidate) {
+      found = resolveUpstreamBinary(HARNESS_BINARY_NAMES[candidate.cli], paths.shimsDir);
     }
-  });
+    if (!candidate || !found) {
+      log(
+        `Cannot move this session; the handoff is at ${handoffPath}. Run "hungry-agents status" to see why.`,
+      );
+      finish(EXIT_QUOTA_ROLLOVER);
+    }
+
+    chosenAccount = config.accounts.find((a) => a.id === candidate!.account_id)!;
+    chosenModelSpec = candidate!.model_spec;
+    moveLease(store, lease.lease_id, candidate!, config.defaults.wrap_up_grace_calls);
+    notifyParent(paths, lease.lease_id, `Moved to ${chosenAccount.id} after running out of quota.`);
+    binary = found!;
+    argv = rotatedArgs(task, candidate!.cli, prompt);
+    if (transcript) cleanEnvBase.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE = transcript;
+    else delete cleanEnvBase.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE;
+  }
 }
 
 if (
