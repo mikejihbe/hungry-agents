@@ -38,6 +38,7 @@ import {
 } from "./post-spawn-validate.js";
 import { ChildIntrospectionBundle } from "./child-introspect.js";
 import { SmokeCheck, SmokeReport, SmokeRunOptions } from "./types.js";
+import { checkMcpRendering, startMcpProbe } from "./mcp.js";
 
 const HOOK_HARNESSES: HookHarness[] = ["claude", "grok", "agy", "opencode"];
 const DEFAULT_BACKENDS = ["hooks_only", "rex", "internal"] as const;
@@ -463,6 +464,7 @@ async function liveSpawnChecks(
 
         const canary = randomBytes(3).toString("hex");
         const prevCanary = process.env[CANARY_ENV];
+        const mcp = opts.validateSpawn ? startMcpProbe(paths) : null;
         try {
           if (opts.validateSpawn) process.env[CANARY_ENV] = canary;
           const res = await runSpawn(
@@ -504,6 +506,7 @@ async function liveSpawnChecks(
             for (const c of validated) {
               push(out, c);
             }
+            if (mcp && res.ok) push(out, await mcp.check(harness, backend));
           }
         } catch (err) {
           push(out, {
@@ -518,6 +521,7 @@ async function liveSpawnChecks(
                 : undefined,
           });
         } finally {
+          mcp?.stop();
           if (prevCanary === undefined) delete process.env[CANARY_ENV];
           else process.env[CANARY_ENV] = prevCanary;
         }
@@ -653,6 +657,10 @@ export async function runSmoke(
         push(checks, c);
       }
     }
+  }
+
+  for (const c of checkMcpRendering(harnesses)) {
+    push(checks, c);
   }
 
   if (live) {

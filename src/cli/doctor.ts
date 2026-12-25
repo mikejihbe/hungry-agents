@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { delimiter } from "node:path";
 import { loadConfig } from "../config/schema.js";
+import { mcpWarnings } from "../mcp/inspect.js";
 import {
   HungryPaths,
   normalizePathForComparison,
@@ -88,6 +89,18 @@ export function runDoctor(paths: HungryPaths = resolveHungryPaths()): {
       status: "fail",
       detail: err instanceof Error ? err.message : String(err),
     });
+  }
+
+  if (configLoaded) {
+    try {
+      const warnings = mcpWarnings(configLoaded.accounts, paths);
+      if (warnings.length === 0) {
+        checks.push({ name: "mcp_servers", status: "pass", detail: "No shadowed or unshared MCP servers" });
+      }
+      for (const detail of warnings) checks.push({ name: "mcp_servers", status: "warn", detail });
+    } catch (err) {
+      checks.push({ name: "mcp_servers", status: "fail", detail: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   const envPathEntries = (process.env.PATH ?? "")

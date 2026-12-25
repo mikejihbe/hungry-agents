@@ -35,7 +35,8 @@ import {
   resolveAgyMcpConfigPath,
 } from "./agy-hooks.js";
 import {
-  loadSharedMcp,
+  agyManagedPath,
+  launchMcp,
   openCodeConfigContent,
   SharedMcpServers,
   syncAgyMcp,
@@ -282,7 +283,7 @@ export function prepareSessionLaunchConfig(params: {
   // A broken shared file must not stop a session from starting.
   let sharedMcp: SharedMcpServers | null = null;
   try {
-    sharedMcp = loadSharedMcp(params.paths);
+    sharedMcp = launchMcp(params.paths, env);
   } catch (err) {
     process.stderr.write(`[hungry-agents] ${(err as Error).message}\n`);
   }
@@ -369,7 +370,7 @@ export function prepareSessionLaunchConfig(params: {
   } else if (cli === "agy") {
     ensureAgyProfileIntegration(env, bundles);
     if (sharedMcp) {
-      syncAgyMcp(sharedMcp, resolveAgyMcpConfigPath(env), join(params.paths.stateDir, "agy-shared-mcp.json"));
+      syncAgyMcp(sharedMcp, resolveAgyMcpConfigPath(env), agyManagedPath(params.paths));
     }
     if (!argvHasFlag(userArgv, ["--settings"])) {
       injectedArgs.push("--settings", buildAgySessionSettings(env));

@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
+import { loadConfig } from "../../config/schema.js";
+import { mcpStatus } from "../../mcp/inspect.js";
 import { MCP_ADD_EXAMPLES, parseMcpAdd } from "../../mcp/add-args.js";
 import { loadSharedMcp, saveSharedMcp, SharedMcpServer, sharedMcpPath } from "../../mcp/shared.js";
 import { HungryPaths } from "../../paths.js";
@@ -9,6 +11,7 @@ const HELP = `hungry-agents mcp — MCP servers shared by every agent harness
 Usage:
   hungry-agents mcp add <name> (--url <url> | -- <command...>) [--force] [--dry-run]
   hungry-agents mcp list [--json]
+  hungry-agents mcp status [--json]     What each signed-in account actually gets
   hungry-agents mcp remove <name> [--dry-run]
 
 Sessions started through hungry-agents on claude, agy, grok and opencode get
@@ -58,6 +61,29 @@ export async function tryMcpCommand(
     return true;
   }
 
+  if (verb === "status") {
+    const rows = mcpStatus(loadConfig(paths).accounts, paths);
+    if (args.includes("--json")) {
+      say(JSON.stringify(rows, null, 2));
+      return true;
+    }
+    if (rows.length === 0) say("No accounts yet. Add one with: hungry-agents login <cli> <name>");
+    const note = {
+      shared: () => "shared",
+      shadowed: (source: string) => `shadowed by its own entry in ${source}`,
+      overrides: (source: string) => `shared, hiding its own entry in ${source}`,
+      duplicate: (source: string, other: string) => `shared, also "${other}" in ${source}`,
+      unsupported: () => "not supported on this harness",
+    };
+    for (const row of rows) {
+      say(row.account);
+      for (const s of row.shared) say(`  ${s.name}\t${note[s.state](s.other?.source ?? "", s.other?.name ?? "")}`);
+      for (const o of row.own) say(`  ${o.name}\tthis account only (${o.source})`);
+      if (!row.shared.length && !row.own.length) say("  no MCP servers");
+    }
+    return true;
+  }
+
   if (verb === "add") {
     const { name, server, force, dryRun } = parseMcpAdd(args);
     const existing = servers[name];
@@ -87,5 +113,5 @@ export async function tryMcpCommand(
     return true;
   }
 
-  throw new Error(`Unknown subcommand "mcp ${verb}". Use add, list or remove.\n  hungry-agents mcp --help`);
+  throw new Error(`Unknown subcommand "mcp ${verb}". Use add, list, status or remove.\n  hungry-agents mcp --help`);
 }

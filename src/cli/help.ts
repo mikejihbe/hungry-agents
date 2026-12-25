@@ -41,7 +41,7 @@ CLI Policy & Window Configuration:
                           [--role primary|overflow] [--turn-cost <pct>] [--windows a,b] [--rm]
 
 MCP Servers (shared by every harness):
-  mcp add <name> (--url <url> | -- <command...>) | mcp list | mcp remove <name>
+  mcp add <name> (--url <url> | -- <command...>) | mcp list | mcp status | mcp remove <name>
 
 Telemetry, Scheduling & Debugging:
   status | list [--json] [--cached] [--color|--no-color]

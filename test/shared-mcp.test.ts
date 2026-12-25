@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseMcpAdd } from "../src/mcp/add-args.js";
+import { mcpStatus, mcpWarnings } from "../src/mcp/inspect.js";
+import { checkMcpRendering } from "../src/smoke/mcp.js";
 import { saveSharedMcp, syncAgyMcp, syncGrokMcp } from "../src/mcp/shared.js";
 import { resolveHungryPaths } from "../src/paths.js";
 import { isMcpAdd, mcpAddNotice } from "../src/shims/mcp-notice.js";
@@ -135,4 +137,40 @@ test("the shim prints the notice after a successful mcp add", { skip: process.pl
   });
   assert.equal(out.status, 0);
   assert.match(out.stderr, /hungry-agents mcp add a https:\/\/example\.invalid/);
+});
+
+test("status and doctor warnings name what hides what", () => {
+  const s = sandbox();
+  saveSharedMcp(s.paths, { web: { url: "https://example.invalid/mcp" } });
+  const account = (id: string, cli: HarnessId) =>
+    ({ id, cli, enabled: true, env: {}, extra_args: [], tags: [], models: {}, windows: [], collector_options: {} }) as never;
+  const accounts = [account("claude:a", "claude"), account("agy:a", "agy"), account("opencode:a", "opencode")];
+  const agyFile = join(s.root, ".gemini", "config", "mcp_config.json");
+  mkdirSync(join(agyFile, ".."), { recursive: true });
+  writeFileSync(agyFile, JSON.stringify({ mcpServers: { web: { serverUrl: "https://mine.invalid" } } }));
+  writeFileSync(join(s.root, ".claude.json"), JSON.stringify({ mcpServers: { lost: { url: "https://lost.invalid" } } }));
+  const claudeDir = join(s.paths.profilesDir, "claude__a");
+  mkdirSync(claudeDir, { recursive: true });
+  writeFileSync(join(claudeDir, ".claude.json"), JSON.stringify({ mcpServers: { other: { url: "https://example.invalid/mcp" } } }));
+
+  const rows = mcpStatus(accounts, s.paths, s.root, s.root);
+  assert.deepEqual(rows.map((r) => r.shared[0]!.state), ["duplicate", "shadowed", "shared"]);
+  const warnings = mcpWarnings(accounts, s.paths, s.root, s.root).join("\n");
+  assert.match(warnings, /hides the shared server \(agy:a\)/);
+  assert.match(warnings, /"lost" is only in .*claude:a can't see it/);
+});
+
+test("the smoke probe answers like an MCP server, and every harness config renders", () => {
+  const s = sandbox();
+  const log = join(s.root, "probe.log");
+  const out = execFileSync(process.execPath, ["dist/mcp-probe.mjs", log], {
+    input: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n',
+    encoding: "utf8",
+  });
+  assert.match(out, /smoke_probe/);
+  assert.match(readFileSync(log, "utf8"), /tools\/list/);
+  assert.deepEqual(
+    checkMcpRendering(["claude", "agy", "grok", "opencode"]).map((c) => c.severity),
+    ["pass", "pass", "pass", "pass"],
+  );
 });

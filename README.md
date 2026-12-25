@@ -227,6 +227,7 @@ hungry-agents probe --debug
 ```bash
 hungry-agents mcp add linear --url https://mcp.linear.app/mcp
 hungry-agents mcp list
+hungry-agents mcp status   # what each account gets, and what hides what
 hungry-agents mcp remove linear
 ```
 

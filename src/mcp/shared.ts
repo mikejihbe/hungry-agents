@@ -44,6 +44,20 @@ export function loadSharedMcp(paths: HungryPaths): SharedMcpServers {
   return (readJson(sharedMcpPath(paths)).mcpServers ?? {}) as SharedMcpServers;
 }
 
+/** Servers for one launch: the shared ones, plus the probe a smoke run adds. */
+export function launchMcp(paths: HungryPaths, env: NodeJS.ProcessEnv = process.env): SharedMcpServers {
+  const extra = env[MCP_EXTRA_ENV];
+  return {
+    ...loadSharedMcp(paths),
+    ...(extra ? ((readJson(extra).mcpServers ?? {}) as SharedMcpServers) : {}),
+  };
+}
+
+export const MCP_EXTRA_ENV = "HUNGRY_AGENTS_MCP_EXTRA";
+
+export const agyManagedPath = (paths: HungryPaths): string =>
+  join(paths.stateDir, "agy-shared-mcp.json");
+
 export function saveSharedMcp(paths: HungryPaths, servers: SharedMcpServers): void {
   writePrivate(sharedMcpPath(paths), JSON.stringify({ mcpServers: servers }, null, 2) + "\n");
 }
@@ -94,8 +108,8 @@ export function openCodeConfigContent(
   return JSON.stringify({ ...config, mcp: { ...mcp, servers: { ...mcp.servers, ...added } } });
 }
 
-const GROK_BEGIN = "# >>> hungry-agents mcp (generated; edit with `hungry-agents mcp`) >>>";
-const GROK_END = "# <<< hungry-agents mcp <<<";
+export const GROK_BEGIN = "# >>> hungry-agents mcp (generated; edit with `hungry-agents mcp`) >>>";
+export const GROK_END = "# <<< hungry-agents mcp <<<";
 
 const tomlString = (v: string): string => JSON.stringify(v);
 const tomlKey = (k: string): string => (/^[A-Za-z0-9_-]+$/.test(k) ? k : tomlString(k));
