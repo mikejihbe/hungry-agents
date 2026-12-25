@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { buildDefaultAccountSpec } from "../src/config/mutate.js";
 import { createEmptyConfig } from "../src/config/schema.js";
 import { resolveHungryPaths } from "../src/paths.js";
-import { accountNeedsRoutingProbeRefresh } from "../src/scheduler/probe-refresh.js";
+import {
+  accountNeedsRoutingProbeRefresh,
+  ensureFreshProbesForRouting,
+} from "../src/scheduler/probe-refresh.js";
+import { probeStampPath } from "../src/scheduler/probe-stamp.js";
 import { FsStateStore } from "../src/state/fs-store.js";
 
 describe("accountNeedsRoutingProbeRefresh", () => {
@@ -91,5 +95,35 @@ describe("accountNeedsRoutingProbeRefresh", () => {
       accountNeedsRoutingProbeRefresh(acct, cfg.defaults, store, now),
       true,
     );
+  });
+});
+
+describe("ensureFreshProbesForRouting", () => {
+  it("does not ask again within five minutes, even after a failed check", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ha-probe-gap-"));
+    const paths = resolveHungryPaths(
+      {
+        HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "cfg"),
+        HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
+        HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
+      },
+      "darwin",
+    );
+    const store = new FsStateStore(paths);
+    const cfg = createEmptyConfig();
+    const acct = buildDefaultAccountSpec({
+      cli: "claude",
+      name: "work",
+      defaults: cfg.defaults,
+      paths,
+    });
+    cfg.accounts.push(acct);
+    // No reading at all, as after a check that failed outright.
+    writeFileSync(probeStampPath(paths, acct.id), "", "utf8");
+
+    const res = await ensureFreshProbesForRouting(cfg, store, paths, {
+      maxAgeSec: 300,
+    });
+    assert.deepEqual(res, { refreshed: [], failed: [] });
   });
 });

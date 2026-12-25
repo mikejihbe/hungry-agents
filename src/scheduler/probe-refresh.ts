@@ -1,8 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { probeAndRecordAccounts } from "../collectors/index.js";
-import { HungryPaths, toSafeFileSlug } from "../paths.js";
+import { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   AccountSpec,
@@ -10,10 +9,13 @@ import {
   HarnessId,
   HungryConfig,
 } from "../types.js";
+import { probeStampPath } from "./probe-stamp.js";
 import { evaluateAccountQuota } from "./account-quota-view.js";
 import { StoreEvaluationContext } from "./evaluation-context.js";
 
 const RATE_LIMIT_PROBE_COOLDOWN_SEC = 120;
+/** A check answers for this long, whether it worked or not: more often gets us rate limited. */
+export const ROUTING_PROBE_MIN_INTERVAL_SEC = 300;
 
 function accountRecentlyRateLimited(
   account: AccountSpec,
@@ -30,6 +32,17 @@ function accountRecentlyRateLimited(
     const ageSec = Math.max(0, (nowMs - q.probed_at_ms) / 1000);
     return ageSec < RATE_LIMIT_PROBE_COOLDOWN_SEC;
   });
+}
+
+/** True if any process asked the provider about this account that recently. */
+function probeAttemptedWithin(
+  paths: HungryPaths,
+  accountId: string,
+  seconds: number,
+  nowMs: number,
+): boolean {
+  const stamp = probeStampPath(paths, accountId);
+  return existsSync(stamp) && nowMs - statSync(stamp).mtimeMs < seconds * 1000;
 }
 
 /** True when a metered account's quota is missing, failed, or older than `maxAgeSec`. */
@@ -90,6 +103,13 @@ export async function ensureFreshProbesForRouting(
       continue;
     }
     if (options.cli && account.cli !== options.cli) {
+      continue;
+    }
+    const minGapSec = Math.min(
+      options.maxAgeSec ?? config.defaults.max_probe_staleness_sec,
+      ROUTING_PROBE_MIN_INTERVAL_SEC,
+    );
+    if (probeAttemptedWithin(paths, account.id, minGapSec, nowMs)) {
       continue;
     }
     if (
@@ -164,7 +184,7 @@ export function probeInBackgroundIfStale(
   ) {
     return false;
   }
-  const marker = join(paths.stateDir, `probe-${toSafeFileSlug(account.id)}.stamp`);
+  const marker = probeStampPath(paths, account.id);
   if (existsSync(marker) && nowMs - statSync(marker).mtimeMs < 60_000) {
     return false;
   }

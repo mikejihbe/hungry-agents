@@ -70,8 +70,12 @@ function setup(used: { agy: number; claude: number }) {
   const bin = join(tmp, "bin");
   mkdirSync(bin);
   const launched = join(tmp, "launched");
-  for (const name of ["agy", "claude"]) {
-    writeFileSync(join(bin, name), `#!/bin/sh\necho ${name} >> "${launched}"\n`);
+  // Every harness CLI is faked, so the search never runs a real one.
+  for (const name of ["agy", "claude", "grok", "opencode"]) {
+    const body = ["agy", "claude"].includes(name)
+      ? `echo ${name} >> "${launched}"`
+      : "exit 1";
+    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
     chmodSync(join(bin, name), 0o755);
   }
 

@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import { probeStampPath } from "../scheduler/probe-stamp.js";
 import { applyAutoDiscoveryToAccount } from "../config/mutate.js";
 import { saveConfig } from "../config/schema.js";
 import { HungryPaths, resolveHungryPaths } from "../paths.js";
@@ -77,6 +79,7 @@ export async function probeAndRecordAccounts(
   const results = await Promise.all(
     targets.map(async (acct) => {
       const nowMs = Date.now();
+      writeFileSync(probeStampPath(paths, acct.id), String(nowMs), "utf8");
       const res = await probeSingleAccount(acct, paths, nowMs);
 
       if (res.ok) {

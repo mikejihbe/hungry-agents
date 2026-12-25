@@ -91,6 +91,7 @@ function tryExecCapture(
       env,
       encoding: "utf8",
       maxBuffer: maxBytes,
+      timeout: 30_000,
       stdio: ["ignore", "pipe", "pipe"],
     });
     return out.trim() || null;
@@ -624,7 +625,10 @@ export function locateProviderSession(
   const accounts = config.accounts.filter((a) => a.enabled);
   const probes: Array<LocatedProviderSession | null> = [];
 
-  probes.push(tryLocateOpencode(id, accounts, paths));
+  // OpenCode ids are `ses_…`, and asking it for a UUID can stall for a long time.
+  if (!AGY_CONVERSATION_ID_RE.test(id)) {
+    probes.push(tryLocateOpencode(id, accounts, paths));
+  }
   probes.push(tryLocateClaude(id, accounts, paths));
   probes.push(tryLocateGrok(id, accounts, paths));
   probes.push(tryLocateAgy(id, accounts, paths));

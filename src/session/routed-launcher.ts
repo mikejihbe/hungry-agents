@@ -8,7 +8,10 @@ import { HungryConfig } from "../types.js";
 import { HungryPaths } from "../paths.js";
 import { emitScopeWarning } from "../project/scope.js";
 import { selectAccount } from "../scheduler/engine.js";
-import { ensureFreshProbesForRouting } from "../scheduler/probe-refresh.js";
+import {
+  ensureFreshProbesForRouting,
+  ROUTING_PROBE_MIN_INTERVAL_SEC,
+} from "../scheduler/probe-refresh.js";
 import { DistBundlePaths } from "../shims/harness-artifacts.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { CapabilityTier, HarnessId } from "../types.js";
@@ -65,7 +68,7 @@ export async function routeWorkForTier(
     cli: opts.cli,
     // Launching a session needs a tighter reading than the general staleness cap.
     maxAgeSec: Math.min(
-      config.defaults.probe_interval_sec,
+      ROUTING_PROBE_MIN_INTERVAL_SEC,
       config.defaults.max_probe_staleness_sec,
     ),
   });
