@@ -64,6 +64,7 @@ export async function tryResumeSessionCommand(
     );
   }
 
+  // `--cli` picks the harness to start on, not where the session is looked for.
   const located = locateProviderSession(config, paths, sessionId, {
     cli: harnessFilter ?? undefined,
   });
@@ -151,18 +152,22 @@ export async function tryResumeSessionCommand(
     }
     if (!values.json) {
       process.stderr.write(
-        `[hungry-agents] Launching interactive ${targetCli} session (it will be asked to read the transcript)…\n`,
+        `[hungry-agents] Launching an interactive session, on ${targetCli} if it has quota (it will be asked to read the transcript)…\n`,
       );
     }
     const res = await runDispatch(
       {
         tier,
-        cli: targetCli,
+        cli: harnessFilter ?? undefined,
+        preferredCli: targetCli,
         importContextFile: importFile,
         modelOverride: keepModel
-          ? { model: keepModel, effort: located.effort }
+          ? { cli: targetCli, model: keepModel, effort: located.effort }
           : undefined,
-        preferredAccountId: located.accountId ?? undefined,
+        preferredAccountId:
+          targetCli === located.sourceCli
+            ? (located.accountId ?? undefined)
+            : undefined,
         parentLeaseId: attachTo ?? undefined,
         attachAsChild: Boolean(attachTo),
         interactiveSeed: attachTo
@@ -180,10 +185,7 @@ export async function tryResumeSessionCommand(
         last != null
           ? `last attempt: ${last.cli} account ${last.account_id}, exit ${last.exit_code}`
           : "no launch attempts recorded";
-      throw new Error(
-        `Failed to open interactive session (${detail}). ` +
-          `Expected harness "${targetCli}" — if routing picked another CLI, upgrade hungry-agents to the latest build.`,
-      );
+      throw new Error(`Failed to open interactive session (${detail}).`);
     }
   } finally {
     process.chdir(prevCwd);

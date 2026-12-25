@@ -91,6 +91,7 @@ function tryExecCapture(
       env,
       encoding: "utf8",
       maxBuffer: maxBytes,
+      timeout: 30_000,
       stdio: ["ignore", "pipe", "pipe"],
     });
     return out.trim() || null;
@@ -622,26 +623,15 @@ export function locateProviderSession(
   const id = sessionId.trim();
   if (!id) return null;
   const accounts = config.accounts.filter((a) => a.enabled);
-  const only = opts?.cli;
-
   const probes: Array<LocatedProviderSession | null> = [];
 
-  if (!only || only === "opencode") {
-    if (id.startsWith("ses_")) {
-      probes.push(tryLocateOpencode(id, accounts, paths));
-    } else {
-      probes.push(tryLocateOpencode(id, accounts, paths));
-    }
+  // OpenCode ids are `ses_…`, and asking it for a UUID can stall for a long time.
+  if (!AGY_CONVERSATION_ID_RE.test(id)) {
+    probes.push(tryLocateOpencode(id, accounts, paths));
   }
-  if (!only || only === "claude") {
-    probes.push(tryLocateClaude(id, accounts, paths));
-  }
-  if (!only || only === "grok") {
-    probes.push(tryLocateGrok(id, accounts, paths));
-  }
-  if (!only || only === "agy") {
-    probes.push(tryLocateAgy(id, accounts, paths));
-  }
+  probes.push(tryLocateClaude(id, accounts, paths));
+  probes.push(tryLocateGrok(id, accounts, paths));
+  probes.push(tryLocateAgy(id, accounts, paths));
 
   const hits = probes.filter((p): p is LocatedProviderSession => p !== null);
   if (hits.length === 0) return null;
@@ -650,7 +640,10 @@ export function locateProviderSession(
   for (const h of hits) {
     byKey.set(`${h.sourceCli}:${h.sessionId}`, h);
   }
-  const unique = [...byKey.values()];
+  let unique = [...byKey.values()];
+  // `cli` never narrows the search; it only settles an id that two harnesses share.
+  const wanted = unique.filter((u) => u.sourceCli === opts?.cli);
+  if (unique.length > 1 && wanted.length > 0) unique = wanted;
   if (unique.length > 1) {
     const detail = unique
       .map((u) => `${u.sourceCli}${u.accountId ? ` (${u.accountId})` : ""}`)
