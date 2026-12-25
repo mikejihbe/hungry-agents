@@ -32,6 +32,7 @@ import {
   HarnessId,
   resolveHarnessIdForBinaryName,
 } from "../types.js";
+import { isMcpAdd, mcpAddNotice } from "./mcp-notice.js";
 import { prepareSessionLaunchConfig } from "./profile-setup.js";
 import {
   buildPathWithoutShims,
@@ -188,7 +189,12 @@ async function runShim(): Promise<void> {
       stdio: "inherit",
       env: passEnv,
     });
-    child.on("exit", (code) => process.exit(code ?? 0));
+    child.on("exit", (code) => {
+      if (code === 0 && isMcpAdd(forwardedArgs)) {
+        process.stderr.write(mcpAddNotice(cli, forwardedArgs));
+      }
+      process.exit(code ?? 0);
+    });
     return;
   }
 
