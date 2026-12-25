@@ -222,16 +222,21 @@ hungry-agents probe --debug
 
 ## Shared MCP servers
 
-`claude mcp add` and its equivalents write to one harness and one account. Add a server here instead and every session on claude, agy, grok and opencode gets it at launch:
+Ask any agent: "add the Linear MCP". It is added for every agent and account, a browser opens once if the server needs a sign-in, and sessions have it after a restart. The agent asks your permission first.
+
+Running a harness's own `claude mcp add` (or `agy`, `grok`, `opencode`) adds the server here too, and says so. From a plain terminal that needs the shims to come first on your `PATH`.
+
+The same from the command line:
 
 ```bash
 hungry-agents mcp add linear --url https://mcp.linear.app/mcp
 hungry-agents mcp list
 hungry-agents mcp status   # what each account gets, and what hides what
+hungry-agents mcp login linear
 hungry-agents mcp remove linear
 ```
 
-Servers are kept in `mcp.json` in the hungry-agents config directory, readable only by you. Restart running sessions to pick up a change. A remote server that uses OAuth may ask you to sign in once per account. The shims remind you of this after a native `mcp add`, if they come first on your `PATH`.
+Servers follow your work and personal tags: one added from a `work` account or project reaches only `work` accounts (`--tags` overrides this), and each scope has its own sign-in. An account with no tags gets only untagged servers. Sign-ins and `mcp.json` are readable only by you. Cursor does not get shared servers.
 
 ## Inspect state or uninstall
 

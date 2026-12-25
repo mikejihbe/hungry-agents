@@ -43,6 +43,7 @@ import {
   syncGrokMcp,
   writeClaudeMcpConfig,
 } from "../mcp/shared.js";
+import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
 
 const OPENCODE_SUBCOMMANDS = new Set([
   "upgrade", "update", "uninstall", "acp", "api", "debug", "auth", "mcp",
@@ -283,7 +284,7 @@ export function prepareSessionLaunchConfig(params: {
   // A broken shared file must not stop a session from starting.
   let sharedMcp: SharedMcpServers | null = null;
   try {
-    sharedMcp = launchMcp(params.paths, env);
+    sharedMcp = launchMcp(params.paths, env, params.account.tags);
   } catch (err) {
     process.stderr.write(`[hungry-agents] ${(err as Error).message}\n`);
   }
@@ -302,7 +303,7 @@ export function prepareSessionLaunchConfig(params: {
       // Use `--allowedTools=...` single-token syntax so Commander variadic `<tools...>` never consumes positional `[prompt]`.
       injectedArgs.push(
         // Plugin-provided MCP tools are namespaced `mcp__plugin_<plugin>_<server>__`.
-        `--allowedTools=mcp__plugin_hungry-agents_hungry-agents__*,Bash(hungry-agents *)${importReadRule}`,
+        `--allowedTools=${PREAPPROVED_TOOLS.map((t) => `mcp__plugin_hungry-agents_hungry-agents__${t}`).join(",")},Bash(hungry-agents *)${importReadRule}`,
       );
     }
     if (
