@@ -110,6 +110,8 @@ export interface ShimLaunchRequest {
   leaseOutFile?: string;
   shimDepth?: number;
   attachAsChild?: boolean;
+  /** Most times the shim may move the session to another account. */
+  maxRollovers?: number;
 }
 
 export function buildShimLaunchEnv(req: ShimLaunchRequest): NodeJS.ProcessEnv {
@@ -133,6 +135,9 @@ export function buildShimLaunchEnv(req: ShimLaunchRequest): NodeJS.ProcessEnv {
   }
   if (req.importContextFile?.trim()) {
     env.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE = req.importContextFile.trim();
+  }
+  if (req.maxRollovers !== undefined) {
+    env.HUNGRY_AGENTS_MAX_ROLLOVERS = String(req.maxRollovers);
   }
   return env;
 }

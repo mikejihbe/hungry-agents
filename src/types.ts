@@ -178,6 +178,8 @@ export interface OptimisticTurnEntry {
   delta_utilization: number;
   window_ids: string[];
   est_tokens: number;
+  /** Set when the lease has since moved to another account. */
+  account_id?: string;
 }
 
 export interface LeaseRecord {
@@ -208,6 +210,12 @@ export interface LeaseRecord {
   harness_session_id?: string;
   /** Rex block the session was started in, to say which window it is. */
   rex_block?: string;
+  /** When the harness last finished a turn; cleared by any later hook. */
+  turn_ended_at_ms?: number;
+  /** Set while the session is moving or waiting for quota, holding no account. */
+  between_accounts?: boolean;
+  /** Accounts this session has moved off. */
+  left_accounts?: Array<{ account_id: string; at_ms: number }>;
 }
 
 export interface WindowEvaluation {

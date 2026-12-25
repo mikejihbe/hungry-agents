@@ -270,8 +270,8 @@ export class FsStateStore {
   ): number {
     let sum = 0;
     for (const lease of this.listAllLeases()) {
-      if (lease.account_id !== accountId) continue;
       for (const turn of lease.turns) {
+        if ((turn.account_id ?? lease.account_id) !== accountId) continue;
         if (turn.at_ms > probedAtMs && turn.window_ids.includes(windowId)) {
           sum += turn.delta_utilization;
         }
@@ -309,6 +309,7 @@ export class FsStateStore {
       .filter(
         (l) =>
           l.state !== "EXITED" &&
+          !l.between_accounts &&
           (accountId === undefined || l.account_id === accountId),
       )
       .sort((a, b) => b.started_at_ms - a.started_at_ms);
