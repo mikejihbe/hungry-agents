@@ -53,7 +53,6 @@ export interface RouteWorkOptions {
   cli?: HarnessId;
   worktreePath?: string;
   emitScope?: boolean;
-  preferredAccountId?: string;
 }
 
 export async function routeWorkForTier(
@@ -62,10 +61,8 @@ export async function routeWorkForTier(
   paths: HungryPaths,
   opts: RouteWorkOptions,
 ) {
-  const preferredAccountId = opts.preferredAccountId?.trim();
   await ensureFreshProbesForRouting(config, store, paths, {
     cli: opts.cli,
-    accountIds: preferredAccountId ? [preferredAccountId] : undefined,
     // Launching a session needs a tighter reading than the general staleness cap.
     maxAgeSec: Math.min(
       config.defaults.probe_interval_sec,
@@ -76,7 +73,6 @@ export async function routeWorkForTier(
     tier: opts.tier,
     cli: opts.cli,
     worktreePath: opts.worktreePath ?? process.cwd(),
-    preferredAccountId,
   });
   if (opts.emitScope !== false) {
     emitScopeWarning((line) => process.stderr.write(line), routing.scope_warning);

@@ -38,7 +38,7 @@ export async function runDispatch(
 }> {
   const config = loadConfig(paths);
   const store = new FsStateStore(paths);
-  if (opts.importContextFile && !opts.cli) {
+  if (opts.importContextFile && !opts.cli && !opts.preferredCli) {
     throw new Error(
       "dispatch with imported session context requires an explicit harness (--cli)",
     );
@@ -92,17 +92,23 @@ export async function runDispatch(
       cli: opts.cli,
       worktreePath: cwd,
       emitScope: attempt === 0,
-      preferredAccountId: opts.preferredAccountId,
     });
 
+    const untried = routing.candidates.filter(
+      (c) => c.eligible && !triedInBurst.has(c.account_id),
+    );
     const candidate =
-      routing.candidates.find(
-        (c) => c.eligible && !triedInBurst.has(c.account_id),
-      ) ?? routing.chosen;
+      untried.find((c) => c.account_id === opts.preferredAccountId) ??
+      untried.find((c) => c.cli === opts.preferredCli) ??
+      untried[0] ??
+      routing.chosen;
 
     if (!candidate) {
+      const reasons = routing.candidates
+        .map((c) => `\n  - ${c.account_id}: ${c.disqualify_reason ?? "ineligible"}`)
+        .join("");
       throw new Error(
-        `All eligible accounts exhausted after ${attempts.length} attempt(s) for tier "${tier}". Run "hungry-agents status" to inspect cooldowns.`,
+        `No account can take tier "${tier}" after ${attempts.length} attempt(s):${reasons || " none are configured."}`,
       );
     }
 
@@ -134,7 +140,7 @@ export async function runDispatch(
       });
     }
 
-    if (opts.modelOverride && candidate.cli === opts.cli) {
+    if (opts.modelOverride && candidate.cli === opts.modelOverride.cli) {
       const { model, effort } = opts.modelOverride;
       cliArgs = [
         "--model",

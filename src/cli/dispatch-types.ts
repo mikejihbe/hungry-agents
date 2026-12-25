@@ -12,11 +12,13 @@ export interface DispatchOptions {
   importContextFile?: string;
   interactiveSeed?: string;
   /** Run this model and effort instead of the tier's. */
-  modelOverride?: { model: string; effort?: string };
+  modelOverride?: { cli: HarnessId; model: string; effort?: string };
   /** Register the launched session under `parentLeaseId` as a child. */
   attachAsChild?: boolean;
   /** New lease is a child of this orchestration parent (see spawn --parent-lease). */
   parentLeaseId?: string;
-  /** Pin routing to this account when resuming a harness session from a known profile. */
+  /** Harness to use while it has quota; unlike `cli`, others are used when it has none. */
+  preferredCli?: HarnessId;
+  /** Account to use while it has quota, e.g. the one that owns a resumed session. */
   preferredAccountId?: string;
 }
