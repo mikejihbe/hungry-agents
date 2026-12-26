@@ -291,6 +291,19 @@ const PAGES: Record<string, Page> = {
     options: [TIER, CLI, JSON_OPT + " (always on)"],
     examples: ["pick --tier low"],
   },
+  handoff: {
+    summary: "Hand this session off to another account",
+    usage: ["handoff --summary <markdown> [--move]"],
+    options: [
+      "--summary <markdown>   What is done, what is left and the exact next step",
+      "--move                 Move when this turn ends, even below the drain watermark",
+      "Run inside a managed session. A session near its limit moves without --move.",
+    ],
+    examples: [
+      'handoff --summary "Tests pass; next: open the PR"',
+      'handoff --move --summary "Want a fresh account for the migration"',
+    ],
+  },
   handoffs: {
     summary: "List unclaimed quota-rollover handoffs",
     usage: ["handoffs [--all] [--json]"],

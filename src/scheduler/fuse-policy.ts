@@ -70,8 +70,9 @@ export function isSafeWrapUpShellCommand(
 
     if (
       tokens[0] === "hungry-agents" &&
-      tokens[1] === "agents" &&
-      (tokens[2] === "post" || tokens[2] === "send")
+      (tokens[1] === "handoff" ||
+        (tokens[1] === "agents" &&
+          (tokens[2] === "post" || tokens[2] === "send")))
     ) {
       continue;
     }
@@ -347,7 +348,7 @@ export function decidePreToolUseVerdict(params: {
       leaseState: "DRAINING",
       graceRemaining,
       maxUtilization: thresholds.maxUtil,
-      systemNotice: `[hungry-agents] Warning: ${accountId} reached drain watermark (${thresholds.summary}). Complete your current atomic edit, git add/commit or stash cleanly, call checkpoint_handoff (or write ${handoffTarget}), and end your session.`,
+      systemNotice: `[hungry-agents] Warning: ${accountId} reached drain watermark (${thresholds.summary}). Complete your current atomic edit, git add/commit or stash cleanly, call checkpoint_handoff (or write ${handoffTarget}), and end your turn: hungry-agents then moves this session to another account by itself. Do not just stop or ask the user to restart.`,
     };
   }
 
@@ -369,7 +370,7 @@ export function buildPostHookNotice(params: {
   const { accountId, handoffTarget, nextState, graceRemaining, thresholds } =
     params;
   if (nextState === "DRAINING") {
-    return `[hungry-agents] Account ${accountId} is draining (${thresholds.summary}). Wrap up current step, commit/stash, call checkpoint_handoff (or write ${handoffTarget}), and stop before 90%.`;
+    return `[hungry-agents] Account ${accountId} is draining (${thresholds.summary}). Wrap up current step, commit/stash, call checkpoint_handoff (or write ${handoffTarget}), and end your turn before 90%: hungry-agents then moves this session to another account by itself.`;
   }
   if (nextState === "WRAPPING_UP") {
     return `[hungry-agents] Account ${accountId} hit fuse watermark (${thresholds.summary}). Only git status/diff/add/commit/stash and checkpoint_handoff / ${handoffTarget} are permitted (${graceRemaining} calls left). End your turn when done; hungry-agents then moves this session to another account.`;

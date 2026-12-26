@@ -62,6 +62,7 @@ Telemetry, Scheduling & Debugging:
         [--terminal-backend hooks_only|internal|rex] [--detach] [--json]
                                          Quota-routed child session under parent lease (orchestration)
   supervise --root-lease <id>              Long-lived supervisor for a root lease (internal backend)
+  handoff --summary <md> [--move]        Hand this session off to another account
   handoffs [--all] [--json]              List unclaimed per-lease rollover handoffs
   resume [<lease-id>] [--tier <t>] [--cli <c>]
                                          Resume an unclaimed per-lease handoff

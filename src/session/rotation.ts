@@ -26,20 +26,26 @@ export function isQuotaSpent(lease: LeaseRecord): boolean {
   return lease.state === "WRAPPING_UP" || lease.state === "FUSED";
 }
 
-function checkpointed(lease: LeaseRecord): boolean {
-  const path = lease.handoff_path;
-  return (
-    lease.state === "DRAINING" &&
-    path !== null &&
-    existsSync(path) &&
-    statSync(path).mtimeMs >= lease.started_at_ms
-  );
+/**
+ * Whether this account's stint left a handoff. The file counts however it was
+ * written: agents may write it directly instead of calling checkpoint_handoff.
+ */
+export function hasFreshHandoff(lease: LeaseRecord, handoffFile: string): boolean {
+  const path = lease.handoff_path ?? handoffFile;
+  return existsSync(path) && statSync(path).mtimeMs >= lease.started_at_ms;
 }
 
 /** Whether a running harness should be stopped so the session can move. */
-export function isRotationDue(lease: LeaseRecord, nowMs: number): boolean {
+export function isRotationDue(
+  lease: LeaseRecord,
+  nowMs: number,
+  handoffFile: string,
+): boolean {
   const spent = isQuotaSpent(lease);
-  if (!spent && !checkpointed(lease)) return false;
+  const handedOff =
+    lease.move_requested === true ||
+    (lease.state === "DRAINING" && hasFreshHandoff(lease, handoffFile));
+  if (!spent && !handedOff) return false;
   const ended = lease.turn_ended_at_ms;
   if (ended) return nowMs - ended >= SETTLE_MS;
   return spent && nowMs - lease.heartbeat_at_ms >= IDLE_MS;
@@ -142,9 +148,12 @@ export function rotationPrompt(
   task: SessionTask,
   handoffPath: string | null,
   transcriptPath: string | null,
+  spent = true,
 ): string {
   const parts = [
-    "Continue this task. The session ran out of quota on its previous account and has been moved to this one.",
+    spent
+      ? "Continue this task. The session ran out of quota on its previous account and has been moved to this one."
+      : "Continue this task. The session handed off before its previous account reached the limit and has been moved to this one. If the handoff says nothing is left to do, say so and wait.",
   ];
   const original = task.args[task.promptAt];
   if (original) parts.push(`## Original task\n\n${original}`);
@@ -227,6 +236,8 @@ export function moveLease(
     l.handoff_path = null;
     l.between_accounts = false;
     delete l.turn_ended_at_ms;
+    delete l.move_requested;
+    delete l.handoff_nudged;
     delete l.notified_state;
     delete l.harness_session_id;
   });

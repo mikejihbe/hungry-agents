@@ -617,7 +617,7 @@ describe("Harness over-quota detection & quota state updates across claude, grok
       assert.equal(store.getWindowQuote(claudeAcct.id, "5h")?.utilization, 0.2);
       const updatedClaudeLease = store.getLease(claudeLease.lease_id)!;
       assert.equal(updatedClaudeLease.state, "FUSED");
-      assert.equal(isRotationDue(updatedClaudeLease, Date.now() + 4_000), true);
+      assert.equal(isRotationDue(updatedClaudeLease, Date.now() + 4_000, "/nonexistent"), true);
       // Blocked from routing, even with max_overage_usd = 200!
       assert.equal(
         selectAccount(cfg, store, { cli: "claude", tier: "high" }).chosen,

@@ -224,6 +224,10 @@ export interface LeaseRecord {
   rex_block?: string;
   /** When the harness last finished a turn; cleared by any later hook. */
   turn_ended_at_ms?: number;
+  /** The agent asked to move, whatever the quota meter says. */
+  move_requested?: boolean;
+  /** Already told once, on stopping while draining, to hand off. */
+  handoff_nudged?: boolean;
   /** Set while the session is moving or waiting for quota, holding no account. */
   between_accounts?: boolean;
   /** Something to tell the agent at the next event that can carry text. */
