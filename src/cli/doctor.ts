@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { delimiter } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { loadConfig } from "../config/schema.js";
 import { mcpWarnings } from "../mcp/inspect.js";
 import {
@@ -7,7 +7,7 @@ import {
   normalizePathForComparison,
   resolveHungryPaths,
 } from "../paths.js";
-import { resolveUpstreamBinary } from "../shims/resolve-binary.js";
+import { findOnPath, resolveUpstreamBinary } from "../shims/resolve-binary.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { anyAccountTagged, formatScopeWarning } from "../project/scope.js";
 import { resolveProjectScope } from "../project/resolve.js";
@@ -123,11 +123,28 @@ export function runDoctor(paths: HungryPaths = resolveHungryPaths()): {
       detail: `${paths.shimsDir} exists, not yet active in this shell's PATH`,
     });
   } else {
-    checks.push({
-      name: "shims_on_path",
-      status: "pass",
-      detail: `${paths.shimsDir} is on PATH at index ${shimIdx}`,
+    // Being on PATH is not enough: an earlier directory can hold the real CLI.
+    const bypassed = HARNESS_IDS.flatMap((cli) => {
+      const name = HARNESS_BINARY_NAMES[cli];
+      const found = findOnPath(name, process.env.PATH ?? "");
+      const shimmed = existsSync(join(paths.shimsDir, process.platform === "win32" ? `${name}.cmd` : name));
+      return shimmed && found && normalizePathForComparison(dirname(found)) !== shimsNorm
+        ? [`${name} (${found})`]
+        : [];
     });
+    checks.push(
+      bypassed.length === 0
+        ? {
+            name: "shims_on_path",
+            status: "pass",
+            detail: `${paths.shimsDir} is on PATH at index ${shimIdx}`,
+          }
+        : {
+            name: "shims_on_path",
+            status: "warn",
+            detail: `In this shell these skip hungry-agents: ${bypassed.join(", ")}. Run "hungry-agents install", then open a new terminal`,
+          },
+    );
   }
 
   const configuredClis = new Set(
