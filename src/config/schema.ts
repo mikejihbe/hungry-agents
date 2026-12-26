@@ -30,7 +30,9 @@ import {
   WindowKind,
   WindowPacing,
   WindowSpec,
+  PermissionMode,
 } from "../types.js";
+import { isPermissionMode } from "../harness/permissions.js";
 import { isUntaggedProjectPolicy, normalizeTagArray } from "../project/scope.js";
 import { normalizeOriginUrl } from "../project/origin.js";
 
@@ -53,6 +55,7 @@ export const DEFAULT_CONFIG_VALUES: DefaultsConfig = {
   max_cache_stickiness_bonus: 0.25,
   auto_discover_windows: true,
   allow_git_commit_no_verify: false,
+  permission_mode: "bypass",
   untagged_project_policy: "untagged_accounts_only",
   tagged_projects_require_tagged_accounts: false,
 };
@@ -179,6 +182,9 @@ function parseDefaults(raw: unknown): DefaultsConfig {
       obj.allow_git_commit_no_verify ??
         DEFAULT_CONFIG_VALUES.allow_git_commit_no_verify,
     ),
+    permission_mode:
+      parsePermissionMode(obj.permission_mode, "defaults.permission_mode") ??
+      DEFAULT_CONFIG_VALUES.permission_mode,
     untagged_project_policy: parseUntaggedProjectPolicy(
       obj.untagged_project_policy,
     ),
@@ -187,6 +193,14 @@ function parseDefaults(raw: unknown): DefaultsConfig {
         ? DEFAULT_CONFIG_VALUES.tagged_projects_require_tagged_accounts
         : Boolean(obj.tagged_projects_require_tagged_accounts),
   };
+}
+
+function parsePermissionMode(raw: unknown, ctx: string): PermissionMode | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPermissionMode(raw)) {
+    throw new ConfigValidationError(`${ctx} must be bypass or prompt`);
+  }
+  return raw;
 }
 
 function parseUntaggedProjectPolicy(raw: unknown): UntaggedProjectPolicy {
@@ -530,6 +544,7 @@ export function validateConfigObject(
       profile_dir: profileDir,
       env: envMap,
       extra_args: extraArgs,
+      permission_mode: parsePermissionMode(obj.permission_mode, `${ctx}.permission_mode`),
       windows,
       models,
     };

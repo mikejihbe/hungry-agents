@@ -80,7 +80,12 @@ export interface ProjectOriginSpec {
   tags: string[];
 }
 
+/** `bypass` runs tools without asking; `prompt` leaves the harness's own checks on. */
+export type PermissionMode = "bypass" | "prompt";
+
 export interface AccountSpec {
+  /** Overrides `defaults.permission_mode` for this account. */
+  permission_mode?: PermissionMode;
   id: string;
   cli: HarnessId;
   enabled: boolean;
@@ -121,6 +126,8 @@ export interface DefaultsConfig {
   max_cache_stickiness_bonus: number;
   auto_discover_windows: boolean;
   allow_git_commit_no_verify: boolean;
+  /** @default bypass */
+  permission_mode: PermissionMode;
   /**
    * When some accounts have tags and the project has none.
    * @default untagged_accounts_only
