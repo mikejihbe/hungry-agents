@@ -92,7 +92,7 @@ test("prepareSessionLaunchConfig avoids top-level --model on interactive opencod
     userArgv: ["--prompt", "hello"],
     paths,
   });
-  assert.deepEqual(interactiveCfg.finalArgv, ["--standalone", "--prompt", "hello"]);
+  assert.deepEqual(interactiveCfg.finalArgv, ["--auto", "--standalone", "--prompt", "hello"]);
 
   const runCfg = prepareSessionLaunchConfig({
     account: acct,
@@ -103,7 +103,7 @@ test("prepareSessionLaunchConfig avoids top-level --model on interactive opencod
     paths,
   });
   assert.deepEqual(runCfg.finalArgv, [
-    "run", "--standalone", "--model", "omlx/Qwen4-35B", "hello",
+    "run", "--auto", "--standalone", "--model", "omlx/Qwen4-35B", "hello",
   ]);
 });
 

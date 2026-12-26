@@ -44,6 +44,7 @@ import {
   syncGrokMcp,
   writeClaudeMcpConfig,
 } from "../mcp/shared.js";
+import { permissionBypassFlag } from "../harness/permissions.js";
 import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
 import {
   shareClaudeUserConfig,
@@ -302,6 +303,15 @@ export function prepareSessionLaunchConfig(params: {
     process.stderr.write(`[hungry-agents] ${(err as Error).message}\n`);
   }
 
+  const bypass = permissionBypassFlag({
+    account: params.account,
+    defaultMode: loadConfig(params.paths).defaults.permission_mode,
+    argv: [...params.account.extra_args, ...params.userArgv],
+  });
+  // Claude Code refuses to start with its flag as root.
+  const rootClaude =
+    cli === "claude" && process.getuid?.() === 0 && !params.baseEnv?.IS_SANDBOX;
+
   // An imported transcript lives outside the worktree; let claude read that one file.
   const importFile = env.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE?.trim();
   const importReadRule = importFile ? `,Read(/${importFile})` : "";
@@ -319,7 +329,12 @@ export function prepareSessionLaunchConfig(params: {
       env.HUNGRY_AGENTS_USER_CLAUDE_CONFIG_DIR = source;
       shareClaudeUserConfig(userHome, source, profileDir);
       if (!argvHasFlag([...params.account.extra_args, ...userArgv], ["--settings"])) {
-        const settings = writeClaudeSessionSettings(source, profileDir, {});
+        const settings = writeClaudeSessionSettings(
+          source,
+          profileDir,
+          // The one-time warning dialog would leave an unattended session waiting.
+          bypass && !rootClaude ? { skipDangerousModePermissionPrompt: true } : {},
+        );
         if (settings) injectedArgs.push("--settings", settings);
       }
     }
@@ -469,6 +484,20 @@ export function prepareSessionLaunchConfig(params: {
     env.HUNGRY_AGENTS_NODE = process.execPath;
     env.HUNGRY_AGENTS_OPENCODE_MODE = userArgv[0] === "run" ? "run" : "tui";
     userArgv = withPrivateOpenCodeServer(userArgv);
+  }
+
+  if (bypass) {
+    if (rootClaude) {
+      process.stderr.write(
+        "[hungry-agents] running as root, so claude keeps its permission prompts\n",
+      );
+    } else if (cli !== "opencode") {
+      injectedArgs.push(bypass);
+    } else if (userArgv[0] === "run") {
+      userArgv = ["run", bypass, ...userArgv.slice(1)];
+    } else if (!OPENCODE_SUBCOMMANDS.has(params.userArgv[0] ?? "")) {
+      userArgv = [bypass, ...userArgv];
+    }
   }
 
   return {

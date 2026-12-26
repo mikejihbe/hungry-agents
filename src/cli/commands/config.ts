@@ -1,3 +1,4 @@
+import { isPermissionMode } from "../../harness/permissions.js";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -102,6 +103,13 @@ if (subcmd === "config") {
       case "allow-no-verify":
       case "allow_git_commit_no_verify":
         d.allow_git_commit_no_verify = parseBoolValue(val, key);
+        break;
+      case "permissions":
+      case "permission_mode":
+        if (!isPermissionMode(val)) {
+          throw new Error(`${key} must be bypass or prompt`);
+        }
+        d.permission_mode = val;
         break;
       case "untagged-project-policy":
       case "untagged_project_policy":

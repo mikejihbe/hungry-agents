@@ -97,9 +97,16 @@ const PAGES: Record<string, Page> = {
       "Keys: warn-at, fuse-at, abort-at, grace-calls, default-tier, probe-interval,",
       "      max-staleness, cache-ttl, cache-bonus, auto-discover-windows,",
       "      allow-no-verify, untagged-project-policy,",
-      "      tagged-projects-require-tagged-accounts",
+      "      tagged-projects-require-tagged-accounts, permissions",
+      "permissions bypass (default): harnesses run tools without asking.",
+      "permissions prompt: each harness keeps its own checks. To set one account,",
+      "      add permission_mode = \"prompt\" to its entry in config.toml.",
     ],
-    examples: ["config set warn-at 80%", "config set untagged-project-policy allow_all"],
+    examples: [
+      "config set warn-at 80%",
+      "config set permissions prompt",
+      "config set untagged-project-policy allow_all",
+    ],
   },
   account: {
     summary: "Change one account",
