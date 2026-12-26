@@ -29,3 +29,13 @@ all four. If one can't support it yet, say which and why in the PR.
 To check this against the real CLIs, run `npm run test:smoke:matrix` from a
 managed session. Unit tests and offline smoke cannot show that a harness loaded
 our hooks.
+
+## CLI commands are usable by agents
+
+Agents run this CLI as much as people do.
+
+- Every command and subcommand has a page in `src/cli/help-pages.ts`, with
+  examples. `--help` prints it and changes nothing.
+- An error says what to run or choose next, such as listing the accounts when
+  one is not found.
+- A command that deletes something takes `--dry-run`.

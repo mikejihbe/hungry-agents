@@ -9,8 +9,8 @@ import {
   buildDefaultWindowSpec,
   parseDurationHours,
   parseFlexibleFraction,
-  resolveAccountLookup,
 } from "../../config/mutate.js";
+import { requireAccount } from "../errors.js";
 import { loadConfig, saveConfig, writeEmptyConfigIfMissing } from "../../config/schema.js";
 import { detectOpenCodeEndpoint, OpenCodeEndpoint } from "../../config/opencode-endpoint.js";
 import { normalizePathForComparison, resolveHungryPaths, toSafeFileSlug, HungryPaths } from "../../paths.js";
@@ -69,8 +69,7 @@ if (subcmd === "account") {
         `Usage: hungry-agents account set <account> [--tags work,personal] [options]`,
       );
     }
-    const acct = resolveAccountLookup(config.accounts, acctQuery);
-    if (!acct) throw new Error(`Account "${acctQuery}" not found`);
+    const acct = requireAccount(config.accounts, acctQuery);
 
     if (values.enable) acct.enabled = true;
     if (values.disable) acct.enabled = false;
@@ -144,8 +143,7 @@ if (subcmd === "account") {
         `Usage: hungry-agents account window <account> <window-id> [--duration 5h|7d] [--pacing none|corridor] [--target 90%] [--hard-limit 90%] [--burst 15%] [--rm]`,
       );
     }
-    const acct = resolveAccountLookup(config.accounts, acctQuery);
-    if (!acct) throw new Error(`Account "${acctQuery}" not found`);
+    const acct = requireAccount(config.accounts, acctQuery);
 
     if (values.rm) {
       acct.windows = acct.windows.filter((w) => w.id !== winId);
@@ -223,8 +221,7 @@ if (subcmd === "account") {
         `Usage: hungry-agents account model <account> --tier <max|high|medium|low> [--model <id>] [--effort <lvl>] [--role primary|overflow] [--rm]`,
       );
     }
-    const acct = resolveAccountLookup(config.accounts, acctQuery);
-    if (!acct) throw new Error(`Account "${acctQuery}" not found`);
+    const acct = requireAccount(config.accounts, acctQuery);
     const tier = parseTierFlag(values.tier, config.defaults.default_tier);
 
     if (values.rm) {

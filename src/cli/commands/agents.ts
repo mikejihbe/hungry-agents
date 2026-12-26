@@ -19,16 +19,11 @@ import {
 import { resolveRootLeaseId } from "../../orchestration/root-lease.js";
 import { supportsColor } from "../terminal.js";
 
-import { AGENTS_HELP, argvWantsHelp } from "../subcommand-help.js";
 
 export async function runAgentsCommand(
   paths: HungryPaths,
   argv: string[],
 ): Promise<void> {
-  if (argvWantsHelp(argv)) {
-    process.stdout.write(AGENTS_HELP);
-    return;
-  }
   const sub = argv[0];
   if (!sub) {
     throw new Error(

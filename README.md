@@ -257,3 +257,6 @@ hungry-agents uninstall
 ```
 
 Pass `--purge-state` and `--purge-profiles` to `hungry-agents uninstall` (or `hungry-agents logout <account> --purge` for a single slot) to delete local state and credentials as well.
+
+`uninstall` and `logout` take `--dry-run` to list what they would remove. Every
+command and subcommand takes `--help`, with examples.
