@@ -42,7 +42,17 @@ export function resolveUpstreamBinary(
   platform: NodeJS.Platform = process.platform,
 ): string | null {
   const cleanPath = buildPathWithoutShims(shimsDir, env.PATH ?? "", platform);
-  const searchDirs = cleanPath.split(delimiter).filter(Boolean);
+  return findOnPath(binaryName, cleanPath, env, platform);
+}
+
+/** The first executable of that name on the given PATH. */
+export function findOnPath(
+  binaryName: string,
+  envPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const searchDirs = envPath.split(delimiter).filter(Boolean);
 
   const extensions =
     platform === "win32"
