@@ -10,6 +10,7 @@ import {
   ensureClaudeOAuthFresh,
   oauthNeedsRefresh,
 } from "./claude-oauth-refresh.js";
+import { parseRetryAfterMs } from "./rate-limit.js";
 import type {
   CollectedWindowReading,
   CollectorRunResult,
@@ -393,13 +394,23 @@ export async function collectClaudeQuota(
       };
     }
     if (res.status === 429) {
+      const retryAfterMs = parseRetryAfterMs(res.headers);
+      const apiDetail = await extractAnthropicErrorDetail(res);
+      const detailSuffix = apiDetail ? `: ${apiDetail}` : "";
       return {
         account_id: account.id,
         ok: false,
         status: "rate_limited",
         latency_ms: latency,
-        error_msg: `Anthropic usage endpoint returned HTTP 429`,
+        retry_after_ms: retryAfterMs,
+        error_msg: `Anthropic usage endpoint returned HTTP 429${detailSuffix}`,
         readings: [],
+        debug_payload: {
+          token_source: source,
+          http_status: 429,
+          retry_after_ms: retryAfterMs,
+          api_detail: apiDetail,
+        },
       };
     }
     if (!res.ok) {

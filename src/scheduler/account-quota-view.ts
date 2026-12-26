@@ -1,5 +1,6 @@
 import { isOverageSpendState } from "../overage/classify.js";
 import {
+  AccountRateLimitState,
   AccountSpec,
   DefaultsConfig,
   StoredWindowQuote,
@@ -18,6 +19,10 @@ export interface AccountQuotaView {
   inOverageSpendState: boolean;
   /** True when an included_only account must not route on stale/bad probes. */
   probeFailClosed: boolean;
+  /** Non-null when the usage probe endpoint hit HTTP 429 and has not yet refreshed. */
+  rateLimit: AccountRateLimitState | null;
+  /** Epoch ms until which a direct harness over-quota signal blocks paid-overage routing. */
+  quotaExhaustedUntilMs: number | null;
 }
 
 interface WindowEligibility {
@@ -157,34 +162,62 @@ function evaluateWindowWithoutProbe(
   });
 }
 
-function evaluateWindowWithProbe(
-  spec: WindowSpec,
-  account: AccountSpec,
-  defaults: DefaultsConfig,
-  quote: StoredWindowQuote,
-  nowMs: number,
-  optimisticDelta: number,
-): WindowEvaluation {
-  const probeAgeSec = Math.max(0, (nowMs - quote.probed_at_ms) / 1000);
-  const timing = computeWindowTiming(
+function evaluateWindowWithBaseline(params: {
+  spec: WindowSpec;
+  account: AccountSpec;
+  defaults: DefaultsConfig;
+  probedAtMs: number | null;
+  probedResetsAtMs: number | null;
+  rawUtilization: number;
+  probeStatus: WindowEvaluation["probe_status"];
+  nowMs: number;
+  ctx: StoreEvaluationContext;
+  allowStaleWhileRateLimited: boolean;
+}): WindowEvaluation {
+  const {
     spec,
+    account,
+    defaults,
+    probedAtMs,
+    probedResetsAtMs,
+    rawUtilization,
+    probeStatus,
     nowMs,
-    quote.probed_at_ms,
-    quote.resets_at_ms,
-  );
+    ctx,
+    allowStaleWhileRateLimited,
+  } = params;
+  const probeAgeSec =
+    probedAtMs !== null ? Math.max(0, (nowMs - probedAtMs) / 1000) : null;
+  const timing = computeWindowTiming(spec, nowMs, probedAtMs, probedResetsAtMs);
   const corridorCeiling = computeCorridorCeiling(spec, timing.elapsedFraction);
-  const probedUtilization = timing.rolledOverSinceProbe ? 0 : quote.utilization;
+  const probedUtilization = timing.rolledOverSinceProbe ? 0 : rawUtilization;
+
+  const durationMs = spec.duration_hours * 3_600_000;
+  const windowLookbackStartMs =
+    spec.kind === "calendar"
+      ? timing.windowStartMs
+      : Math.max(0, nowMs - durationMs);
+  const sinceMs =
+    probedAtMs !== null
+      ? timing.rolledOverSinceProbe
+        ? Math.max(probedAtMs, timing.windowStartMs, windowLookbackStartMs)
+        : probedAtMs
+      : windowLookbackStartMs;
+  const optimisticDelta = ctx.optimisticDelta(account.id, spec.id, sinceMs);
   const effectiveUtilization = probedUtilization + optimisticDelta;
+
   const build = (verdict: WindowEligibility): WindowEvaluation =>
     buildWindowEvaluation(spec, timing, corridorCeiling, optimisticDelta, {
       probedUtilization,
       probeAgeSec,
-      probeStatus: quote.status,
+      probeStatus,
       ...verdict,
     });
 
   if (
     account.included_only &&
+    !allowStaleWhileRateLimited &&
+    probeAgeSec !== null &&
     probeAgeSec > defaults.max_probe_staleness_sec
   ) {
     return build({
@@ -221,46 +254,85 @@ export function evaluateAccountQuota(
     ? account.windows.filter((w) => filterWindowIds.includes(w.id))
     : account.windows;
 
-  const windows: WindowEvaluation[] = activeSpecs.map((spec) => {
-    const quote = ctx.windowQuote(account.id, spec.id);
-    const okQuote = quote && quote.status === "ok" ? quote : null;
-    const optimisticDelta = ctx.optimisticDelta(
-      account.id,
-      spec.id,
-      okQuote ? okQuote.probed_at_ms : 0,
+  const quotaFile = ctx.quotaFile(account.id);
+  const rateLimit = quotaFile?.rate_limit ?? null;
+  const accountProbeThrottled =
+    rateLimit !== null ||
+    activeSpecs.some(
+      (s) => ctx.windowQuote(account.id, s.id)?.status === "rate_limited",
     );
 
-    if (!okQuote) {
-      return evaluateWindowWithoutProbe(
+  const windows: WindowEvaluation[] = activeSpecs.map((spec) => {
+    const quote = ctx.windowQuote(account.id, spec.id);
+    if (quote && quote.status === "ok") {
+      return evaluateWindowWithBaseline({
         spec,
         account,
+        defaults,
+        probedAtMs: quote.probed_at_ms,
+        probedResetsAtMs: quote.resets_at_ms,
+        rawUtilization: quote.utilization,
+        probeStatus: "ok",
         nowMs,
-        quote,
-        optimisticDelta,
-      );
+        ctx,
+        allowStaleWhileRateLimited: accountProbeThrottled,
+      });
     }
-    return evaluateWindowWithProbe(
+
+    if (
+      accountProbeThrottled &&
+      (!quote || quote.status === "rate_limited")
+    ) {
+      // Assume prior state (or 0 if unprobed before HTTP 429) and continue estimating
+      // usage from recorded lease turns instead of failing closed.
+      const hasPriorBaseline = Boolean(
+        quote && (quote.utilization > 0 || quote.resets_at_ms !== null),
+      );
+      return evaluateWindowWithBaseline({
+        spec,
+        account,
+        defaults,
+        probedAtMs: hasPriorBaseline && quote ? quote.probed_at_ms : null,
+        probedResetsAtMs: quote?.resets_at_ms ?? null,
+        rawUtilization: quote?.utilization ?? 0,
+        probeStatus: "rate_limited",
+        nowMs,
+        ctx,
+        allowStaleWhileRateLimited: true,
+      });
+    }
+
+    const optimisticDelta = ctx.optimisticDelta(account.id, spec.id, 0);
+    return evaluateWindowWithoutProbe(
       spec,
       account,
-      defaults,
-      okQuote,
       nowMs,
+      quote,
       optimisticDelta,
     );
   });
 
   const probeFailClosed =
     account.included_only &&
-    windows.some(
-      (w) =>
-        w.probe_status !== "ok" ||
-        (w.probe_age_sec !== null &&
-          w.probe_age_sec > defaults.max_probe_staleness_sec),
-    );
+    windows.some((w) => {
+      if (w.probe_status === "ok") {
+        return (
+          !accountProbeThrottled &&
+          w.probe_age_sec !== null &&
+          w.probe_age_sec > defaults.max_probe_staleness_sec
+        );
+      }
+      if (w.probe_status === "rate_limited" && accountProbeThrottled) {
+        return false;
+      }
+      return true;
+    });
 
   return {
     windows,
     inOverageSpendState: isOverageSpendState(windows),
     probeFailClosed,
+    rateLimit,
+    quotaExhaustedUntilMs: quotaFile?.quota_exhausted_until_ms ?? null,
   };
 }

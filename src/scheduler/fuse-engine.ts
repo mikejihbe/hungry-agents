@@ -15,6 +15,7 @@ import {
   resolveLeaseStateTransition,
 } from "./fuse-policy.js";
 import { HookVerdict, NormalizedHookInput } from "./fuse-types.js";
+import { detectHarnessQuotaExhaustion } from "./quota-signal.js";
 import { HungryConfig, LeaseRecord, LeaseState } from "../types.js";
 
 export function evaluateHookEvent(
@@ -59,7 +60,7 @@ export function evaluateHookEvent(
     modelSpec?.windows ?? account.windows.map((w) => w.id);
   const handoffTarget = store.handoffFilePath(lease.lease_id);
   const overageCapUsd = accountMaxOverageUsd(account);
-  const evalCtx = new StoreEvaluationContext(store);
+  let evalCtx = new StoreEvaluationContext(store);
   const windowFilter = modelSpec?.windows;
 
   const setLeaseState = (
@@ -72,10 +73,55 @@ export function evaluateHookEvent(
         l.grace_remaining = graceRemaining;
       }
       l.heartbeat_at_ms = nowMs;
-      if (input.event === "Stop") l.turn_ended_at_ms = nowMs;
-      else delete l.turn_ended_at_ms;
+      if (input.event === "Stop" || input.event === "StopFailure") {
+        l.turn_ended_at_ms = nowMs;
+      } else {
+        delete l.turn_ended_at_ms;
+      }
     });
   };
+
+  if (input.event === "StopFailure" || input.event === "Stop") {
+    const quotaFailure = detectHarnessQuotaExhaustion({
+      account,
+      activeWindowIds: activeWinIds,
+      input,
+      nowMs,
+    });
+    if (quotaFailure) {
+      if (quotaFailure.windowIds.length > 0) {
+        store.recordHarnessQuotaExhaustion({
+          account_id: account.id,
+          window_ids: quotaFailure.windowIds,
+          resets_at_ms: quotaFailure.resetsAtMs,
+          fallback_hold_ms: quotaFailure.fallbackHoldMs,
+          error_msg: quotaFailure.summary,
+          now_ms: nowMs,
+        });
+        evalCtx = new StoreEvaluationContext(store);
+      }
+      setLeaseState("FUSED", 0);
+      return {
+        allow: false,
+        leaseState: "FUSED",
+        graceRemaining: 0,
+        maxUtilization: 1,
+        systemNotice: buildPostHookNotice({
+          accountId: account.id,
+          handoffTarget,
+          nextState: "FUSED",
+          graceRemaining: 0,
+          thresholds: {
+            maxUtil: 1,
+            triggeredHardAbort: true,
+            triggeredFuse: true,
+            triggeredWarn: true,
+            summary: quotaFailure.summary,
+          },
+        }),
+      };
+    }
+  }
 
   if (
     (input.event === "PostToolUse" || input.event === "Stop") &&

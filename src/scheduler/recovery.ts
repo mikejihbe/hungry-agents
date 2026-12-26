@@ -31,9 +31,14 @@ function windowRecovery(
     .find((a) => a.id === accountId)
     ?.windows.find((s) => s.id === w.window_id);
   const stale =
+    w.probe_status !== "rate_limited" &&
     w.probe_age_sec !== null &&
     w.probe_age_sec > config.defaults.max_probe_staleness_sec;
-  if (w.probe_status !== "ok" || stale || !spec) {
+  if (
+    (w.probe_status !== "ok" && w.probe_status !== "rate_limited") ||
+    stale ||
+    !spec
+  ) {
     return { atMs: nowMs + RETRY_MS, expected: false };
   }
 

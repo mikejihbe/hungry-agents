@@ -25,6 +25,10 @@ export interface CollectorRunResult {
   status: ProbeStatus;
   latency_ms: number;
   error_msg: string | null;
+  /** Parsed Retry-After / RateLimit-Reset duration in ms when status === "rate_limited". */
+  retry_after_ms?: number | null;
+  /** Epoch ms until which probing this account is suppressed due to rate limiting. */
+  rate_limited_until_ms?: number | null;
   extra_usage_enabled?: boolean | null;
   discovered_windows?: DiscoveredWindowMeta[];
   readings: CollectedWindowReading[];

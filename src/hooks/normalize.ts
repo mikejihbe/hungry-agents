@@ -48,6 +48,8 @@ function classifyEvent(rawEvent: string): NormalizedHookInput["event"] {
       return "PostToolUse";
     case "Stop":
       return "Stop";
+    case "StopFailure":
+      return "StopFailure";
     case "SessionStart":
       return "SessionStart";
     case "PreInvocation":
@@ -55,6 +57,59 @@ function classifyEvent(rawEvent: string): NormalizedHookInput["event"] {
     default:
       return "PreToolUse";
   }
+}
+
+function extractFailureFields(obj: Record<string, unknown>): {
+  terminationReason?: string;
+  failureError?: string;
+  failureDetails?: string;
+} {
+  const rawTerm =
+    (obj.terminationReason as string | undefined) ??
+    (obj.termination_reason as string | undefined);
+  const terminationReason =
+    typeof rawTerm === "string" && rawTerm.trim() !== ""
+      ? rawTerm.trim()
+      : undefined;
+
+  let failureError: string | undefined;
+  let failureDetails: string | undefined;
+
+  const rawErr = obj.error ?? obj.error_type ?? obj.errorType;
+  if (typeof rawErr === "string" && rawErr.trim() !== "") {
+    failureError = rawErr.trim();
+  } else if (rawErr && typeof rawErr === "object") {
+    const errObj = rawErr as {
+      type?: unknown;
+      code?: unknown;
+      name?: unknown;
+      message?: unknown;
+    };
+    const code = errObj.type ?? errObj.code ?? errObj.name;
+    if (typeof code === "string" && code.trim() !== "") {
+      failureError = code.trim();
+    }
+    if (typeof errObj.message === "string" && errObj.message.trim() !== "") {
+      failureDetails = errObj.message.trim();
+    }
+  }
+
+  const rawDetails =
+    (obj.error_details as string | undefined) ??
+    (obj.errorDetails as string | undefined) ??
+    (obj.error_message as string | undefined) ??
+    (obj.errorMessage as string | undefined);
+  if (typeof rawDetails === "string" && rawDetails.trim() !== "") {
+    failureDetails = failureDetails
+      ? `${failureDetails} — ${rawDetails.trim()}`
+      : rawDetails.trim();
+  }
+
+  return {
+    ...(terminationReason ? { terminationReason } : {}),
+    ...(failureError ? { failureError } : {}),
+    ...(failureDetails ? { failureDetails } : {}),
+  };
 }
 
 export function classifyTool(
@@ -144,6 +199,7 @@ export function parseStdinHookPayload(
     (obj.transcriptPath as string | undefined);
   const trimmedTranscript =
     typeof transcriptPath === "string" ? transcriptPath.trim() : "";
+  const failure = extractFailureFields(obj);
 
   return {
     event: classifyEvent(rawEvent),
@@ -159,6 +215,7 @@ export function parseStdinHookPayload(
     targetPath: classified.targetPath,
     transcriptPath: trimmedTranscript !== "" ? trimmedTranscript : undefined,
     stopContinued: Boolean(obj.continuationActive ?? obj.stopHookActive),
+    ...failure,
   };
 }
 
@@ -192,7 +249,7 @@ export function parseOpenCodeHookPayload(
   stdin: string,
   explicitEvent?: string,
 ): NormalizedHookInput {
-  const payload = JSON.parse(stdin || "{}") as {
+  const payload = JSON.parse(stdin || "{}") as Record<string, unknown> & {
     tool?: string;
     args?: Record<string, unknown>;
     sessionID?: string;
@@ -206,5 +263,6 @@ export function parseOpenCodeHookPayload(
       cwd: payload.cwd,
     }),
     sessionId: payload.sessionID,
+    ...extractFailureFields(payload),
   };
 }

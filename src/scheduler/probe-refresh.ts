@@ -13,7 +13,6 @@ import { probeStampPath } from "./probe-stamp.js";
 import { evaluateAccountQuota } from "./account-quota-view.js";
 import { StoreEvaluationContext } from "./evaluation-context.js";
 
-const RATE_LIMIT_PROBE_COOLDOWN_SEC = 120;
 /** A check answers for this long, whether it worked or not: more often gets us rate limited. */
 export const ROUTING_PROBE_MIN_INTERVAL_SEC = 300;
 
@@ -22,16 +21,7 @@ function accountRecentlyRateLimited(
   store: FsStateStore,
   nowMs: number,
 ): boolean {
-  const winIds =
-    account.windows.length > 0
-      ? account.windows.map((w) => w.id)
-      : ["__health__"];
-  return winIds.some((wid) => {
-    const q = store.getWindowQuote(account.id, wid);
-    if (!q || q.status !== "rate_limited") return false;
-    const ageSec = Math.max(0, (nowMs - q.probed_at_ms) / 1000);
-    return ageSec < RATE_LIMIT_PROBE_COOLDOWN_SEC;
-  });
+  return store.getActiveAccountRateLimit(account.id, nowMs) !== null;
 }
 
 /** True if any process asked the provider about this account that recently. */
@@ -73,6 +63,12 @@ export function accountNeedsRoutingProbeRefresh(
   }
 
   const ctx = new StoreEvaluationContext(store);
+  const quotaFile = ctx.quotaFile(account.id);
+  // Once a rate-limit cooldown has expired (`accountRecentlyRateLimited` is false above),
+  // we want one probe attempt to clear `rate_limit` and refresh live numbers.
+  if (quotaFile?.rate_limit) {
+    return true;
+  }
   return evaluateAccountQuota(account, defaults, ctx, nowMs).windows.some(
     (w) =>
       w.probe_status !== "ok" ||

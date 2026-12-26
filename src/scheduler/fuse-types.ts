@@ -14,6 +14,7 @@ export interface NormalizedHookInput {
     | "PostToolUse"
     | "PreInvocation"
     | "Stop"
+    | "StopFailure"
     | "SessionStart";
   leaseId: string | null;
   cwd: string;
@@ -25,6 +26,12 @@ export interface NormalizedHookInput {
   transcriptPath?: string;
   /** The turn is already running because a Stop hook continued it. */
   stopContinued?: boolean;
+  /** Executor stop reason when provided by the harness (e.g. agy "ERROR"). */
+  terminationReason?: string;
+  /** Error code or message reported on StopFailure / Stop (e.g. "rate_limit"). */
+  failureError?: string;
+  /** Detailed provider error text reported on StopFailure / Stop. */
+  failureDetails?: string;
 }
 
 export interface HookVerdict {

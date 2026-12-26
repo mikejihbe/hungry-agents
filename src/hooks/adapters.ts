@@ -54,6 +54,16 @@ export function renderHookOutcome(
   input: NormalizedHookInput,
   verdict: HookVerdict,
 ): HookIoResult {
+  if (input.event === "StopFailure") {
+    if (harness === "opencode") {
+      return jsonOutcome({ allow: verdict.allow, reason: verdict.reason });
+    }
+    if (harness === "agy") {
+      return jsonOutcome({});
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  }
+
   if (harness === "opencode") {
     return jsonOutcome({
       allow: verdict.allow,
