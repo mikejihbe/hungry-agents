@@ -1,45 +1,29 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { writeFileSync } from "node:fs";
+import { beforeEach, describe, it } from "node:test";
 import { writeExplicitHandoff } from "../src/handoff/fallback.js";
-import { HookHarness, renderHookOutcome } from "../src/hooks/adapters.js";
-import { openAgentsStore } from "../src/orchestration/db.js";
+import { type HookHarness, renderHookOutcome } from "../src/hooks/adapters.js";
 import { runManagedHookPipeline } from "../src/hooks/managed-pipeline.js";
-import { createEmptyConfig } from "../src/config/schema.js";
-import { buildDefaultAccountSpec } from "../src/config/mutate.js";
+import { withAgentsStore } from "../src/orchestration/db.js";
 import { hasReported, isRotationDue, pickRequestedMove } from "../src/session/rotation.js";
-import { resolveHungryPaths } from "../src/paths.js";
-import { FsStateStore } from "../src/state/fs-store.js";
-import { LeaseRecord } from "../src/types.js";
+import type { LeaseRecord } from "../src/types.js";
+import { mail, type Sandbox, sandbox } from "./helpers.js";
 
-let tmp: string;
-let store: FsStateStore;
+let s: Sandbox;
+let store: Sandbox["store"];
 let lease: LeaseRecord;
 
 beforeEach(() => {
-  tmp = mkdtempSync(join(tmpdir(), "ha-handoff-"));
-  store = new FsStateStore(
-    resolveHungryPaths({ HUNGRY_AGENTS_STATE_DIR: join(tmp, "state") }, process.platform, tmp),
-  );
-  lease = store.createLease({
-    account_id: "claude:a",
-    cli: "claude",
-    tier: "medium",
-    pid: process.pid,
-    worktree_path: tmp,
-    grace_remaining: 4,
-  });
+  s = sandbox();
+  store = s.store;
+  lease = s.lease("claude:a");
 });
-afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 
 const due = () => {
   const current = store.getLease(lease.lease_id)!;
   return isRotationDue(current, Date.now() + 10_000, store.handoffFilePath(lease.lease_id));
 };
-const set = (change: Partial<LeaseRecord>) =>
-  store.updateLease(lease.lease_id, (l) => Object.assign(l, change));
+const set = (change: Partial<LeaseRecord>) => store.updateLease(lease.lease_id, (l) => Object.assign(l, change));
 
 describe("proactive handoff", () => {
   it("moves a draining session whose handoff file was written by hand", () => {
@@ -65,15 +49,6 @@ describe("proactive handoff", () => {
     writeExplicitHandoff({ store, lease, summaryMarkdown: "x", move: true });
     assert.equal(due(), false);
   });
-
-  it("tells claude to keep going at Stop when there is something to say", () => {
-    const out = renderHookOutcome(
-      "claude",
-      { event: "Stop" } as never,
-      { allow: true, continueWith: "hand off" } as never,
-    );
-    assert.deepEqual(JSON.parse(out.stdout), { decision: "block", reason: "hand off" });
-  });
 });
 
 /** What each harness's Stop reply must say to keep the agent going. */
@@ -87,18 +62,12 @@ const KEEP_GOING: Record<HookHarness, string> = {
 for (const harness of Object.keys(KEEP_GOING) as HookHarness[]) {
   describe(`handoff at Stop: ${harness}`, () => {
     const stop = () => {
-      const paths = resolveHungryPaths(
-        { HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"), HUNGRY_AGENTS_DATA_DIR: join(tmp, "data") },
-        process.platform,
-        tmp,
-      );
-      const config = createEmptyConfig();
-      const account = buildDefaultAccountSpec({ cli: harness, name: "a", defaults: config.defaults, paths });
-      config.accounts.push(account);
-      set({ account_id: account.id, cli: harness });
-      const input = { event: "Stop", category: "other", cwd: tmp } as never;
+      const { id } = s.account(`${harness}:a`);
+      set({ account_id: id, cli: harness });
+      const input = { event: "Stop", category: "other", cwd: s.tmp } as never;
+      const { paths, config } = s;
       const verdict = runManagedHookPipeline({ harness, leaseId: lease.lease_id, input, paths, config, store });
-      return { paths, verdict, out: renderHookOutcome(harness, input, verdict).stdout };
+      return { verdict, out: renderHookOutcome(harness, input, verdict).stdout };
     };
 
     it("sends a draining agent back once", () => {
@@ -111,17 +80,9 @@ for (const harness of Object.keys(KEEP_GOING) as HookHarness[]) {
 
     it("leaves a child that has reported its result alone", () => {
       set({ state: "DRAINING", parent_lease_id: "parent" });
-      const paths = resolveHungryPaths({ HUNGRY_AGENTS_STATE_DIR: join(tmp, "state") }, process.platform, tmp);
-      const agents = openAgentsStore(paths);
-      agents.insertMessage({
-        root_lease_id: "parent",
-        from_lease_id: lease.lease_id,
-        to_lease_id: "parent",
-        kind: "result",
-        deliver: "hook",
-        body: "done",
-      });
-      agents.close();
+      withAgentsStore(s.paths, (agents) =>
+        agents.insertMessage(mail(lease.lease_id, "parent", "done", { kind: "result" })),
+      );
       assert.doesNotMatch(stop().verdict.continueWith ?? "", /record a handoff/);
     });
 
@@ -134,37 +95,27 @@ for (const harness of Object.keys(KEEP_GOING) as HookHarness[]) {
 
 describe("a child given more work", () => {
   it("counts as unfinished again", () => {
-    const paths = resolveHungryPaths({ HUNGRY_AGENTS_STATE_DIR: join(tmp, "state") }, process.platform, tmp);
-    const agents = openAgentsStore(paths);
-    agents.upsertSpawn({
-      spawn_id: "s1",
-      root_lease_id: "parent",
-      parent_lease_id: "parent",
-      child_lease_id: lease.lease_id,
-      spawn_seq: 1,
-      terminal_backend: "hooks_only",
-      backend_handle_json: null,
-      tail_log_path: null,
-    } as never);
-    const send = (from: string, to: string, kind: "result" | "context", at: number) =>
-      agents.insertMessage({
+    const child = lease.lease_id;
+    withAgentsStore(s.paths, (agents) =>
+      agents.upsertSpawn({
+        spawn_id: "s1",
         root_lease_id: "parent",
-        from_lease_id: from,
-        to_lease_id: to,
-        kind,
-        deliver: "hook",
-        body: "x",
-        created_at_ms: at,
-      });
-    send(lease.lease_id, "parent", "result", 1000);
-    assert.equal(hasReported(paths, lease.lease_id), true);
-    send("grandchild", lease.lease_id, "result", 2000);
-    assert.equal(hasReported(paths, lease.lease_id), true);
-    send("parent", lease.lease_id, "context", 3000);
-    assert.equal(hasReported(paths, lease.lease_id), false);
-    send(lease.lease_id, "parent", "result", 4000);
-    assert.equal(hasReported(paths, lease.lease_id), true);
-    agents.close();
+        parent_lease_id: "parent",
+        child_lease_id: child,
+        spawn_seq: 1,
+        terminal_backend: "hooks_only",
+      }),
+    );
+    const steps = [
+      [child, "parent", "result", true],
+      ["grandchild", child, "result", true],
+      ["parent", child, "context", false],
+      [child, "parent", "result", true],
+    ] as const;
+    steps.forEach(([from, to, kind, reported], i) => {
+      withAgentsStore(s.paths, (agents) => agents.insertMessage(mail(from, to, "x", { kind, created_at_ms: 1000 + i })));
+      assert.equal(hasReported(s.paths, child), reported, `after step ${i + 1}`);
+    });
   });
 });
 

@@ -30,6 +30,6 @@ describe("permissionBypassFlag", () => {
 
   it("defaults to bypass and rejects other values", () => {
     assert.equal(loadConfigFromTomlString("version = 1").defaults.permission_mode, "bypass");
-    assert.throws(() => loadConfigFromTomlString('version = 1\n[defaults]\npermission_mode = "off"'), /bypass or prompt/);
+    assert.throws(() => loadConfigFromTomlString('version = 1\n[defaults]\npermission_mode = "off"'), /must be one of bypass, prompt/);
   });
 });

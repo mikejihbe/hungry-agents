@@ -1,118 +1,72 @@
 import { existsSync, readFileSync } from "node:fs";
-import { HungryPaths } from "../paths.js";
-import { FsStateStore } from "../state/fs-store.js";
-import {
-  defaultDeliverForKind,
-  AgentsStore,
-  openAgentsStore,
-  tailLogPath,
-} from "./db.js";
+import type { HungryPaths } from "../paths.js";
+import type { FsStateStore } from "../state/fs-store.js";
+import { openAgentsStore, tailLogPath, withAgentsStore } from "./db.js";
 import { leasesOnPath, resolveRootLeaseId } from "./root-lease.js";
-import {
-  buildGlobalAgentsStatusReport,
-  buildAgentsStatusReport,
-  resolveAgentsContext,
-} from "./status.js";
-import { deliverNudgeForSpawn, recordPtyAck } from "./deliver.js";
-import { execRex, rexServerTarget } from "./terminal-backends/rex-cli.js";
-import { DeliverMode, MessageKind, RESULT_OUTCOMES, ResultOutcome } from "./types.js";
+import { buildAgentsStatusReport, buildGlobalAgentsStatusReport, resolveAgentsContext } from "./status.js";
+import { deliverNudgeForSpawn, resolveTerminalBackend } from "./terminal-backends/registry.js";
+import { parseHandle, type TerminalNudgeResult } from "./terminal-backends/types.js";
+import { type DeliverMode, type MessageKind, RESULT_OUTCOMES, type ResultOutcome } from "./types.js";
 
-export interface AgentsSendOptions {
-  to_lease_id: string;
-  body: string;
-  kind?: MessageKind;
-  deliver?: string;
-  from_lease_id?: string;
-  metadata_json?: string;
+function resolveSender(command: string, fromLeaseId: string | undefined): string {
+  const from = fromLeaseId ?? process.env.HUNGRY_AGENTS_LEASE_ID;
+  if (!from) throw new Error(`${command} requires HUNGRY_AGENTS_LEASE_ID or --from-lease`);
+  return from;
 }
 
-export interface AgentsPostOptions {
-  body: string;
-  kind?: MessageKind;
-  from_lease_id?: string;
-  outcome?: ResultOutcome;
-  spawn_id?: string;
-  metadata_json?: string;
+function rootOf(store: FsStateStore, from: string): string {
+  const root = resolveRootLeaseId(store, from);
+  if (!root) throw new Error(`Unknown sender lease "${from}"`);
+  return root;
 }
+
+const parseMetadata = (json: string | undefined): Record<string, unknown> | undefined =>
+  json ? (JSON.parse(json) as Record<string, unknown>) : undefined;
+
+/** A nudge is typed into the child's terminal when it has one; everything else waits for a hook. */
+const defaultDelivery = (kind: MessageKind): DeliverMode => (kind === "nudge" ? "pty_then_hook" : "hook");
 
 export async function runAgentsSend(
   store: FsStateStore,
   paths: HungryPaths,
-  opts: AgentsSendOptions,
-): Promise<{
-  ok: boolean;
-  message_id: string;
-  root_lease_id: string;
-  terminal_deliver?: { delivered: boolean; detail?: string };
-}> {
-  const from =
-    opts.from_lease_id ?? process.env.HUNGRY_AGENTS_LEASE_ID ?? null;
-  if (!from) {
-    throw new Error(
-      "agents send requires HUNGRY_AGENTS_LEASE_ID or --from-lease",
-    );
+  opts: {
+    to_lease_id: string;
+    body: string;
+    kind?: MessageKind;
+    deliver?: DeliverMode;
+    from_lease_id?: string;
+    metadata_json?: string;
+  },
+): Promise<{ ok: boolean; message_id: string; root_lease_id: string; terminal_deliver?: TerminalNudgeResult }> {
+  const { to_lease_id, body, kind = "context", deliver = defaultDelivery(kind) } = opts;
+  const from = resolveSender("agents send", opts.from_lease_id);
+  const root = rootOf(store, from);
+  if (!leasesOnPath(store, from, to_lease_id)) {
+    throw new Error("Recipient must be the sender's parent or child in the same orchestration tree");
   }
-  const root = resolveRootLeaseId(store, from);
-  if (!root) throw new Error(`Unknown sender lease "${from}"`);
-  if (!leasesOnPath(store, from, opts.to_lease_id)) {
-    throw new Error(
-      "Recipient must be the sender's parent or child in the same orchestration tree",
-    );
-  }
-
-  const kind = opts.kind ?? "context";
-  const deliver: DeliverMode =
-    (opts.deliver as DeliverMode | undefined) ??
-    defaultDeliverForKind(kind);
-
-  let metadata: Record<string, unknown> | undefined;
-  if (opts.metadata_json) {
-    metadata = JSON.parse(opts.metadata_json) as Record<string, unknown>;
-  }
+  const metadata = parseMetadata(opts.metadata_json);
 
   const agents = openAgentsStore(paths);
   try {
-    const row = agents.insertMessage({
+    const { id } = agents.insertMessage({
       root_lease_id: root,
       from_lease_id: from,
-      to_lease_id: opts.to_lease_id,
+      to_lease_id,
       kind,
       deliver,
-      body: opts.body,
+      body,
       metadata,
     });
-
-    let terminal_deliver: { delivered: boolean; detail?: string } | undefined;
-    if (
-      kind === "nudge" &&
-      (deliver === "pty" || deliver === "pty_then_hook")
-    ) {
-      const spawn = agents.getSpawnByChild(opts.to_lease_id);
-      if (spawn) {
-        terminal_deliver = await deliverNudgeForSpawn(paths, spawn, {
-          body: opts.body,
-          submit: true,
-        });
-        recordPtyAck(
-          agents,
-          row.id,
-          terminal_deliver.delivered,
-          terminal_deliver.detail,
-        );
-      } else {
-        terminal_deliver = {
-          delivered: false,
-          detail: "no spawn record for child; hook delivery only",
-        };
-      }
+    const sent = { ok: true, message_id: id, root_lease_id: root };
+    if (kind !== "nudge" || deliver === "hook") return sent;
+    const spawn = agents.getSpawnByChild(to_lease_id);
+    if (!spawn) {
+      const detail = "no spawn record for child; hook delivery only";
+      return { ...sent, terminal_deliver: { delivered: false, detail } };
     }
-
-    return {
-      ok: true,
-      message_id: row.id,
-      root_lease_id: root,
-      terminal_deliver,
-    };
+    const terminal_deliver = await deliverNudgeForSpawn(paths, spawn, { body, submit: true });
+    agents.insertAck(id, terminal_deliver.delivered ? "pty_injected" : "pty_failed", terminal_deliver.detail);
+    return { ...sent, terminal_deliver };
   } finally {
     agents.close();
   }
@@ -121,187 +75,94 @@ export async function runAgentsSend(
 export function runAgentsPost(
   store: FsStateStore,
   paths: HungryPaths,
-  opts: AgentsPostOptions,
+  opts: {
+    body: string;
+    kind?: MessageKind;
+    from_lease_id?: string;
+    outcome?: ResultOutcome;
+    spawn_id?: string;
+    metadata_json?: string;
+  },
 ): { ok: boolean; message_id: string; root_lease_id: string } {
-  const from =
-    opts.from_lease_id ?? process.env.HUNGRY_AGENTS_LEASE_ID ?? null;
-  if (!from) {
-    throw new Error(
-      "agents post requires HUNGRY_AGENTS_LEASE_ID or --from-lease",
-    );
+  const { body, outcome, kind = "status" } = opts;
+  const from = resolveSender("agents post", opts.from_lease_id);
+  const parent = store.getLease(from)?.parent_lease_id;
+  if (!parent) throw new Error("Current lease has no parent_lease_id; cannot post upward");
+  const root = rootOf(store, from);
+  if (kind === "result" && (!outcome || !RESULT_OUTCOMES.includes(outcome))) {
+    throw new Error(`result posts require --outcome ${RESULT_OUTCOMES.join("|")}`);
   }
-  const lease = store.getLease(from);
-  if (!lease?.parent_lease_id) {
-    throw new Error("Current lease has no parent_lease_id; cannot post upward");
-  }
-  const root = resolveRootLeaseId(store, from);
-  if (!root) throw new Error(`Unknown sender lease "${from}"`);
-
-  const kind = opts.kind ?? "status";
-  if (kind === "result") {
-    if (!opts.outcome || !RESULT_OUTCOMES.includes(opts.outcome)) {
-      throw new Error(
-        `result posts require --outcome ${RESULT_OUTCOMES.join("|")}`,
-      );
-    }
-  }
-
-  let metadata: Record<string, unknown> = {};
-  if (opts.metadata_json) {
-    metadata = JSON.parse(opts.metadata_json) as Record<string, unknown>;
-  }
-  if (opts.outcome) metadata.outcome = opts.outcome;
-
-  const agents = openAgentsStore(paths);
-  try {
-    const spawn = agents.getSpawnByChild(from);
-    if (opts.spawn_id) metadata.spawn_id = opts.spawn_id;
-    else if (spawn) metadata.spawn_id = spawn.spawn_id;
-    const row = agents.insertMessage({
+  const metadata = { ...parseMetadata(opts.metadata_json), ...(outcome ? { outcome } : {}) };
+  return withAgentsStore(paths, (agents) => {
+    const spawnId = opts.spawn_id || agents.getSpawnByChild(from)?.spawn_id;
+    const { id } = agents.insertMessage({
       root_lease_id: root,
       from_lease_id: from,
-      to_lease_id: lease.parent_lease_id,
+      to_lease_id: parent,
       kind,
-      deliver: defaultDeliverForKind(kind),
-      body: opts.body,
-      metadata,
+      deliver: defaultDelivery(kind),
+      body,
+      metadata: { ...metadata, ...(spawnId ? { spawn_id: spawnId } : {}) },
     });
-    return { ok: true, message_id: row.id, root_lease_id: root };
-  } finally {
-    agents.close();
-  }
+    return { ok: true, message_id: id, root_lease_id: root };
+  });
 }
 
 export function runAgentsStatus(
   store: FsStateStore,
   paths: HungryPaths,
-  opts: {
-    root_lease_id?: string;
-    actor_lease_id?: string;
-    all?: boolean;
-  },
+  opts: { root_lease_id?: string; actor_lease_id?: string; all?: boolean },
 ) {
-  const agents = openAgentsStore(paths);
-  try {
-    if (opts.all) {
-      return buildGlobalAgentsStatusReport({ store, paths, agents });
-    }
-    const ctx = resolveAgentsContext(
-      store,
-      opts.actor_lease_id ?? process.env.HUNGRY_AGENTS_LEASE_ID ?? null,
-      opts.root_lease_id ?? null,
-    );
-    const parentForUnread = ctx.actor_lease_id ?? ctx.root_lease_id;
-    const stream = buildAgentsStatusReport({
-      store,
-      paths,
-      agents,
-      root_lease_id: ctx.root_lease_id,
-      parent_lease_id_for_unread: parentForUnread,
-    });
-    return { scope: "root" as const, ...stream };
-  } finally {
-    agents.close();
-  }
+  return withAgentsStore(paths, (agents) => {
+    if (opts.all) return buildGlobalAgentsStatusReport({ store, paths, agents });
+    const actor = opts.actor_lease_id ?? process.env.HUNGRY_AGENTS_LEASE_ID ?? null;
+    const { root_lease_id, actor_lease_id } = resolveAgentsContext(store, actor, opts.root_lease_id ?? null);
+    const parent_lease_id_for_unread = actor_lease_id ?? root_lease_id;
+    return {
+      scope: "root" as const,
+      ...buildAgentsStatusReport({ store, paths, agents, root_lease_id, parent_lease_id_for_unread }),
+    };
+  });
 }
 
 export function runAgentsTail(
   store: FsStateStore,
   paths: HungryPaths,
   opts: { child_lease_id: string; lines?: number; root_lease_id?: string },
-): {
-  source: "tail_log" | "rex_capture" | "unavailable";
-  path: string | null;
-  text: string;
-} {
-  const child = store.getLease(opts.child_lease_id);
-  if (!child) {
-    throw new Error(`Child lease "${opts.child_lease_id}" not found`);
+): { source: "tail_log" | "rex_capture" | "unavailable"; path: string | null; text: string } {
+  const { child_lease_id: child, lines = 80 } = opts;
+  if (!store.getLease(child)) throw new Error(`Child lease "${child}" not found`);
+  const root = opts.root_lease_id ?? resolveRootLeaseId(store, child);
+  if (!root) throw new Error("Could not resolve root lease for child");
+
+  const spawn = withAgentsStore(paths, (agents) => agents.getSpawnByChild(child));
+  const path = spawn?.tail_log_path ?? tailLogPath(paths, root, child);
+  if (existsSync(path)) {
+    return { source: "tail_log", path, text: readFileSync(path, "utf8").split("\n").slice(-lines).join("\n") };
   }
-  const root =
-    opts.root_lease_id ??
-    resolveRootLeaseId(store, opts.child_lease_id) ??
-    (() => {
-      throw new Error("Could not resolve root lease for child");
-    })();
-
-  const agents = openAgentsStore(paths);
-  let path: string | null;
-  let spawnRow: ReturnType<typeof agents.getSpawnByChild> = null;
-  try {
-    spawnRow = agents.getSpawnByChild(opts.child_lease_id);
-    path =
-      spawnRow?.tail_log_path ??
-      tailLogPath(paths, root, opts.child_lease_id);
-  } finally {
-    agents.close();
+  if (spawn) {
+    const backend = resolveTerminalBackend(spawn.terminal_backend);
+    const text = backend.readTail?.(paths, parseHandle(spawn.backend_handle_json), lines);
+    if (text) return { source: "rex_capture", path: null, text };
   }
-
-  const maxLines = opts.lines ?? 80;
-
-  if (!existsSync(path)) {
-    if (spawnRow?.terminal_backend === "rex" && spawnRow.backend_handle_json) {
-      try {
-        const handle = JSON.parse(spawnRow.backend_handle_json) as {
-          block_id?: unknown;
-        };
-        const blockId =
-          typeof handle.block_id === "string" && handle.block_id.trim()
-            ? handle.block_id.trim()
-            : null;
-        if (blockId) {
-          const cap = execRex(paths, [
-            ...rexServerTarget(process.env),
-            "capture",
-            "-b",
-            blockId,
-            "--trim",
-          ]);
-          if (cap.status === 0 && cap.stdout.trim()) {
-            const lines = cap.stdout.trimEnd().split("\n");
-            const tail =
-              maxLines > 0 ? lines.slice(-maxLines).join("\n") : lines.join("\n");
-            return { source: "rex_capture", path: null, text: tail };
-          }
-        }
-      } catch {
-        // fall through to unavailable
-      }
-    }
-    return {
-      source: "unavailable",
-      path,
-      text:
-        "No supervisor tail log for this child (fallback). " +
-        "Tail is only populated when a terminal backend writes a supervisor ring log (e.g. internal add-on). Inspect children in your terminal UI otherwise.",
-    };
-  }
-
-  const raw = readFileSync(path, "utf8");
-  const lines = raw.split("\n");
-  const tail = lines.slice(-maxLines).join("\n");
-  return { source: "tail_log", path, text: tail };
+  return {
+    source: "unavailable",
+    path,
+    text:
+      "No supervisor tail log for this child (fallback). " +
+      "Tail is only populated when a terminal backend writes a supervisor ring log (e.g. internal add-on). Inspect children in your terminal UI otherwise.",
+  };
 }
 
 export function runAgentsVacuum(
   paths: HungryPaths,
-  opts: {
-    root_lease_id?: string;
-    older_than_days?: number;
-    compact?: boolean;
-  },
+  opts: { root_lease_id?: string; older_than_days?: number; compact?: boolean },
 ): { messages: number; acks: number; cutoff_ms: number; compacted: boolean } {
-  const days = opts.older_than_days ?? 90;
+  const { older_than_days: days = 90, compact = true } = opts;
   const cutoff = Date.now() - days * 24 * 3600 * 1000;
-  const agents = openAgentsStore(paths);
-  try {
-    const result = agents.vacuumOlderThan(cutoff, opts.root_lease_id);
-    const shouldCompact = opts.compact !== false;
-    if (shouldCompact && (result.messages > 0 || result.acks > 0)) {
-      agents.compactStore();
-    }
-    return { ...result, cutoff_ms: cutoff, compacted: shouldCompact };
-  } finally {
-    agents.close();
-  }
+  return withAgentsStore(paths, (agents) => {
+    const deleted = agents.vacuumOlderThan(cutoff, opts.root_lease_id);
+    if (compact && deleted.messages > 0) agents.compactStore();
+    return { ...deleted, cutoff_ms: cutoff, compacted: compact };
+  });
 }

@@ -13,8 +13,8 @@ interface ToolEvent extends SessionEvent {
   tool: string;
   input: unknown;
 }
-interface StepEvent extends SessionEvent {
-  messages: Array<{ text: string; description?: string }>;
+interface ContextEvent extends SessionEvent {
+  system: Array<{ type: "text"; text: string }>;
 }
 type Hook<E> = (name: string, callback: (event: E) => Promise<void>) => Promise<unknown>;
 
@@ -22,7 +22,7 @@ type Hook<E> = (name: string, callback: (event: E) => Promise<void>) => Promise<
 export interface OpenCodeContext {
   tool: { hook: Hook<ToolEvent> };
   session: {
-    hook: Hook<StepEvent & SessionEvent>;
+    hook: Hook<ContextEvent>;
     get: (input: { sessionID: string }) => Promise<unknown>;
     synthetic: (input: {
       sessionID: string;
@@ -84,9 +84,10 @@ async function setup(ctx: OpenCodeContext): Promise<void> {
   }
   // `opencode run` exits at idle, so there the turn has to be held open.
   const headless = process.env.HUNGRY_AGENTS_OPENCODE_MODE === "run";
-  const greeted = new Set<string>();
+  /** What each session has been told. OpenCode keeps none of it between model calls. */
+  const told = new Map<string, string[]>();
   const subagents = new Map<string, boolean>();
-  // Only the step hook can put text in front of the model.
+  // Only the context hook can put text in front of the model.
   const notices: string[] = [];
 
   /** Subagent sessions share the lease but must not take the parent's mail. */
@@ -116,16 +117,18 @@ async function setup(ctx: OpenCodeContext): Promise<void> {
   await ctx.tool.hook("execute.before", toolHook("PreToolUse"));
   await ctx.tool.hook("execute.after", toolHook("PostToolUse"));
 
-  await ctx.session.hook("experimental.step", async (e) => {
+  await ctx.session.hook("context", async (e) => {
     if (await isSubagent(e.sessionID)) return;
-    const event = greeted.has(e.sessionID) ? "PreInvocation" : "SessionStart";
-    greeted.add(e.sessionID);
+    const event = told.has(e.sessionID) ? "PreInvocation" : "SessionStart";
+    const notes = told.get(e.sessionID) ?? [];
+    told.set(e.sessionID, notes);
     const reply = await runHook(event, {
       sessionID: e.sessionID,
       cwd: process.cwd(),
     });
-    const text = [...notices.splice(0), reply.notice].filter(Boolean).join("\n\n");
-    if (text) e.messages.push({ text, description: "hungry-agents" });
+    notes.push(...notices.splice(0));
+    if (reply.notice) notes.push(reply.notice);
+    e.system.push(...notes.map((text) => ({ type: "text" as const, text })));
   });
 
   await ctx.session.hook("experimental.idle", async ({ sessionID }) => {

@@ -17,7 +17,9 @@ import { writeEmptyConfigIfMissing } from "../config/schema.js";
 import { HungryPaths, resolveHungryPaths } from "../paths.js";
 import {
   ensureHarnessPluginArtifacts,
+  readJsonObject,
   resolveDistBundlePaths,
+  writeJsonFile,
 } from "../shims/harness-artifacts.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
@@ -29,7 +31,7 @@ import {
 const FENCE_START = "# >>> hungry-agents initialize >>>";
 const FENCE_END = "# <<< hungry-agents initialize <<<";
 
-export interface InstallManifest {
+interface InstallManifest {
   installed_at: string;
   platform: NodeJS.Platform;
   shims_dir: string;
@@ -40,7 +42,7 @@ export interface InstallManifest {
   systemd_unit_dir: string | null;
 }
 
-export interface InstallOptions {
+interface InstallOptions {
   clis?: HarnessId[];
   modifyPath?: boolean;
   /** Link the skill into the home directory. Off for throwaway installs. */
@@ -112,155 +114,76 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function writeShimWrappers(
-  paths: HungryPaths,
-  clis: HarnessId[],
-  platform: NodeJS.Platform,
-): string[] {
-  const bundles = resolveDistBundlePaths();
-  mkdirSync(paths.shimsDir, { recursive: true });
-  const created: string[] = [];
-
-  for (const cli of clis) {
-    const binaryName = HARNESS_BINARY_NAMES[cli];
-    if (platform === "win32") {
-      const cmdPath = join(paths.shimsDir, `${binaryName}.cmd`);
-      const ps1Path = join(paths.shimsDir, `${binaryName}.ps1`);
-      writeFileSync(
-        cmdPath,
-        `@echo off\r\n"${bundles.nodeExecPath}" "${bundles.shimMjs}" --shim-cli ${cli} -- %*\r\n`,
-        "utf8",
-      );
-      writeFileSync(
-        ps1Path,
-        `& "${bundles.nodeExecPath}" "${bundles.shimMjs}" --shim-cli ${cli} -- @args\r\nexit $LASTEXITCODE\r\n`,
-        "utf8",
-      );
-      created.push(cmdPath, ps1Path);
-    } else {
-      const posixPath = join(paths.shimsDir, binaryName);
-      const script = `#!/bin/sh\nexec "${bundles.nodeExecPath}" "${bundles.shimMjs}" --shim-cli ${cli} -- "$@"\n`;
-      writeFileSync(posixPath, script, "utf8");
-      chmodSync(posixPath, 0o755);
-      created.push(posixPath);
-    }
-  }
-
+/** Puts a command in the shims folder that runs one of our bundles with fixed first arguments. */
+function writeWrapper(shimsDir: string, platform: NodeJS.Platform, name: string, bundle: string, args = ""): void {
+  const run = `"${resolveDistBundlePaths().nodeExecPath}" "${bundle}"${args}`;
   if (platform === "win32") {
-    const selfCmd = join(paths.shimsDir, "hungry-agents.cmd");
-    writeFileSync(
-      selfCmd,
-      `@echo off\r\n"${bundles.nodeExecPath}" "${bundles.cliMjs}" %*\r\n`,
-      "utf8",
-    );
-    created.push(selfCmd);
-  } else {
-    const selfBin = join(paths.shimsDir, "hungry-agents");
-    writeFileSync(
-      selfBin,
-      `#!/bin/sh\nexec "${bundles.nodeExecPath}" "${bundles.cliMjs}" "$@"\n`,
-      "utf8",
-    );
-    chmodSync(selfBin, 0o755);
-    created.push(selfBin);
+    writeFileSync(join(shimsDir, `${name}.cmd`), `@echo off\r\n${run} %*\r\n`, "utf8");
+    if (args) writeFileSync(join(shimsDir, `${name}.ps1`), `& ${run} @args\r\nexit $LASTEXITCODE\r\n`, "utf8");
+    return;
   }
-
-  return created;
+  const file = join(shimsDir, name);
+  writeFileSync(file, `#!/bin/sh\nexec ${run} "$@"\n`, "utf8");
+  chmodSync(file, 0o755);
 }
 
-function resolveRepoSkillDir(skillName: string): string | null {
-  const thisFile = fileURLToPath(import.meta.url);
-  const candidate = resolve(
-    join(dirname(thisFile), "..", "skills", skillName),
-  );
-  return existsSync(join(candidate, "SKILL.md")) ? candidate : null;
+function writeShimWrappers({ shimsDir }: HungryPaths, clis: HarnessId[], platform: NodeJS.Platform): void {
+  const { shimMjs, cliMjs } = resolveDistBundlePaths();
+  mkdirSync(shimsDir, { recursive: true });
+  for (const cli of clis) {
+    writeWrapper(shimsDir, platform, HARNESS_BINARY_NAMES[cli], shimMjs, ` --shim-cli ${cli} --`);
+  }
+  writeWrapper(shimsDir, platform, "hungry-agents", cliMjs);
 }
 
-function removeSkillSymlinkIfLink(
-  globalSkillsDir: string,
-  skillName: string,
-): void {
-  const linkTarget = join(globalSkillsDir, skillName);
+const SKILL = "hungry-agents";
+/** What the skill used to be called; installing and uninstalling both clean these up. */
+const LEGACY_SKILLS = ["orchestration", "quota-dispatch"];
+const skillLinkPath = (home: string, name: string) => join(home, ".agents", "skills", name);
+
+/** Only links are ours to remove; a real folder there is the user's own skill. */
+function isSymlink(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+}
+
+function installSkillLink(home: string): string | null {
+  const link = skillLinkPath(home, SKILL);
+  mkdirSync(dirname(link), { recursive: true });
+  for (const name of LEGACY_SKILLS) {
+    if (isSymlink(skillLinkPath(home, name))) unlinkSync(skillLinkPath(home, name));
+  }
+  const source = resolve(dirname(fileURLToPath(import.meta.url)), "..", "skills", SKILL);
+  if (!existsSync(join(source, "SKILL.md"))) return null;
+  if (isSymlink(link)) unlinkSync(link);
+  if (!existsSync(link)) symlinkSync(source, link, "dir");
+  return link;
+}
+
+/** Service managers complain about jobs that are already, or not yet, loaded. */
+function runQuietly(command: string, ...args: string[]): void {
   try {
-    if (lstatSync(linkTarget).isSymbolicLink()) {
-      unlinkSync(linkTarget);
-    }
+    execFileSync(command, args, { stdio: "ignore" });
   } catch {
-    // ignore
+    // nothing to do about it
   }
 }
 
-function linkRepoSkill(home: string, skillName: string): string | null {
-  const repoSkillDir = resolveRepoSkillDir(skillName);
-  if (!repoSkillDir) return null;
-  const globalSkillsDir = join(home, ".agents", "skills");
-  mkdirSync(globalSkillsDir, { recursive: true });
-  const linkTarget = join(globalSkillsDir, skillName);
-  removeSkillSymlinkIfLink(globalSkillsDir, skillName);
-  if (!existsSync(linkTarget)) {
-    symlinkSync(repoSkillDir, linkTarget, "dir");
-    return linkTarget;
-  }
-  return linkTarget;
-}
+const launchctl = (verb: "bootstrap" | "bootout", plist: string) =>
+  runQuietly("launchctl", verb, `gui/${process.getuid?.() ?? 501}`, plist);
+const systemctl = (...args: string[]) => runQuietly("systemctl", "--user", ...args);
 
-function installHungryAgentsSkillLink(home: string): string | null {
-  const globalSkillsDir = join(home, ".agents", "skills");
-  mkdirSync(globalSkillsDir, { recursive: true });
-  for (const legacy of ["quota-dispatch", "orchestration"]) {
-    removeSkillSymlinkIfLink(globalSkillsDir, legacy);
-  }
-  return linkRepoSkill(home, "hungry-agents");
-}
+const plistPath = (home: string) => join(home, "Library", "LaunchAgents", "dev.hungry-agents.poller.plist");
+const systemdUnitDir = (home: string) => join(home, ".config", "systemd", "user");
+const SYSTEMD_SERVICE = "hungry-agents-poller.service";
+const fishFile = (home: string) => join(home, ".config", "fish", "conf.d", "hungry-agents.fish");
 
-export function runInstall(
-  paths: HungryPaths = resolveHungryPaths(),
-  opts: InstallOptions = {},
-): InstallManifest {
-  const platform = opts.platform ?? process.platform;
-  const home = opts.homeDir ?? homedir();
-  const clis = opts.clis ?? [...HARNESS_IDS];
-
-  writeEmptyConfigIfMissing(paths, false);
-  new FsStateStore(paths);
-
-  const bundles = resolveDistBundlePaths();
-  ensureHarnessPluginArtifacts(paths, bundles, { install: true });
-  writeShimWrappers(paths, clis, platform);
-
-  const modifiedRcFiles: string[] = [];
-  if (opts.modifyPath !== false && platform !== "win32") {
-    for (const rc of shellRcFiles(home)) {
-      const prev = existsSync(rc) ? readFileSync(rc, "utf8") : "";
-      const next = upsertFencedBlock(prev, shimsFirstLines(paths.shimsDir));
-      if (next !== prev) writeFileSync(rc, next, "utf8");
-      modifiedRcFiles.push(rc);
-    }
-
-    const fishConfDir = join(home, ".config", "fish", "conf.d");
-    if (existsSync(join(home, ".config", "fish"))) {
-      mkdirSync(fishConfDir, { recursive: true });
-      const fishFile = join(fishConfDir, "hungry-agents.fish");
-      writeFileSync(
-        fishFile,
-        `${FENCE_START}\nfish_add_path --move --prepend "${paths.shimsDir}"\n${FENCE_END}\n`,
-        "utf8",
-      );
-      modifiedRcFiles.push(fishFile);
-    }
-  }
-
-  const skillSymlink = opts.linkSkill === false ? null : installHungryAgentsSkillLink(home);
-
-  let launchdPlist: string | null = null;
-  let systemdUnitDir: string | null = null;
-
-  if (opts.installDaemon) {
-    if (platform === "darwin") {
-      const agentsDir = join(home, "Library", "LaunchAgents");
-      mkdirSync(agentsDir, { recursive: true });
-      launchdPlist = join(agentsDir, "dev.hungry-agents.poller.plist");
-      const plistXml = `<?xml version="1.0" encoding="UTF-8"?>
+function installLaunchdDaemon(home: string, logFile: string): string {
+  const { nodeExecPath, cliMjs } = resolveDistBundlePaths();
+  const plist = plistPath(home);
+  mkdirSync(dirname(plist), { recursive: true });
+  writeFileSync(
+    plist,
+    `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -268,8 +191,8 @@ export function runInstall(
   <string>dev.hungry-agents.poller</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${bundles.nodeExecPath}</string>
-    <string>${bundles.cliMjs}</string>
+    <string>${nodeExecPath}</string>
+    <string>${cliMjs}</string>
     <string>daemon</string>
   </array>
   <key>RunAtLoad</key>
@@ -277,208 +200,136 @@ export function runInstall(
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>${paths.daemonLogFile}</string>
+  <string>${logFile}</string>
   <key>StandardErrorPath</key>
-  <string>${paths.daemonLogFile}</string>
+  <string>${logFile}</string>
 </dict>
 </plist>
-`;
-      writeFileSync(launchdPlist, plistXml, "utf8");
-      try {
-        const uid = process.getuid ? process.getuid() : 501;
-        execFileSync("launchctl", ["bootout", `gui/${uid}`, launchdPlist], {
-          stdio: "ignore",
-        });
-      } catch {
-        // ignore
-      }
-      try {
-        const uid = process.getuid ? process.getuid() : 501;
-        execFileSync("launchctl", ["bootstrap", `gui/${uid}`, launchdPlist], {
-          stdio: "ignore",
-        });
-      } catch {
-        // ignore
-      }
-    } else if (platform === "linux") {
-      systemdUnitDir = join(home, ".config", "systemd", "user");
-      mkdirSync(systemdUnitDir, { recursive: true });
-      writeFileSync(
-        join(systemdUnitDir, "hungry-agents-poller.service"),
-        `[Unit]\nDescription=hungry-agents quota poller\n\n[Service]\nExecStart="${bundles.nodeExecPath}" "${bundles.cliMjs}" daemon\nRestart=always\nRestartSec=15\n\n[Install]\nWantedBy=default.target\n`,
-        "utf8",
-      );
-      try {
-        execFileSync("systemctl", ["--user", "daemon-reload"], {
-          stdio: "ignore",
-        });
-        execFileSync(
-          "systemctl",
-          ["--user", "enable", "--now", "hungry-agents-poller.service"],
-          { stdio: "ignore" },
-        );
-      } catch {
-        // ignore
-      }
-    }
-  }
+`,
+    "utf8",
+  );
+  launchctl("bootout", plist);
+  launchctl("bootstrap", plist);
+  return plist;
+}
 
+function installSystemdDaemon(home: string): string {
+  const { nodeExecPath, cliMjs } = resolveDistBundlePaths();
+  const dir = systemdUnitDir(home);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, SYSTEMD_SERVICE),
+    `[Unit]
+Description=hungry-agents quota poller
+
+[Service]
+ExecStart="${nodeExecPath}" "${cliMjs}" daemon
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target
+`,
+    "utf8",
+  );
+  systemctl("daemon-reload");
+  systemctl("enable", "--now", SYSTEMD_SERVICE);
+  return dir;
+}
+
+/** Puts the shims first on PATH in every shell; returns the files that do it. */
+function putShimsOnPath(home: string, shimsDir: string): string[] {
+  const files = shellRcFiles(home);
+  for (const rc of files) {
+    const before = existsSync(rc) ? readFileSync(rc, "utf8") : "";
+    const after = upsertFencedBlock(before, shimsFirstLines(shimsDir));
+    if (after !== before) writeFileSync(rc, after, "utf8");
+  }
+  if (!existsSync(join(home, ".config", "fish"))) return files;
+  const fish = fishFile(home);
+  mkdirSync(dirname(fish), { recursive: true });
+  writeFileSync(fish, upsertFencedBlock("", [`fish_add_path --move --prepend "${shimsDir}"`]), "utf8");
+  return [...files, fish];
+}
+
+export function runInstall(paths: HungryPaths = resolveHungryPaths(), opts: InstallOptions = {}): InstallManifest {
+  const { platform = process.platform, homeDir: home = homedir(), clis = [...HARNESS_IDS] } = opts;
+  writeEmptyConfigIfMissing(paths, false);
+  new FsStateStore(paths);
+  ensureHarnessPluginArtifacts(paths, { install: true });
+  writeShimWrappers(paths, clis, platform);
   const manifest: InstallManifest = {
     installed_at: new Date().toISOString(),
     platform,
     shims_dir: paths.shimsDir,
     shimmed_clis: clis,
-    modified_rc_files: modifiedRcFiles,
-    skill_symlink: skillSymlink,
-    launchd_plist: launchdPlist,
-    systemd_unit_dir: systemdUnitDir,
+    modified_rc_files:
+      opts.modifyPath !== false && platform !== "win32" ? putShimsOnPath(home, paths.shimsDir) : [],
+    skill_symlink: opts.linkSkill === false ? null : installSkillLink(home),
+    launchd_plist:
+      opts.installDaemon && platform === "darwin" ? installLaunchdDaemon(home, paths.daemonLogFile) : null,
+    systemd_unit_dir: opts.installDaemon && platform === "linux" ? installSystemdDaemon(home) : null,
   };
-
-  mkdirSync(dirname(paths.installManifestFile), { recursive: true });
-  writeFileSync(
-    paths.installManifestFile,
-    JSON.stringify(manifest, null, 2),
-    "utf8",
-  );
+  writeJsonFile(paths.installManifestFile, manifest);
   return manifest;
-}
-
-export interface UninstallOptions {
-  purgeState?: boolean;
-  purgeProfiles?: boolean;
-  /** Report what would be removed without touching anything. */
-  dryRun?: boolean;
-  homeDir?: string;
-  platform?: NodeJS.Platform;
 }
 
 export function runUninstall(
   paths: HungryPaths = resolveHungryPaths(),
-  opts: UninstallOptions = {},
+  opts: {
+    purgeState?: boolean;
+    purgeProfiles?: boolean;
+    /** Report what would be removed without touching anything. */
+    dryRun?: boolean;
+    homeDir?: string;
+  } = {},
 ): { removed: string[]; preserved: string[] } {
   const home = opts.homeDir ?? homedir();
+  const manifest = readJsonObject(paths.installManifestFile) as Partial<InstallManifest>;
   const removed: string[] = [];
-  const preserved: string[] = [];
   /** Every change goes through here, so a dry run cannot make one. */
-  const act = (change: () => void) => {
-    if (!opts.dryRun) change();
+  const change = (what: string, apply: () => void) => {
+    if (!opts.dryRun) apply();
+    removed.push(what);
+  };
+  const removeIfPresent = (path: string, before: () => void = () => {}) => {
+    if (!existsSync(path)) return;
+    change(path, () => {
+      before();
+      rmSync(path, { recursive: true, force: true });
+    });
   };
 
-  let manifest: InstallManifest | null = null;
-  if (existsSync(paths.installManifestFile)) {
-    try {
-      manifest = JSON.parse(
-        readFileSync(paths.installManifestFile, "utf8"),
-      ) as InstallManifest;
-    } catch {
-      manifest = null;
-    }
-  }
-
-  const plistPath =
-    manifest?.launchd_plist ??
-    join(home, "Library", "LaunchAgents", "dev.hungry-agents.poller.plist");
-  if (existsSync(plistPath)) {
-    act(() => {
-      try {
-        const uid = process.getuid ? process.getuid() : 501;
-        execFileSync("launchctl", ["bootout", `gui/${uid}`, plistPath], {
-          stdio: "ignore",
-        });
-      } catch {
-        // ignore
-      }
-      rmSync(plistPath, { force: true });
-    });
-    removed.push(plistPath);
-  }
-
-  const systemdService = join(
-    manifest?.systemd_unit_dir ?? join(home, ".config", "systemd", "user"),
-    "hungry-agents-poller.service",
+  const plist = manifest.launchd_plist ?? plistPath(home);
+  removeIfPresent(plist, () => launchctl("bootout", plist));
+  removeIfPresent(join(manifest.systemd_unit_dir ?? systemdUnitDir(home), SYSTEMD_SERVICE), () =>
+    systemctl("disable", "--now", SYSTEMD_SERVICE),
   );
-  if (existsSync(systemdService)) {
-    act(() => {
-      try {
-        execFileSync(
-          "systemctl",
-          ["--user", "disable", "--now", "hungry-agents-poller.service"],
-          { stdio: "ignore" },
-        );
-      } catch {
-        // ignore
-      }
-      rmSync(systemdService, { force: true });
-    });
-    removed.push(systemdService);
+
+  for (const rc of new Set([...(manifest.modified_rc_files ?? []), ...shellRcFiles(home), fishFile(home)])) {
+    const before = existsSync(rc) ? readFileSync(rc, "utf8") : "";
+    const after = removeFencedBlock(before);
+    if (after === before) continue;
+    const isOurFile = rc.endsWith("hungry-agents.fish") && after.trim() === "";
+    change(`PATH block in ${rc}`, () => (isOurFile ? rmSync(rc, { force: true }) : writeFileSync(rc, after, "utf8")));
   }
 
-  const rcCandidates = new Set<string>([
-    ...(manifest?.modified_rc_files ?? []),
-    ...shellRcFiles(home),
-    join(home, ".config", "fish", "conf.d", "hungry-agents.fish"),
-  ]);
-  for (const rc of rcCandidates) {
-    if (!existsSync(rc)) continue;
-    const prev = readFileSync(rc, "utf8");
-    const next = removeFencedBlock(prev);
-    if (next !== prev) {
-      if (rc.endsWith("hungry-agents.fish") && next.trim() === "") {
-        act(() => rmSync(rc, { force: true }));
-      } else {
-        act(() => writeFileSync(rc, next, "utf8"));
-      }
-      removed.push(`PATH block in ${rc}`);
-    }
+  removeIfPresent(paths.shimsDir);
+  removeIfPresent(paths.pluginsDir);
+  for (const link of [
+    manifest.skill_symlink ?? skillLinkPath(home, SKILL),
+    ...LEGACY_SKILLS.map((name) => skillLinkPath(home, name)),
+  ]) {
+    if (isSymlink(link)) change(link, () => unlinkSync(link));
   }
+  removeIfPresent(paths.installManifestFile);
+  if (opts.purgeState) removeIfPresent(paths.stateDir);
+  if (opts.purgeProfiles) removeIfPresent(paths.profilesDir);
 
-  if (existsSync(paths.shimsDir)) {
-    act(() => rmSync(paths.shimsDir, { recursive: true, force: true }));
-    removed.push(paths.shimsDir);
-  }
-  if (existsSync(paths.pluginsDir)) {
-    act(() => rmSync(paths.pluginsDir, { recursive: true, force: true }));
-    removed.push(paths.pluginsDir);
-  }
-
-  for (const skillName of ["hungry-agents", "orchestration", "quota-dispatch"]) {
-    const skillLink =
-      skillName === "hungry-agents"
-        ? (manifest?.skill_symlink ??
-          join(home, ".agents", "skills", "hungry-agents"))
-        : join(home, ".agents", "skills", skillName);
-    try {
-      if (lstatSync(skillLink).isSymbolicLink()) {
-        act(() => unlinkSync(skillLink));
-        removed.push(skillLink);
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  if (existsSync(paths.installManifestFile)) {
-    act(() => rmSync(paths.installManifestFile, { force: true }));
-    removed.push(paths.installManifestFile);
-  }
-
-  if (opts.purgeState && existsSync(paths.stateDir)) {
-    act(() => rmSync(paths.stateDir, { recursive: true, force: true }));
-    removed.push(paths.stateDir);
-  } else if (existsSync(paths.stateDir)) {
-    preserved.push(paths.stateDir);
-  }
-
-  if (opts.purgeProfiles && existsSync(paths.profilesDir)) {
-    act(() => rmSync(paths.profilesDir, { recursive: true, force: true }));
-    removed.push(paths.profilesDir);
-  } else if (existsSync(paths.profilesDir)) {
-    preserved.push(paths.profilesDir);
-  }
-
-  if (existsSync(paths.configFile)) {
-    preserved.push(paths.configFile);
-  }
-
+  const preserved = [
+    ...(opts.purgeState ? [] : [paths.stateDir]),
+    ...(opts.purgeProfiles ? [] : [paths.profilesDir]),
+    paths.configFile,
+  ].filter((path) => existsSync(path));
   return { removed, preserved };
 }

@@ -1,259 +1,129 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, it } from "node:test";
 import { parseAnthropicUsageBody } from "../src/collectors/claude.js";
-import {
-  applyAutoDiscoveryToAccount,
-  buildDefaultAccountSpec,
-} from "../src/config/mutate.js";
-import { createEmptyConfig } from "../src/config/schema.js";
-import { resolveHungryPaths } from "../src/paths.js";
-import { selectAccount } from "../src/scheduler/engine.js";
-import { FsStateStore } from "../src/state/fs-store.js";
+import type { CollectorRunResult } from "../src/collectors/types.js";
+import { applyAutoDiscoveryToAccount } from "../src/config/mutate.js";
+import { recordOverageTurnUsd } from "../src/overage/ledger.js";
+import { type Sandbox, sandbox } from "./helpers.js";
 
-function withTempStore(fn: (store: FsStateStore) => void): void {
-  const tmp = mkdtempSync(join(tmpdir(), "ha-sched-"));
-  try {
-    const paths = resolveHungryPaths(
-      {
-        HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "cfg"),
-        HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
-        HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
-      },
-      "darwin",
-      tmp,
-    );
-    fn(new FsStateStore(paths));
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-}
+const probed = (account_id: string, more: Partial<CollectorRunResult>): CollectorRunResult => ({
+  account_id,
+  ok: true,
+  status: "ok",
+  latency_ms: 40,
+  error_msg: null,
+  extra_usage_enabled: true,
+  discovered_windows: [],
+  readings: [],
+  ...more,
+});
 
 describe("Scheduler Engine (FsStateStore + Auto-Discovery + Cache TTL Stickiness)", () => {
-  it("auto-discovers Claude Fable sub-window and extra_usage overage protection on probe (Feature #1)", () => {
-    const cfg = createEmptyConfig();
-    const acct = buildDefaultAccountSpec({
-      cli: "claude",
-      name: "work",
-      defaults: cfg.defaults,
-    });
-    assert.equal(acct.id, "claude:work");
-    assert.equal(acct.included_only, false);
-
+  it("auto-discovers Claude Fable sub-window and extra_usage overage protection on probe", () => {
+    const { account, config } = sandbox();
+    const work = account("claude:work");
+    assert.equal(work.included_only, false);
+    const resets_at = "2026-12-09T00:00:00Z";
     const parsed = parseAnthropicUsageBody(
       {
         five_hour: { utilization: 22.5, resets_at: "2026-12-04T05:00:00Z" },
-        seven_day: { utilization: 31.0, resets_at: "2026-12-09T00:00:00Z" },
-        seven_day_fable: { utilization: 40.0, resets_at: "2026-12-09T00:00:00Z" },
+        seven_day: { utilization: 31.0, resets_at },
+        seven_day_fable: { utilization: 40.0, resets_at },
         seven_day_sonnet: null,
         extra_usage: { is_enabled: true, utilization: 0 },
       },
-      acct,
+      work,
     );
-
-    const disc = applyAutoDiscoveryToAccount({
-      account: acct,
-      probeResult: {
-        account_id: acct.id,
-        ok: true,
-        status: "ok",
-        latency_ms: 40,
-        error_msg: null,
+    const { changed } = applyAutoDiscoveryToAccount({
+      account: work,
+      probeResult: probed(work.id, {
         extra_usage_enabled: parsed.extraUsageEnabled,
         discovered_windows: parsed.discovered,
         readings: parsed.readings,
-      },
-      defaults: cfg.defaults,
+      }),
+      defaults: config.defaults,
     });
-
-    assert.equal(disc.changed, true);
-    assert.equal(acct.included_only, true); // auto-detected extra_usage.is_enabled!
-    assert.ok(acct.windows.some((w) => w.id === "7d-fable"));
-    assert.ok(acct.windows.every((w) => w.hard_limit === 0.90));
-    assert.deepEqual(acct.models.max?.windows, ["5h", "7d", "7d-fable"]);
+    assert.equal(changed, true);
+    assert.equal(work.included_only, true, "extra usage is on, so only included quota may be used");
+    assert.ok(work.windows.some((w) => w.id === "7d-fable"));
+    assert.ok(work.windows.every((w) => w.hard_limit === 0.9));
+    assert.deepEqual(work.models.max?.windows, ["5h", "7d", "7d-fable"]);
   });
 
-  it("applies warm prompt-cache stickiness within 5m TTL and drops it to 0 once cache expires (Feature #3)", () => {
-    withTempStore((store) => {
-      const cfg = createEmptyConfig();
-      const work = buildDefaultAccountSpec({
-        cli: "claude",
-        name: "work",
-        includedOnly: true,
-        defaults: cfg.defaults,
-        paths: store.paths,
-      });
-      const personal = buildDefaultAccountSpec({
-        cli: "claude",
-        name: "personal",
-        defaults: cfg.defaults,
-        paths: store.paths,
-      });
-      cfg.accounts.push(work, personal);
+  it("does not clobber included_only=false during auto-discovery when max_overage_usd is configured", () => {
+    const { account, config } = sandbox();
+    const work = account("claude:work", { max_overage_usd: 200 });
+    const probeResult = probed(work.id, {});
+    assert.equal(applyAutoDiscoveryToAccount({ account: work, probeResult, defaults: config.defaults }).changed, false);
+    assert.equal(work.included_only, false);
+  });
 
-      const now = Date.parse("2026-12-03T12:00:00Z");
-      const midWeek = now + 84 * 3600_000;
+  it("applies warm prompt-cache stickiness within 5m TTL and drops it to 0 once cache expires", () => {
+    const s = sandbox();
+    s.account("claude:work", { included_only: true });
+    s.account("claude:personal");
+    const now = Date.parse("2026-12-03T12:00:00Z");
+    // Personal resets sooner, so it wins unless work's cache is warm.
+    s.quota("claude:work", { "5h": [0.4, 3], "7d": [0.25, 84] }, { now, ageMs: 10_000 });
+    s.quota("claude:personal", { "5h": [0.4, 2], "7d": [0.25, 84] }, { now, ageMs: 10_000 });
 
-      // Personal resets slightly sooner (2h vs 3h), so without warm cache `claude:personal` wins
-      store.recordAccountQuotes("claude:work", [
-        {
-          account_id: "claude:work",
-          window_id: "5h",
-          probed_at_ms: now - 10_000,
-          utilization: 0.40,
-          resets_at_ms: now + 3 * 3600_000,
-          status: "ok",
-          latency_ms: 10,
-        },
-        {
-          account_id: "claude:work",
-          window_id: "7d",
-          probed_at_ms: now - 10_000,
-          utilization: 0.25,
-          resets_at_ms: midWeek,
-          status: "ok",
-          latency_ms: 10,
-        },
-      ]);
-      store.recordAccountQuotes("claude:personal", [
-        {
-          account_id: "claude:personal",
-          window_id: "5h",
-          probed_at_ms: now - 10_000,
-          utilization: 0.40,
-          resets_at_ms: now + 2 * 3600_000,
-          status: "ok",
-          latency_ms: 10,
-        },
-        {
-          account_id: "claude:personal",
-          window_id: "7d",
-          probed_at_ms: now - 10_000,
-          utilization: 0.25,
-          resets_at_ms: midWeek,
-          status: "ok",
-          latency_ms: 10,
-        },
-      ]);
-
-      // Create a hot 75k-token session on `claude:work` active 30 seconds ago in /repo/a
-      const lease = store.createLease({
-        account_id: "claude:work",
-        cli: "claude",
-        tier: "high",
-        pid: process.pid,
-        worktree_path: "/repo/a",
-        grace_remaining: 4,
-        now_ms: now - 60_000,
-      });
-      store.recordOptimisticTurnOnLease({
-        lease_id: lease.lease_id,
-        window_ids: ["5h", "7d"],
-        delta_utilization: 0.002,
-        est_tokens: 75_000,
-        now_ms: now - 30_000,
-      });
-
-      // 1. At `now` (30s idle < 300s TTL): warm 75k cache keeps /repo/a on `claude:work`!
-      const hotPick = selectAccount(cfg, store, {
-        cli: "claude",
-        tier: "high",
-        worktreePath: "/repo/a",
-        nowMs: now,
-      });
-      assert.equal(hotPick.chosen?.account_id, "claude:work");
-      assert.ok((hotPick.chosen?.cache_stickiness_bonus ?? 0) > 0.15);
-
-      // 2. 6 minutes later (`now + 360s` > 300s cache TTL): prompt cache is cold -> switches to faster-expiring `claude:personal`!
-      const coldPick = selectAccount(cfg, store, {
-        cli: "claude",
-        tier: "high",
-        worktreePath: "/repo/a",
-        nowMs: now + 360_000,
-      });
-      assert.equal(coldPick.chosen?.account_id, "claude:personal");
-      const workCold = coldPick.candidates.find(
-        (c) => c.account_id === "claude:work",
-      )!;
-      assert.equal(workCold.cache_stickiness_bonus, 0);
+    const lease = s.lease("claude:work", { worktree_path: "/repo/a", now_ms: now - 60_000 });
+    s.store.recordOptimisticTurnOnLease({
+      lease_id: lease.lease_id,
+      window_ids: ["5h", "7d"],
+      delta_utilization: 0.002,
+      est_tokens: 75_000,
+      now_ms: now - 30_000,
     });
+    const pickAt = (nowMs: number) => s.pick({ cli: "claude", tier: "high", worktreePath: "/repo/a", nowMs });
+
+    const hot = pickAt(now).chosen;
+    assert.equal(hot?.account_id, "claude:work");
+    assert.ok((hot?.cache_stickiness_bonus ?? 0) > 0.15);
+
+    const cold = pickAt(now + 360_000);
+    assert.equal(cold.chosen?.account_id, "claude:personal");
+    assert.equal(cold.candidates.find((c) => c.account_id === "claude:work")?.cache_stickiness_bonus, 0);
   });
 
   it("enforces 7d pace corridors, fails closed on stale included_only accounts, and routes low/medium/max tiers with local overflow", () => {
-    withTempStore((store) => {
-      const cfg = createEmptyConfig();
-      const claudeWork = buildDefaultAccountSpec({
-        cli: "claude",
-        name: "work",
-        includedOnly: true,
-        defaults: cfg.defaults,
-        paths: store.paths,
-      });
-      const studio = buildDefaultAccountSpec({
-        cli: "opencode",
-        name: "studio",
-        baseUrl: "http://mac-studio.local:11435",
-        defaults: cfg.defaults,
-        paths: store.paths,
-      });
-      cfg.accounts.push(claudeWork, studio);
+    const s = sandbox();
+    s.account("claude:work", { included_only: true });
+    s.account("opencode:studio");
+    const now = Date.now();
+    s.quota("opencode:studio", { __health__: [0, null] }, { now });
 
-      const now = Date.now();
-      store.recordSnapshot({
-        account_id: "opencode:studio",
-        window_id: "__health__",
-        probed_at_ms: now,
-        utilization: 0,
-        resets_at_ms: null,
-        status: "ok",
-        latency_ms: 4,
-      });
+    // Work has no reading, so it is closed: medium overflows to the local model, max refuses to downgrade.
+    const medium = s.pick({ tier: "medium", nowMs: now });
+    assert.equal(medium.chosen?.account_id, "opencode:studio");
+    assert.equal(medium.used_overflow, true);
+    assert.equal(s.pick({ tier: "max", nowMs: now }).chosen, null);
 
-      // Before probing claude:work, `included_only` fails closed -> `medium` overflows to `opencode:studio`, while `max` refuses downgrade!
-      const medOverflow = selectAccount(cfg, store, {
-        tier: "medium",
-        nowMs: now,
-      });
-      assert.equal(medOverflow.chosen?.account_id, "opencode:studio");
-      assert.equal(medOverflow.used_overflow, true);
+    // With a healthy reading medium goes to the cloud, and low still stays local.
+    s.quota("claude:work", { "5h": [0.15, 4], "7d": [0.1, 100] }, { now });
+    assert.equal(s.pick({ tier: "medium", nowMs: now }).chosen?.account_id, "claude:work");
+    assert.equal(s.pick({ tier: "low", nowMs: now }).chosen?.account_id, "opencode:studio");
+  });
 
-      const maxBlocked = selectAccount(cfg, store, { tier: "max", nowMs: now });
-      assert.equal(maxBlocked.chosen, null);
-
-      // Once claude:work is probed healthy, `medium` prefers cloud primary while `low` still prefers `opencode:studio` primary!
-      store.recordAccountQuotes("claude:work", [
-        {
-          account_id: "claude:work",
-          window_id: "5h",
-          probed_at_ms: now,
-          utilization: 0.15,
-          resets_at_ms: now + 4 * 3600_000,
-          status: "ok",
-          latency_ms: 15,
+  it("passes over an account that is full, off, out of budget or unreachable", () => {
+    const rows: [string, (s: Sandbox) => void][] = [
+      ["at max_concurrency", (s) => (s.account("claude:a", { max_concurrency: 1 }), s.lease("claude:a"))],
+      ["disabled", (s) => s.account("claude:a", { enabled: false })],
+      ["server down", (s) => (s.account("opencode:a"), s.quota("opencode:a", { __health__: [0, null] }, { status: "unreachable" }))],
+      [
+        "paid budget spent",
+        (s) => {
+          s.account("claude:a", { max_overage_usd: 10 });
+          s.quota("claude:a", { "5h": [1, 2], "7d": [0.4, 80] });
+          recordOverageTurnUsd({ paths: s.paths, accountId: "claude:a", messageId: "m", usd: 10 });
         },
-        {
-          account_id: "claude:work",
-          window_id: "7d",
-          probed_at_ms: now,
-          utilization: 0.10,
-          resets_at_ms: now + 100 * 3600_000,
-          status: "ok",
-          latency_ms: 15,
-        },
-      ]);
-
-      assert.equal(
-        selectAccount(cfg, store, { tier: "medium", nowMs: now }).chosen
-          ?.account_id,
-        "claude:work",
-      );
-      assert.equal(
-        selectAccount(cfg, store, { tier: "low", nowMs: now }).chosen
-          ?.account_id,
-        "opencode:studio",
-      );
-    });
+      ],
+    ];
+    for (const [name, arrange] of rows) {
+      const s = sandbox();
+      s.quota("claude:a", { "5h": [0.1, 2], "7d": [0.1, 80] });
+      arrange(s);
+      assert.equal(s.pick({ tier: "medium" }).chosen, null, name);
+    }
   });
 });

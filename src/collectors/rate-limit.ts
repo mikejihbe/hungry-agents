@@ -1,7 +1,7 @@
-export const MIN_HEADER_RATE_LIMIT_MS = 5_000;
+const MIN_HEADER_RATE_LIMIT_MS = 5_000;
 export const DEFAULT_RATE_LIMIT_BACKOFF_MS = 5 * 60_000;
-export const MAX_BACKOFF_RATE_LIMIT_MS = 30 * 60_000;
-export const MAX_RATE_LIMIT_RETRY_MS = 24 * 3_600_000;
+const MAX_BACKOFF_RATE_LIMIT_MS = 30 * 60_000;
+const MAX_RATE_LIMIT_RETRY_MS = 24 * 3_600_000;
 
 export type HeaderBag =
   | Headers

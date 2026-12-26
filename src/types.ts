@@ -49,11 +49,14 @@ export interface WindowSpec {
   burst_allowance: number;
 }
 
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
+
 export type TierRole = "primary" | "overflow";
 
 export interface ModelTierSpec {
   model?: string;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  effort?: EffortLevel;
   role: TierRole;
   windows?: string[];
   optimistic_turn_cost: number;
@@ -81,7 +84,8 @@ export interface ProjectOriginSpec {
 }
 
 /** `bypass` runs tools without asking; `prompt` leaves the harness's own checks on. */
-export type PermissionMode = "bypass" | "prompt";
+export const PERMISSION_MODES = ["bypass", "prompt"] as const;
+export type PermissionMode = (typeof PERMISSION_MODES)[number];
 
 export interface AccountSpec {
   /** Overrides `defaults.permission_mode` for this account. */

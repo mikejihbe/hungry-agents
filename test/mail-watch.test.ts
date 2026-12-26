@@ -1,35 +1,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import { renderHookOutcome } from "../src/hooks/adapters.js";
 import { watchForChildMail } from "../src/hooks/mail-watch.js";
 import { runManagedHookPipeline } from "../src/hooks/managed-pipeline.js";
 import { parseStdinHookPayload } from "../src/hooks/normalize.js";
 import { openAgentsStore } from "../src/orchestration/db.js";
-import { resolveHungryPaths } from "../src/paths.js";
-import { FsStateStore } from "../src/state/fs-store.js";
+import { mail, sandbox } from "./helpers.js";
 
 function setup(childPid = process.pid) {
-  const tmp = mkdtempSync(join(tmpdir(), "ha-watch-"));
-  const paths = resolveHungryPaths({ HUNGRY_AGENTS_STATE_DIR: join(tmp, "state") });
-  const store = new FsStateStore(paths);
-  const lease = (parent: string | null, pid: number) =>
-    store.createLease({
-      parent_lease_id: parent,
-      account_id: "claude:test",
-      cli: "claude",
-      tier: "low",
-      model_id: null,
-      pid,
-      worktree_path: tmp,
-      grace_remaining: 1,
-    }).lease_id;
-  const parent = lease(null, process.pid);
-  const child = lease(parent, childPid);
-  const agents = openAgentsStore(paths);
+  const s = sandbox();
+  const parent = s.lease().lease_id;
+  const child = s.lease("claude:work", { parent_lease_id: parent, pid: childPid }).lease_id;
+  const agents = openAgentsStore(s.paths);
   agents.upsertSpawn({
     spawn_id: "s1",
     root_lease_id: parent,
@@ -38,27 +21,16 @@ function setup(childPid = process.pid) {
     spawn_seq: 1,
     terminal_backend: "hooks_only",
   });
-  const post = (kind: "status" | "result", body: string) =>
-    agents.insertMessage({
-      root_lease_id: parent,
-      from_lease_id: child,
-      to_lease_id: parent,
-      kind,
-      deliver: "hook",
-      body,
-    });
-  return { paths, store, parent, child, agents, post };
+  const post = (kind: "status" | "result", body: string) => agents.insertMessage(mail(child, parent, body, { kind }));
+  const watch = () => watchForChildMail({ leaseId: parent, store: s.store, paths: s.paths, pollMs: 10 });
+  return { ...s, parent, child, agents, post, watch };
 }
 
 test("a child result wakes the waiting parent with all unread mail, once", async () => {
-  const { paths, store, parent, agents, post } = setup();
+  const { parent, agents, post, watch } = setup();
   post("status", "halfway");
-  const watching = watchForChildMail({ leaseId: parent, store, paths, pollMs: 10 });
-  assert.equal(
-    await watchForChildMail({ leaseId: parent, store, paths, pollMs: 10 }),
-    undefined,
-    "a second watcher must not run",
-  );
+  const watching = watch();
+  assert.equal(await watch(), undefined, "a second watcher must not run");
   setTimeout(() => post("result", "PR is up"), 50);
   const mail = await watching;
   assert.match(mail ?? "", /halfway[\s\S]*PR is up/);
@@ -68,8 +40,8 @@ test("a child result wakes the waiting parent with all unread mail, once", async
 
 test("the watcher stops when no child can still report", async () => {
   const dead = spawnSync(process.execPath, ["-e", ""]).pid!;
-  const { paths, store, parent, agents } = setup(dead);
-  assert.equal(await watchForChildMail({ leaseId: parent, store, paths, pollMs: 10 }), undefined);
+  const { agents, watch } = setup(dead);
+  assert.equal(await watch(), undefined);
   agents.close();
 });
 
@@ -110,7 +82,7 @@ test("agy and grok Stop hooks tell a parent with running children to wait, once"
 
 test("a running wait lets the parent stop", async () => {
   const s = setup();
-  const watching = watchForChildMail({ leaseId: s.parent, store: s.store, paths: s.paths, pollMs: 10 });
+  const watching = s.watch();
   assert.equal(stop("agy", s, {}).decision, undefined);
   s.post("result", "done");
   assert.match((await watching) ?? "", /done/);
@@ -122,17 +94,9 @@ test("a child that already reported is not awaited until the parent writes to it
   s.post("result", "done");
   s.agents.markHookPresented(s.agents.listPendingForHook(s.parent).map((m) => m.id));
   assert.equal(stop("agy", s, {}).decision, undefined);
-  assert.equal(await watchForChildMail({ leaseId: s.parent, store: s.store, paths: s.paths, pollMs: 10 }), undefined);
+  assert.equal(await s.watch(), undefined);
 
-  s.agents.insertMessage({
-    root_lease_id: s.parent,
-    from_lease_id: s.parent,
-    to_lease_id: s.child,
-    kind: "context",
-    deliver: "hook",
-    body: "one more fix",
-    created_at_ms: Date.now() + 1000,
-  });
+  s.agents.insertMessage(mail(s.parent, s.child, "one more fix", { created_at_ms: Date.now() + 1000 }));
   assert.equal(stop("agy", s, {}).decision, "continue");
   s.agents.close();
 });

@@ -1,5 +1,5 @@
 import { isOverageSpendState } from "../overage/classify.js";
-import {
+import type {
   AccountRateLimitState,
   AccountSpec,
   DefaultsConfig,
@@ -7,12 +7,8 @@ import {
   WindowEvaluation,
   WindowSpec,
 } from "../types.js";
-import {
-  ComputedTiming,
-  computeCorridorCeiling,
-  computeWindowTiming,
-} from "./window-math.js";
-import { StoreEvaluationContext } from "./evaluation-context.js";
+import type { StoreEvaluationContext } from "./evaluation-context.js";
+import { computeCorridorCeiling, computeWindowTiming } from "./window-math.js";
 
 export interface AccountQuotaView {
   windows: WindowEvaluation[];
@@ -25,45 +21,6 @@ export interface AccountQuotaView {
   quotaExhaustedUntilMs: number | null;
 }
 
-interface WindowEligibility {
-  eligible: boolean;
-  disqualifyReason?: string;
-}
-
-interface WindowVerdict extends WindowEligibility {
-  probedUtilization: number;
-  probeAgeSec: number | null;
-  probeStatus: WindowEvaluation["probe_status"];
-}
-
-function buildWindowEvaluation(
-  spec: WindowSpec,
-  timing: ComputedTiming,
-  corridorCeiling: number,
-  optimisticDelta: number,
-  verdict: WindowVerdict,
-): WindowEvaluation {
-  const evaluation: WindowEvaluation = {
-    window_id: spec.id,
-    probed_utilization: verdict.probedUtilization,
-    optimistic_delta: optimisticDelta,
-    effective_utilization: verdict.probedUtilization + optimisticDelta,
-    corridor_ceiling: corridorCeiling,
-    hard_limit: spec.hard_limit,
-    target: spec.target,
-    resets_at_ms: timing.resetsAtMs,
-    remaining_hours: timing.remainingHours,
-    elapsed_fraction: timing.elapsedFraction,
-    probe_age_sec: verdict.probeAgeSec,
-    probe_status: verdict.probeStatus,
-    eligible: verdict.eligible,
-  };
-  if (verdict.disqualifyReason !== undefined) {
-    evaluation.disqualify_reason = verdict.disqualifyReason;
-  }
-  return evaluation;
-}
-
 function formatDurationShort(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
   if (s < 60) return `${s}s`;
@@ -72,175 +29,106 @@ function formatDurationShort(seconds: number): string {
   return `${(s / 86400).toFixed(1).replace(/\.0$/, "")}d`;
 }
 
-function formatProbeFailureReason(
-  account: AccountSpec,
-  quote: StoredWindowQuote,
-): string {
-  const detail = quote.error_msg?.trim() || "";
-  switch (quote.status) {
-    case "auth_err": {
-      const loginHint = `run "hungry-agents login ${account.id}"`;
-      if (!detail) {
-        return `auth error — ${loginHint}`;
-      }
-      if (/hungry-agents login/i.test(detail)) {
-        return `auth error: ${detail}`;
-      }
-      return `auth error: ${detail} — ${loginHint}`;
-    }
-    case "rate_limited":
-      return detail ? `probe rate-limited: ${detail}` : "probe rate-limited";
-    case "unreachable":
-      return detail ? `probe unreachable: ${detail}` : "probe unreachable";
-    case "parse_err":
-      return detail ? `probe parse error: ${detail}` : "probe parse error";
-    default:
-      return detail
-        ? `probe failed (${quote.status}): ${detail}`
-        : `probe failed (${quote.status})`;
-  }
+const percent = (fraction: number, digits = 1): string => `${(fraction * 100).toFixed(digits)}%`;
+
+const PROBE_FAILURES: Partial<Record<StoredWindowQuote["status"], string>> = {
+  auth_err: "auth error",
+  rate_limited: "probe rate-limited",
+  unreachable: "probe unreachable",
+  parse_err: "probe parse error",
+};
+
+function probeFailureReason(account: AccountSpec, quote: StoredWindowQuote): string {
+  const detail = quote.error_msg?.trim();
+  const problem = PROBE_FAILURES[quote.status] ?? `probe failed (${quote.status})`;
+  const reason = detail ? `${problem}: ${detail}` : problem;
+  const needsHint = quote.status === "auth_err" && !/hungry-agents login/i.test(reason);
+  return needsHint ? `${reason} — run "hungry-agents login ${account.id}"` : reason;
 }
 
-function evaluateWindowWithoutProbe(
+function missingQuoteReason(account: AccountSpec, spec: WindowSpec): string | null {
+  if (account.collector !== "manual") return `no quota snapshot yet — run "hungry-agents probe"`;
+  if (!account.included_only) return null;
+  return (
+    "no quota snapshot yet (included-only requires a recorded reading — run " +
+    `"hungry-agents set-quota ${account.id} ${spec.id} <pct>")`
+  );
+}
+
+function evaluateWindow(
   spec: WindowSpec,
   account: AccountSpec,
+  defaults: DefaultsConfig,
+  ctx: StoreEvaluationContext,
   nowMs: number,
-  quote: StoredWindowQuote | null,
-  optimisticDelta: number,
+  probeThrottled: boolean,
 ): WindowEvaluation {
-  const timing = computeWindowTiming(spec, nowMs, null, null);
-  const corridorCeiling = computeCorridorCeiling(spec, timing.elapsedFraction);
-  const build = (verdict: WindowVerdict): WindowEvaluation =>
-    buildWindowEvaluation(
-      spec,
-      timing,
-      corridorCeiling,
-      optimisticDelta,
-      verdict,
-    );
+  const quote = ctx.windowQuote(account.id, spec.id);
+  // While probes are throttled, keep estimating from the last reading (or zero)
+  // plus the turns recorded since, instead of failing closed.
+  const estimating = probeThrottled && (!quote || quote.status === "rate_limited");
+  const baseline = quote?.status === "ok" || estimating ? quote : null;
+  const measured = baseline && (!estimating || baseline.utilization > 0 || baseline.resets_at_ms !== null);
+  const probedAtMs = measured ? baseline.probed_at_ms : null;
+  const ageFromMs = estimating ? probedAtMs : (quote?.probed_at_ms ?? null);
+  const probeAgeSec = ageFromMs === null ? null : Math.max(0, (nowMs - ageFromMs) / 1000);
 
-  if (quote) {
-    return build({
-      probedUtilization: 0,
-      probeAgeSec: Math.max(0, (nowMs - quote.probed_at_ms) / 1000),
-      probeStatus: quote.status,
-      eligible: false,
-      disqualifyReason: formatProbeFailureReason(account, quote),
-    });
-  }
+  const timing = computeWindowTiming(spec, nowMs, probedAtMs, baseline?.resets_at_ms ?? null);
+  const ceiling = computeCorridorCeiling(spec, timing.elapsedFraction);
+  const probed = timing.rolledOverSinceProbe ? 0 : (baseline?.utilization ?? 0);
 
-  if (account.collector !== "manual") {
-    return build({
-      probedUtilization: 0,
-      probeAgeSec: null,
-      probeStatus: "missing",
-      eligible: false,
-      disqualifyReason: `no quota snapshot yet — run "hungry-agents probe"`,
-    });
-  }
+  // Count recorded turns the reading does not include, from this period only.
+  const periodStartMs =
+    spec.kind === "calendar" ? timing.windowStartMs : Math.max(0, nowMs - spec.duration_hours * 3_600_000);
+  let countFromMs = 0;
+  if (measured && !timing.rolledOverSinceProbe) countFromMs = baseline.probed_at_ms;
+  else if (measured) countFromMs = Math.max(baseline.probed_at_ms, timing.windowStartMs, periodStartMs);
+  else if (estimating) countFromMs = periodStartMs;
+  const optimisticDelta = ctx.optimisticDelta(account.id, spec.id, countFromMs);
+  const used = probed + optimisticDelta;
 
-  if (account.included_only) {
-    return build({
-      probedUtilization: 0,
-      probeAgeSec: null,
-      probeStatus: "missing",
-      eligible: false,
-      disqualifyReason: `no quota snapshot yet (included-only requires a recorded reading — run "hungry-agents set-quota ${account.id} ${spec.id} <pct>")`,
-    });
-  }
-
-  const eligible =
-    optimisticDelta < corridorCeiling && optimisticDelta < spec.hard_limit;
-  return build({
-    probedUtilization: 0,
-    probeAgeSec: null,
-    probeStatus: "missing",
-    eligible,
-    disqualifyReason: eligible
-      ? undefined
-      : `at ${(optimisticDelta * 100).toFixed(1)}% >= ceiling ${(corridorCeiling * 100).toFixed(1)}%`,
-  });
-}
-
-function evaluateWindowWithBaseline(params: {
-  spec: WindowSpec;
-  account: AccountSpec;
-  defaults: DefaultsConfig;
-  probedAtMs: number | null;
-  probedResetsAtMs: number | null;
-  rawUtilization: number;
-  probeStatus: WindowEvaluation["probe_status"];
-  nowMs: number;
-  ctx: StoreEvaluationContext;
-  allowStaleWhileRateLimited: boolean;
-}): WindowEvaluation {
-  const {
-    spec,
-    account,
-    defaults,
-    probedAtMs,
-    probedResetsAtMs,
-    rawUtilization,
-    probeStatus,
-    nowMs,
-    ctx,
-    allowStaleWhileRateLimited,
-  } = params;
-  const probeAgeSec =
-    probedAtMs !== null ? Math.max(0, (nowMs - probedAtMs) / 1000) : null;
-  const timing = computeWindowTiming(spec, nowMs, probedAtMs, probedResetsAtMs);
-  const corridorCeiling = computeCorridorCeiling(spec, timing.elapsedFraction);
-  const probedUtilization = timing.rolledOverSinceProbe ? 0 : rawUtilization;
-
-  const durationMs = spec.duration_hours * 3_600_000;
-  const windowLookbackStartMs =
-    spec.kind === "calendar"
-      ? timing.windowStartMs
-      : Math.max(0, nowMs - durationMs);
-  const sinceMs =
-    probedAtMs !== null
-      ? timing.rolledOverSinceProbe
-        ? Math.max(probedAtMs, timing.windowStartMs, windowLookbackStartMs)
-        : probedAtMs
-      : windowLookbackStartMs;
-  const optimisticDelta = ctx.optimisticDelta(account.id, spec.id, sinceMs);
-  const effectiveUtilization = probedUtilization + optimisticDelta;
-
-  const build = (verdict: WindowEligibility): WindowEvaluation =>
-    buildWindowEvaluation(spec, timing, corridorCeiling, optimisticDelta, {
-      probedUtilization,
-      probeAgeSec,
-      probeStatus,
-      ...verdict,
-    });
-
-  if (
-    account.included_only &&
-    !allowStaleWhileRateLimited &&
-    probeAgeSec !== null &&
-    probeAgeSec > defaults.max_probe_staleness_sec
-  ) {
-    return build({
-      eligible: false,
-      disqualifyReason: `stale probe (${formatDurationShort(probeAgeSec)} old; max ${formatDurationShort(defaults.max_probe_staleness_sec)} for included-only) — run "hungry-agents probe"`,
-    });
-  }
-
-  if (effectiveUtilization >= spec.hard_limit) {
-    return build({
-      eligible: false,
-      disqualifyReason: `window "${spec.id}" at ${(effectiveUtilization * 100).toFixed(1)}% >= hard limit ${(spec.hard_limit * 100).toFixed(1)}%`,
-    });
-  }
-
-  if (effectiveUtilization >= corridorCeiling) {
-    return build({
-      eligible: false,
-      disqualifyReason: `window "${spec.id}" at ${(effectiveUtilization * 100).toFixed(1)}% >= pace corridor ${(corridorCeiling * 100).toFixed(1)}% (elapsed ${(timing.elapsedFraction * 100).toFixed(0)}%)`,
-    });
-  }
-
-  return build({ eligible: true });
+  const rejection = (): string | null => {
+    if (!baseline && !estimating) {
+      if (quote) return probeFailureReason(account, quote);
+      const missing = missingQuoteReason(account, spec);
+      if (missing) return missing;
+      return used >= ceiling ? `at ${percent(used)} >= ceiling ${percent(ceiling)}` : null;
+    }
+    const maxAgeSec = defaults.max_probe_staleness_sec;
+    if (account.included_only && !probeThrottled && probeAgeSec !== null && probeAgeSec > maxAgeSec) {
+      return (
+        `stale probe (${formatDurationShort(probeAgeSec)} old; max ${formatDurationShort(maxAgeSec)} ` +
+        `for included-only) — run "hungry-agents probe"`
+      );
+    }
+    if (used >= spec.hard_limit) {
+      return `window "${spec.id}" at ${percent(used)} >= hard limit ${percent(spec.hard_limit)}`;
+    }
+    if (used >= ceiling) {
+      return (
+        `window "${spec.id}" at ${percent(used)} >= pace corridor ${percent(ceiling)} ` +
+        `(elapsed ${percent(timing.elapsedFraction, 0)})`
+      );
+    }
+    return null;
+  };
+  const reason = rejection();
+  return {
+    window_id: spec.id,
+    probed_utilization: probed,
+    optimistic_delta: optimisticDelta,
+    effective_utilization: used,
+    corridor_ceiling: ceiling,
+    hard_limit: spec.hard_limit,
+    target: spec.target,
+    resets_at_ms: timing.resetsAtMs,
+    remaining_hours: timing.remainingHours,
+    elapsed_fraction: timing.elapsedFraction,
+    probe_age_sec: probeAgeSec,
+    probe_status: estimating ? "rate_limited" : (quote?.status ?? "missing"),
+    eligible: reason === null,
+    ...(reason === null ? {} : { disqualify_reason: reason }),
+  };
 }
 
 export function evaluateAccountQuota(
@@ -250,88 +138,22 @@ export function evaluateAccountQuota(
   nowMs: number,
   filterWindowIds?: string[],
 ): AccountQuotaView {
-  const activeSpecs = filterWindowIds
-    ? account.windows.filter((w) => filterWindowIds.includes(w.id))
-    : account.windows;
-
+  const specs = account.windows.filter((w) => !filterWindowIds || filterWindowIds.includes(w.id));
   const quotaFile = ctx.quotaFile(account.id);
   const rateLimit = quotaFile?.rate_limit ?? null;
-  const accountProbeThrottled =
-    rateLimit !== null ||
-    activeSpecs.some(
-      (s) => ctx.windowQuote(account.id, s.id)?.status === "rate_limited",
-    );
+  const probeThrottled =
+    rateLimit !== null || specs.some((s) => ctx.windowQuote(account.id, s.id)?.status === "rate_limited");
+  const windows = specs.map((spec) => evaluateWindow(spec, account, defaults, ctx, nowMs, probeThrottled));
 
-  const windows: WindowEvaluation[] = activeSpecs.map((spec) => {
-    const quote = ctx.windowQuote(account.id, spec.id);
-    if (quote && quote.status === "ok") {
-      return evaluateWindowWithBaseline({
-        spec,
-        account,
-        defaults,
-        probedAtMs: quote.probed_at_ms,
-        probedResetsAtMs: quote.resets_at_ms,
-        rawUtilization: quote.utilization,
-        probeStatus: "ok",
-        nowMs,
-        ctx,
-        allowStaleWhileRateLimited: accountProbeThrottled,
-      });
-    }
-
-    if (
-      accountProbeThrottled &&
-      (!quote || quote.status === "rate_limited")
-    ) {
-      // Assume prior state (or 0 if unprobed before HTTP 429) and continue estimating
-      // usage from recorded lease turns instead of failing closed.
-      const hasPriorBaseline = Boolean(
-        quote && (quote.utilization > 0 || quote.resets_at_ms !== null),
-      );
-      return evaluateWindowWithBaseline({
-        spec,
-        account,
-        defaults,
-        probedAtMs: hasPriorBaseline && quote ? quote.probed_at_ms : null,
-        probedResetsAtMs: quote?.resets_at_ms ?? null,
-        rawUtilization: quote?.utilization ?? 0,
-        probeStatus: "rate_limited",
-        nowMs,
-        ctx,
-        allowStaleWhileRateLimited: true,
-      });
-    }
-
-    const optimisticDelta = ctx.optimisticDelta(account.id, spec.id, 0);
-    return evaluateWindowWithoutProbe(
-      spec,
-      account,
-      nowMs,
-      quote,
-      optimisticDelta,
-    );
-  });
-
-  const probeFailClosed =
-    account.included_only &&
-    windows.some((w) => {
-      if (w.probe_status === "ok") {
-        return (
-          !accountProbeThrottled &&
-          w.probe_age_sec !== null &&
-          w.probe_age_sec > defaults.max_probe_staleness_sec
-        );
-      }
-      if (w.probe_status === "rate_limited" && accountProbeThrottled) {
-        return false;
-      }
-      return true;
-    });
-
+  const untrustworthy = (w: WindowEvaluation): boolean => {
+    if (w.probe_status === "rate_limited") return false;
+    if (w.probe_status !== "ok") return true;
+    return !probeThrottled && w.probe_age_sec !== null && w.probe_age_sec > defaults.max_probe_staleness_sec;
+  };
   return {
     windows,
     inOverageSpendState: isOverageSpendState(windows),
-    probeFailClosed,
+    probeFailClosed: account.included_only && windows.some(untrustworthy),
     rateLimit,
     quotaExhaustedUntilMs: quotaFile?.quota_exhausted_until_ms ?? null,
   };

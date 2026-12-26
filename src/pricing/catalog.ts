@@ -1,137 +1,55 @@
-import { existsSync, readFileSync } from "node:fs";
-import { HungryPaths } from "../paths.js";
-import {
-  ModelPriceRates,
-  MtokRates,
-  PricingCacheFile,
-  TokenUsageSlice,
-} from "./types.js";
+import { readFileSync } from "node:fs";
+import type { HungryPaths } from "../paths.js";
 import fallbackJson from "./fallback.json" with { type: "json" };
+import type { MtokRates, PricingCacheFile, TokenUsageSlice } from "./types.js";
 
-type FallbackRow = [string, ...MtokRates];
-
-interface PricingFallbackFile {
-  prefixes: FallbackRow[];
+const fallback = fallbackJson as unknown as {
+  prefixes: [prefix: string, ...MtokRates][];
   unknown_default: MtokRates;
-}
+};
 
-const fallbackTable = fallbackJson as unknown as PricingFallbackFile;
-
-function rowToRates(
-  rates: MtokRates,
-  prefix: string | null,
-  source: ModelPriceRates["source"],
-): ModelPriceRates {
-  const [input_mtok, output_mtok, cache_write_mtok, cache_read_mtok] = rates;
-  return {
-    input_mtok,
-    output_mtok,
-    cache_write_mtok,
-    cache_read_mtok,
-    matched_prefix: prefix,
-    source,
-  };
-}
-
-function normalizeModelId(modelId: string): string {
-  return String(modelId ?? "")
-    .replace(/\[.*\]$/, "")
-    .trim()
-    .toLowerCase();
-}
-
-/** Accepts either the fallback table's rows or the cache file's record form. */
-function buildPrefixMap(
-  rows: FallbackRow[] | Record<string, MtokRates>,
-): Map<string, MtokRates> {
-  const map = new Map<string, MtokRates>();
-  if (Array.isArray(rows)) {
-    for (const [prefix, input, output, cacheWrite, cacheRead] of rows) {
-      map.set(prefix.toLowerCase(), [input, output, cacheWrite, cacheRead]);
-    }
-  } else {
-    for (const [prefix, rates] of Object.entries(rows)) {
-      map.set(prefix.toLowerCase(), rates);
-    }
+/** Null when the cache is missing or not one we can read. */
+export function readPricingCache(paths: HungryPaths): PricingCacheFile | null {
+  try {
+    const cache = JSON.parse(readFileSync(paths.pricingCacheFile, "utf8")) as PricingCacheFile;
+    return cache.version === 1 && cache.prefixes ? cache : null;
+  } catch {
+    return null;
   }
-  return map;
 }
 
-interface LoadedCatalog {
-  prefixes: Map<string, MtokRates>;
-  cacheOnlyPrefixes: Set<string>;
-  sortedPrefixes: string[];
-}
+const CATALOG_TTL_MS = 5_000;
+let catalog: { rates: [prefix: string, MtokRates][]; loadedAt: number } | null = null;
 
-let cachedRuntime: LoadedCatalog | null = null;
-let cachedRuntimeLoadedAt = 0;
-
-function loadCatalog(paths: HungryPaths): LoadedCatalog {
-  const now = Date.now();
-  if (cachedRuntime && now - cachedRuntimeLoadedAt < 5_000) {
-    return cachedRuntime;
+/** Bundled rates overlaid with the refreshed ones, longest prefix first. */
+function loadRates(paths: HungryPaths): [string, MtokRates][] {
+  if (catalog && Date.now() - catalog.loadedAt < CATALOG_TTL_MS) return catalog.rates;
+  const byPrefix = new Map<string, MtokRates>();
+  for (const [prefix, ...rates] of fallback.prefixes) byPrefix.set(prefix.toLowerCase(), rates);
+  for (const [prefix, rates] of Object.entries(readPricingCache(paths)?.prefixes ?? {})) {
+    byPrefix.set(prefix.toLowerCase(), rates);
   }
-
-  const prefixes = buildPrefixMap(fallbackTable.prefixes);
-  const cacheOnlyPrefixes = new Set<string>();
-
-  if (existsSync(paths.pricingCacheFile)) {
-    try {
-      const parsed = JSON.parse(
-        readFileSync(paths.pricingCacheFile, "utf8"),
-      ) as PricingCacheFile;
-      if (parsed.version === 1 && parsed.prefixes) {
-        const fromCache = buildPrefixMap(parsed.prefixes);
-        for (const [k, v] of fromCache) {
-          prefixes.set(k, v);
-          cacheOnlyPrefixes.add(k);
-        }
-      }
-    } catch {
-      /* ignore corrupt cache */
-    }
-  }
-
-  const sortedPrefixes = [...prefixes.keys()].sort(
-    (a, b) => b.length - a.length,
-  );
-  cachedRuntime = { prefixes, cacheOnlyPrefixes, sortedPrefixes };
-  cachedRuntimeLoadedAt = now;
-  return cachedRuntime;
+  const rates = [...byPrefix].sort(([a], [b]) => b.length - a.length);
+  catalog = { rates, loadedAt: Date.now() };
+  return rates;
 }
 
 export function invalidatePricingCatalogCache(): void {
-  cachedRuntime = null;
-  cachedRuntimeLoadedAt = 0;
+  catalog = null;
 }
 
-export function priceForModel(
-  modelId: string,
-  paths: HungryPaths,
-): ModelPriceRates {
-  const id = normalizeModelId(modelId);
-  const { prefixes, cacheOnlyPrefixes, sortedPrefixes } = loadCatalog(paths);
-  for (const prefix of sortedPrefixes) {
-    if (id.startsWith(prefix)) {
-      const source: ModelPriceRates["source"] = cacheOnlyPrefixes.has(prefix)
-        ? "cache"
-        : "fallback";
-      return rowToRates(prefixes.get(prefix)!, prefix, source);
-    }
-  }
-  return rowToRates(fallbackTable.unknown_default, null, "unknown_default");
+export function priceForModel(modelId: string, paths: HungryPaths): MtokRates {
+  const id = modelId.replace(/\[.*\]$/, "").trim().toLowerCase();
+  return loadRates(paths).find(([prefix]) => id.startsWith(prefix))?.[1] ?? fallback.unknown_default;
 }
 
-export function costUsdForUsage(
-  modelId: string,
-  usage: TokenUsageSlice,
-  paths: HungryPaths,
-): number {
-  const p = priceForModel(modelId, paths);
+export function costUsdForUsage(modelId: string, usage: TokenUsageSlice, paths: HungryPaths): number {
+  const [input, output, cacheWrite, cacheRead] = priceForModel(modelId, paths);
   return (
-    (usage.input / 1e6) * p.input_mtok +
-    (usage.output / 1e6) * p.output_mtok +
-    (usage.cache_write / 1e6) * p.cache_write_mtok +
-    (usage.cache_read / 1e6) * p.cache_read_mtok
+    (usage.input * input +
+      usage.output * output +
+      usage.cache_write * cacheWrite +
+      usage.cache_read * cacheRead) /
+    1e6
   );
 }

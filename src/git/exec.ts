@@ -23,7 +23,7 @@ export function gitConfigGet(cwd: string, key: string): string | null {
   return gitOutput(cwd, ["config", "--get", key]) || null;
 }
 
-export function resolveGitCommonDir(cwd: string): string | null {
+function resolveGitCommonDir(cwd: string): string | null {
   const raw = gitOutput(cwd, ["rev-parse", "--git-common-dir"]);
   if (!raw) return null;
   try {

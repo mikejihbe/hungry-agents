@@ -18,9 +18,6 @@ hungry-agents smoke --live-spawn --backend hooks_only,rex --json
 export HUNGRY_AGENTS_LEASE_ID=<parent-shim-lease>
 hungry-agents smoke --matrix --backend hooks_only,rex --matrix-output /tmp/matrix.json
 
-# Same as dedicated entry (writes JSON to $TMPDIR by default)
-node dist/smoke-live-matrix.mjs --spawn-timeout-ms 240000
-
 # Lighter spawn without preamble hook checks
 hungry-agents smoke --live-spawn --validate-spawn --skip-preamble --backend rex
 
@@ -79,7 +76,7 @@ Text mode prints `agent_feedback` markdown (failures + hints). JSON includes `ch
 - **Parent lease:** export `HUNGRY_AGENTS_LEASE_ID` from a shim parent before `--live` / `--live-spawn`.
 - Filter: `--harness agy` or `--backend rex,hooks_only`.
 - **Spawn poll:** `--spawn-timeout-ms` (default 180000), `--spawn-poll-ms` (default 2500), or `HUNGRY_AGENTS_SPAWN_TIMEOUT_MS`.
-- **Artifacts:** `--matrix-output path` or matrix CLI default under `$TMPDIR`; JSON includes full `checks[]`, top-level **`child_sessions[]`** (status, terminal output, result body, parent hook-drain preview, optional quota probe), and `agent_feedback` for agent loops.
+- **Artifacts:** `--matrix-output path` writes the report; its JSON includes full `checks[]`, top-level **`child_sessions[]`** (status, terminal output, result body, parent hook-drain preview, optional quota probe), and `agent_feedback` for agent loops.
 - **Faster matrix:** `--no-child-quota-probe` skips per-child `probeSingleAccount` (agy `usage --json`, etc.).
 
 ## CI vs laptop

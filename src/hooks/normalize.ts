@@ -1,270 +1,121 @@
-import {
-  NormalizedHookInput,
-  NormalizedToolCategory,
-} from "../scheduler/fuse-types.js";
+import type { NormalizedHookInput, NormalizedToolCategory } from "../scheduler/fuse-types.js";
 
-const SHELL_TOOLS = new Set([
-  "bash",
-  "run_command",
-  "shell",
-  "execute_command",
-]);
+type Fields = Record<string, unknown>;
 
-const WRITE_TOOLS = new Set([
-  "write",
-  "edit",
-  "multiedit",
-  "notebookedit",
-  "write_file",
-  "write_to_file",
-  "multi_replace_file_content",
-  "edit_file",
-  "replace_file_content",
-  "str_replace_editor",
-]);
+/** Every name a harness uses for a tool, by what the tool can do. */
+const TOOLS: Partial<Record<NormalizedToolCategory, string[]>> = {
+  shell: ["bash", "run_command", "shell", "execute_command"],
+  write: [
+    "write",
+    "edit",
+    "multiedit",
+    "notebookedit",
+    "write_file",
+    "write_to_file",
+    "multi_replace_file_content",
+    "edit_file",
+    "replace_file_content",
+    "str_replace_editor",
+  ],
+  subagent: ["task", "invoke_subagent", "agent", "spawn_agent"],
+  read: ["read", "glob", "grep", "ls", "read_file", "view_file", "find_by_name", "grep_search"],
+};
 
-const SUBAGENT_TOOLS = new Set([
-  "task",
-  "invoke_subagent",
-  "agent",
-  "spawn_agent",
-]);
+const EVENTS: Record<string, NormalizedHookInput["event"]> = {
+  PreToolUse: "PreToolUse",
+  PostToolUse: "PostToolUse",
+  PostInvocation: "PostToolUse",
+  PreInvocation: "PreInvocation",
+  Stop: "Stop",
+  StopFailure: "StopFailure",
+  SessionStart: "SessionStart",
+};
 
-const READ_TOOLS = new Set([
-  "read",
-  "glob",
-  "grep",
-  "ls",
-  "read_file",
-  "view_file",
-  "find_by_name",
-  "grep_search",
-]);
-
-function classifyEvent(rawEvent: string): NormalizedHookInput["event"] {
-  switch (rawEvent) {
-    case "PostToolUse":
-    case "PostInvocation":
-      return "PostToolUse";
-    case "Stop":
-      return "Stop";
-    case "StopFailure":
-      return "StopFailure";
-    case "SessionStart":
-      return "SessionStart";
-    case "PreInvocation":
-      return "PreInvocation";
-    default:
-      return "PreToolUse";
-  }
+/** The first of these fields that holds text; harnesses spell the same field differently. */
+function firstText(fields: Fields, ...names: string[]): string | undefined {
+  return names.map((name) => fields[name]).find((v): v is string => typeof v === "string" && v.trim() !== "");
 }
 
-function extractFailureFields(obj: Record<string, unknown>): {
-  terminationReason?: string;
-  failureError?: string;
-  failureDetails?: string;
-} {
-  const rawTerm =
-    (obj.terminationReason as string | undefined) ??
-    (obj.termination_reason as string | undefined);
-  const terminationReason =
-    typeof rawTerm === "string" && rawTerm.trim() !== ""
-      ? rawTerm.trim()
-      : undefined;
-
-  let failureError: string | undefined;
-  let failureDetails: string | undefined;
-
-  const rawErr = obj.error ?? obj.error_type ?? obj.errorType;
-  if (typeof rawErr === "string" && rawErr.trim() !== "") {
-    failureError = rawErr.trim();
-  } else if (rawErr && typeof rawErr === "object") {
-    const errObj = rawErr as {
-      type?: unknown;
-      code?: unknown;
-      name?: unknown;
-      message?: unknown;
-    };
-    const code = errObj.type ?? errObj.code ?? errObj.name;
-    if (typeof code === "string" && code.trim() !== "") {
-      failureError = code.trim();
-    }
-    if (typeof errObj.message === "string" && errObj.message.trim() !== "") {
-      failureDetails = errObj.message.trim();
-    }
-  }
-
-  const rawDetails =
-    (obj.error_details as string | undefined) ??
-    (obj.errorDetails as string | undefined) ??
-    (obj.error_message as string | undefined) ??
-    (obj.errorMessage as string | undefined);
-  if (typeof rawDetails === "string" && rawDetails.trim() !== "") {
-    failureDetails = failureDetails
-      ? `${failureDetails} — ${rawDetails.trim()}`
-      : rawDetails.trim();
-  }
-
+function readFailure(
+  payload: Fields,
+): Pick<NormalizedHookInput, "terminationReason" | "failureError" | "failureDetails"> {
+  const error = payload.error ?? payload.error_type ?? payload.errorType;
+  const nested = error && typeof error === "object" ? (error as Fields) : {};
+  const details = [
+    firstText(nested, "message"),
+    firstText(payload, "error_details", "errorDetails", "error_message", "errorMessage"),
+  ];
   return {
-    ...(terminationReason ? { terminationReason } : {}),
-    ...(failureError ? { failureError } : {}),
-    ...(failureDetails ? { failureDetails } : {}),
+    terminationReason: firstText(payload, "terminationReason", "termination_reason")?.trim(),
+    failureError: (typeof error === "string" ? firstText({ error }, "error") : firstText(nested, "type", "code", "name"))?.trim(),
+    failureDetails:
+      details
+        .filter((d) => d !== undefined)
+        .map((d) => d.trim())
+        .join(" — ") || undefined,
   };
 }
 
-export function classifyTool(
+function classifyTool(
   toolName: string | undefined,
-  args: Record<string, unknown>,
-): {
-  category: NormalizedToolCategory;
-  shellCommand?: string;
-  targetPath?: string;
-} {
-  const lower = (toolName ?? "").trim().toLowerCase();
-
-  if (
-    lower.includes("hungry-agents") ||
-    lower.includes("hungry_agents") ||
-    (lower === "call_mcp_tool" &&
-      String(args.ServerName ?? "").includes("hungry-agents"))
-  ) {
-    return { category: "self_mcp" };
-  }
-
-  if (SHELL_TOOLS.has(lower)) {
-    const cmd =
-      (args.command as string | undefined) ??
-      (args.CommandLine as string | undefined) ??
-      (args.cmd as string | undefined);
-    return { category: "shell", shellCommand: cmd };
-  }
-
-  if (WRITE_TOOLS.has(lower)) {
-    const targetPath =
-      (args.file_path as string | undefined) ??
-      (args.filePath as string | undefined) ??
-      (args.Path as string | undefined) ??
-      (args.path as string | undefined) ??
-      (args.TargetFile as string | undefined);
-    return { category: "write", targetPath };
-  }
-
-  if (SUBAGENT_TOOLS.has(lower)) {
-    return { category: "subagent" };
-  }
-
-  if (READ_TOOLS.has(lower)) {
-    return { category: "read" };
-  }
-
-  return { category: "other" };
+  args: Fields,
+): Pick<NormalizedHookInput, "category" | "shellCommand" | "targetPath"> {
+  const name = (toolName ?? "").trim().toLowerCase();
+  const server = name === "call_mcp_tool" ? String(args.ServerName ?? "") : name;
+  if (/hungry[-_]agents/.test(server)) return { category: "self_mcp" };
+  const category =
+    (Object.keys(TOOLS) as NormalizedToolCategory[]).find((c) => TOOLS[c]!.includes(name)) ?? "other";
+  return {
+    category,
+    shellCommand: category === "shell" ? firstText(args, "command", "CommandLine", "cmd") : undefined,
+    targetPath:
+      category === "write" ? firstText(args, "file_path", "filePath", "Path", "path", "TargetFile") : undefined,
+  };
 }
 
+function parseFields(json: string): Fields {
+  try {
+    return JSON.parse(json) as Fields;
+  } catch {
+    return {};
+  }
+}
+
+/** What Claude Code, Grok and Antigravity send on stdin. */
 export function parseStdinHookPayload(
   rawJson: string,
   explicitEvent: string | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): NormalizedHookInput {
-  let obj: Record<string, unknown> = {};
-  if (rawJson.trim() !== "") {
-    try {
-      obj = JSON.parse(rawJson) as Record<string, unknown>;
-    } catch {
-      obj = {};
-    }
-  }
-
-  const rawEvent =
-    explicitEvent ??
-    (obj.hookEventName as string | undefined) ??
-    (obj.hook_event_name as string | undefined) ??
-    "PreToolUse";
-
-  const agyToolCall = obj.toolCall as
-    | { name?: string; args?: Record<string, unknown> }
-    | undefined;
-  const toolName =
-    (obj.tool_name as string | undefined) ??
-    (obj.toolName as string | undefined) ??
-    agyToolCall?.name;
-
-  const toolArgs =
-    ((obj.tool_input ?? obj.toolInput ?? agyToolCall?.args) as
-      | Record<string, unknown>
-      | undefined) ?? {};
-
-  const classified = classifyTool(toolName, toolArgs);
-  const transcriptPath =
-    (obj.transcript_path as string | undefined) ??
-    (obj.transcriptPath as string | undefined);
-  const trimmedTranscript =
-    typeof transcriptPath === "string" ? transcriptPath.trim() : "";
-  const failure = extractFailureFields(obj);
-
+  const payload = parseFields(rawJson);
+  const agyCall = payload.toolCall as { name?: string; args?: Fields } | undefined;
+  const toolName = firstText(payload, "tool_name", "toolName") ?? agyCall?.name;
+  const toolArgs = (payload.tool_input ?? payload.toolInput ?? agyCall?.args ?? {}) as Fields;
+  const event = explicitEvent ?? firstText(payload, "hookEventName", "hook_event_name") ?? "";
   return {
-    event: classifyEvent(rawEvent),
+    event: EVENTS[event] ?? "PreToolUse",
     leaseId: env.HUNGRY_AGENTS_LEASE_ID ?? null,
-    cwd: (obj.cwd as string | undefined) ?? process.cwd(),
+    cwd: firstText(payload, "cwd") ?? process.cwd(),
     toolName,
-    sessionId:
-      (obj.session_id as string | undefined) ??
-      (obj.sessionId as string | undefined) ??
-      (obj.conversationId as string | undefined),
-    category: classified.category,
-    shellCommand: classified.shellCommand,
-    targetPath: classified.targetPath,
-    transcriptPath: trimmedTranscript !== "" ? trimmedTranscript : undefined,
-    stopContinued: Boolean(
-      obj.continuationActive ?? obj.stopHookActive ?? obj.stop_hook_active,
-    ),
-    ...failure,
-  };
-}
-
-export function normalizeOpenCodeHookInput(params: {
-  tool?: string;
-  args?: Record<string, unknown>;
-  env?: NodeJS.ProcessEnv;
-  event?: NormalizedHookInput["event"];
-  leaseId?: string | null;
-  cwd?: string;
-}): NormalizedHookInput {
-  const tool = String(params.tool ?? "").toLowerCase();
-  const classified = classifyTool(tool, params.args ?? {});
-  const env = params.env ?? process.env;
-  return {
-    event: params.event ?? "PreToolUse",
-    leaseId:
-      params.leaseId ??
-      env.HUNGRY_AGENTS_LEASE_ID ??
-      null,
-    cwd: params.cwd ?? process.cwd(),
-    toolName: tool,
-    category: classified.category,
-    shellCommand: classified.shellCommand,
-    targetPath: classified.targetPath,
+    sessionId: firstText(payload, "session_id", "sessionId", "conversationId"),
+    ...classifyTool(toolName, toolArgs),
+    transcriptPath: firstText(payload, "transcript_path", "transcriptPath")?.trim(),
+    stopContinued: Boolean(payload.continuationActive ?? payload.stopHookActive ?? payload.stop_hook_active),
+    ...readFailure(payload),
   };
 }
 
 /** What our OpenCode plugin sends on stdin. */
-export function parseOpenCodeHookPayload(
-  stdin: string,
-  explicitEvent?: string,
-): NormalizedHookInput {
-  const payload = JSON.parse(stdin || "{}") as Record<string, unknown> & {
-    tool?: string;
-    args?: Record<string, unknown>;
-    sessionID?: string;
-    cwd?: string;
-  };
+export function parseOpenCodeHookPayload(stdin: string, explicitEvent?: string): NormalizedHookInput {
+  const payload = JSON.parse(stdin || "{}") as Fields;
+  const toolName = firstText(payload, "tool")?.toLowerCase() ?? "";
   return {
-    ...normalizeOpenCodeHookInput({
-      tool: payload.tool,
-      args: payload.args,
-      event: explicitEvent as NormalizedHookInput["event"],
-      cwd: payload.cwd,
-    }),
-    sessionId: payload.sessionID,
-    ...extractFailureFields(payload),
+    event: EVENTS[explicitEvent ?? ""] ?? "PreToolUse",
+    leaseId: process.env.HUNGRY_AGENTS_LEASE_ID ?? null,
+    cwd: firstText(payload, "cwd") ?? process.cwd(),
+    toolName,
+    sessionId: firstText(payload, "sessionID"),
+    ...classifyTool(toolName, (payload.args ?? {}) as Fields),
+    ...readFailure(payload),
   };
 }
