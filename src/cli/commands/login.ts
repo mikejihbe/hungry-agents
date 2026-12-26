@@ -78,6 +78,8 @@ if (subcmd === "login") {
     );
     runInstall(paths, {
       modifyPath: !isIsolatedEnv,
+      // Nothing under an isolated setup should reach into the real home.
+      linkSkill: !isIsolatedEnv,
     });
   }
 
@@ -422,12 +424,15 @@ if (subcmd === "login") {
   saveConfig(config, paths);
 
   const store = new FsStateStore(paths);
+  const signedIn = !values["register-only"] && cli !== "opencode";
+  if (signedIn) store.forgetAuthFailure(account.id);
   const { results, discoveryNotes } = await probeAndRecordAccounts(
     config,
     store,
     paths,
     account.id,
-    { persistDiscoveredConfig: false },
+    // A new sign-in deserves a fresh answer, whatever the old one got.
+    { persistDiscoveredConfig: false, force: signedIn },
   );
   const probeRes = results[0];
   if (probeRes && probeRes.ok) {

@@ -145,6 +145,20 @@ export class FsStateStore {
     return null;
   }
 
+  /**
+   * Drop what was learned with a previous sign-in: auth errors, and the probe
+   * cooldown. Without this a throttled probe keeps reporting the old error.
+   */
+  forgetAuthFailure(accountId: string): void {
+    const file = this.getAccountQuotaFile(accountId);
+    if (!file) return;
+    for (const [id, quote] of Object.entries(file.windows)) {
+      if (quote.status === "auth_err") delete file.windows[id];
+    }
+    file.rate_limit = null;
+    atomicWriteJson(this.quotaFilePath(accountId), file);
+  }
+
   recordAccountRateLimit(
     accountId: string,
     params: {

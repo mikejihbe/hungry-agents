@@ -1,10 +1,8 @@
 import { execFileSync } from "node:child_process";
 import {
   closeSync,
-  existsSync,
   mkdirSync,
   openSync,
-  readFileSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -14,6 +12,10 @@ import { expandTilde } from "../paths.js";
 import { AccountSpec } from "../types.js";
 import {
   computeClaudeKeychainServiceName,
+  readClaudeCredentialStore,
+  type KeychainReader,
+} from "./claude-credential-store.js";
+import {
   extractClaudeCredentials,
   normalizeExpiresAtMs,
 } from "./claude.js";
@@ -72,37 +74,18 @@ export function readClaudeCredentialsFromConfigDir(
   configDir: string,
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
-): { blob: ClaudeCredentialsBlob | null; source: string } {
-  const credFile = join(configDir, ".credentials.json");
-  if (existsSync(credFile)) {
-    try {
-      const blob = parseCredentialsBlob(readFileSync(credFile, "utf8"));
-      if (blob && extractClaudeCredentials(JSON.stringify(blob)).token) {
-        return { blob, source: `file:${credFile}` };
-      }
-    } catch {
-      // fall through
-    }
-  }
-
-  if (platform === "darwin") {
-    const service = computeClaudeKeychainServiceName(configDir, home);
-    try {
-      const stdout = execFileSync(
-        "security",
-        ["find-generic-password", "-s", service, "-w"],
-        { encoding: "utf8", timeout: 4000 },
-      );
-      const blob = parseCredentialsBlob(stdout);
-      if (blob && extractClaudeCredentials(JSON.stringify(blob)).token) {
-        return { blob, source: `keychain:${service}` };
-      }
-    } catch {
-      // missing keychain entry
-    }
-  }
-
-  return { blob: null, source: `missing(${configDir})` };
+  keychain?: KeychainReader,
+): {
+  blob: ClaudeCredentialsBlob | null;
+  source: string;
+  store?: "keychain" | "file";
+  refreshable?: boolean;
+} {
+  const stored = readClaudeCredentialStore(configDir, platform, home, keychain);
+  const blob = stored ? parseCredentialsBlob(stored.text) : null;
+  return stored && blob
+    ? { blob, source: stored.source, store: stored.store, refreshable: stored.refreshable }
+    : { blob: null, source: `missing(${configDir})` };
 }
 
 export function oauthNeedsRefresh(
@@ -214,31 +197,29 @@ export async function refreshClaudeOAuthBlob(
   });
 }
 
+/** Write back to the store the credentials came from, so no second copy appears. */
 export function persistClaudeCredentialsBlob(
   configDir: string,
   blob: ClaudeCredentialsBlob,
-  platform: NodeJS.Platform = process.platform,
+  store: "keychain" | "file",
   home: string = homedir(),
 ): void {
-  mkdirSync(configDir, { recursive: true, mode: 0o700 });
-  const credFile = join(configDir, ".credentials.json");
-  const json = `${JSON.stringify(blob)}\n`;
-  writeFileSync(credFile, json, { mode: 0o600 });
-
-  if (platform === "darwin") {
-    const service = computeClaudeKeychainServiceName(configDir, home);
-    const account = userInfo().username || "claude-code-user";
-    execFileSync("security", [
-      "add-generic-password",
-      "-a",
-      account,
-      "-s",
-      service,
-      "-w",
-      json.trimEnd(),
-      "-U",
-    ]);
+  const json = JSON.stringify(blob);
+  if (store === "file") {
+    mkdirSync(configDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(configDir, ".credentials.json"), `${json}\n`, { mode: 0o600 });
+    return;
   }
+  execFileSync("security", [
+    "add-generic-password",
+    "-a",
+    userInfo().username || "claude-code-user",
+    "-s",
+    computeClaudeKeychainServiceName(configDir, home),
+    "-w",
+    json,
+    "-U",
+  ]);
 }
 
 async function withRefreshLock<T>(
@@ -302,8 +283,8 @@ export async function ensureClaudeOAuthFresh(
   const nowMs = opts.nowMs ?? Date.now();
 
   const runRefresh = async (): Promise<EnsureClaudeOAuthFreshResult> => {
-    const { blob } = readClaudeCredentialsFromConfigDir(configDir);
-    if (!blob) {
+    const { blob, store, refreshable } = readClaudeCredentialsFromConfigDir(configDir);
+    if (!blob || !store) {
       return { refreshed: false, expiresAtMs: null };
     }
     const { expiresAtMs } = extractClaudeCredentials(JSON.stringify(blob));
@@ -311,11 +292,11 @@ export async function ensureClaudeOAuthFresh(
       return { refreshed: false, expiresAtMs };
     }
     const refreshToken = blob.claudeAiOauth?.refreshToken;
-    if (typeof refreshToken !== "string" || refreshToken.length === 0) {
+    if (!refreshable || typeof refreshToken !== "string" || refreshToken.length === 0) {
       return { refreshed: false, expiresAtMs };
     }
     const updated = await refreshClaudeOAuthBlob(blob, { timeoutMs });
-    persistClaudeCredentialsBlob(configDir, updated);
+    persistClaudeCredentialsBlob(configDir, updated, store);
     const newExpires = normalizeExpiresAtMs(updated.claudeAiOauth?.expiresAt);
     return { refreshed: true, expiresAtMs: newExpires };
   };
