@@ -2,7 +2,7 @@
 /**
  * Minimal Rex CLI stand-in for unit tests (not a full Rex emulator).
  */
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 const rawArgs = [...process.argv.slice(2)];
 if (process.env.FAKE_REX_LOG) {
@@ -55,19 +55,29 @@ if (cmd === "window" && (args[0] === "rename" || args[0] === "move")) {
   process.exit(0);
 }
 
+// The flags `rex run --help` lists; anything else must fail as the real one does.
+const RUN_FLAGS = {
+  "--json": 0, "--keep-open": 0, "--interactive": 0, "--wait": 0, "--focus": 0,
+  "--shell": 1, "--split": 1, "--ratio": 1, "-b": 1, "--block": 1, "-s": 1,
+  "--session": 1, "-w": 1, "--window": 1, "-c": 1, "--cwd": 1, "--label": 1,
+};
+
 if (cmd === "run") {
-  let leaseOutFromEnv = null;
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--env" && typeof args[i + 1] === "string") {
-      const pair = args[i + 1];
-      if (pair.startsWith("HUNGRY_AGENTS_LEASE_OUT_FILE=")) {
-        leaseOutFromEnv = pair.slice("HUNGRY_AGENTS_LEASE_OUT_FILE=".length);
-      }
+  let i = 0;
+  for (; i < args.length && args[i] !== "--"; i++) {
+    const [flag, inline] = args[i].split("=", 2);
+    if (!(flag in RUN_FLAGS)) {
+      process.stderr.write(`Error: unknown flag: ${flag}\n`);
+      process.exit(2);
     }
+    if (RUN_FLAGS[flag] && inline === undefined) i++;
   }
-  if (leaseOutFromEnv) {
+  const command = args.slice(i + 1);
+  const envFile = command.find((a) => a.includes("rex-env"));
+  const env = envFile ? JSON.parse(readFileSync(envFile, "utf8")) : {};
+  if (env.HUNGRY_AGENTS_LEASE_OUT_FILE) {
     writeFileSync(
-      leaseOutFromEnv,
+      env.HUNGRY_AGENTS_LEASE_OUT_FILE,
       "00000000-0000-4000-8000-00000000rex1\n",
     );
   }
