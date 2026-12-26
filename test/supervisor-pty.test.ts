@@ -2,19 +2,18 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, chmodSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensurePrivateSocketDir, supervisorSocketPath } from "../src/orchestration/supervisor-ipc.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { resolveHungryPaths } from "../src/paths.js";
-import { deliverNudgeForSpawn } from "../src/orchestration/deliver.js";
-import {
-  supervisorNudge,
-  supervisorPing,
-  supervisorSpawnPty,
-} from "../src/orchestration/supervisor-client.js";
-import { startSupervisorIpcServer } from "../src/orchestration/supervisor-server.js";
+import { deliverNudgeForSpawn } from "../src/orchestration/terminal-backends/registry.js";
 import {
   clearSupervisorPid,
+  ensurePrivateSocketDir,
+  startSupervisorIpcServer,
+  supervisorNudge,
+  supervisorPing,
+  supervisorSocketPath,
+  supervisorSpawnPty,
   writeSupervisorPid,
 } from "../src/orchestration/supervisor.js";
 import { SpawnRow } from "../src/orchestration/types.js";
@@ -34,7 +33,7 @@ test("supervisor IPC ping and PTY nudge", async () => {
   const childLease = "child-lease-pty-1";
   const leaseOut = join(tmp, "lease-out.txt");
 
-  writeSupervisorPid(paths, root, process.pid);
+  writeSupervisorPid(paths, root);
   const server = startSupervisorIpcServer(paths, root);
   try {
     assert.equal(await supervisorPing(paths, root), true);
@@ -46,7 +45,7 @@ test("supervisor IPC ping and PTY nudge", async () => {
       "fake-pty-child.mjs",
     );
 
-    const { pid } = await supervisorSpawnPty(paths, root, {
+    const pid = await supervisorSpawnPty(paths, root, {
       argv: [process.execPath, fixturePath],
       env: {
         HUNGRY_AGENTS_LEASE_OUT_FILE: leaseOut,

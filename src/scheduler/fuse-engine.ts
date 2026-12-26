@@ -1,10 +1,9 @@
 import { accountMaxOverageUsd } from "../overage/account.js";
-import {
-  attributeOverageTurn,
-  loadAttributedOverageUsd,
-} from "../overage/attribution.js";
-import { HungryPaths } from "../paths.js";
-import { FsStateStore } from "../state/fs-store.js";
+import { attributeOverageTurn } from "../overage/attribution.js";
+import { loadOverageLedger } from "../overage/ledger.js";
+import type { HungryPaths } from "../paths.js";
+import type { FsStateStore } from "../state/fs-store.js";
+import type { HungryConfig, LeaseState } from "../types.js";
 import { evaluateAccountQuota } from "./account-quota-view.js";
 import { StoreEvaluationContext } from "./evaluation-context.js";
 import {
@@ -14,10 +13,10 @@ import {
   decidePreToolUseVerdict,
   resolveLeaseStateTransition,
 } from "./fuse-policy.js";
-import { HookVerdict, NormalizedHookInput } from "./fuse-types.js";
+import type { HookVerdict, NormalizedHookInput } from "./fuse-types.js";
 import { detectHarnessQuotaExhaustion } from "./quota-signal.js";
-import { HungryConfig, LeaseRecord, LeaseState } from "../types.js";
 
+/** Records what a hook event says about quota use, and decides whether the session goes on. */
 export function evaluateHookEvent(
   config: HungryConfig,
   store: FsStateStore,
@@ -25,184 +24,113 @@ export function evaluateHookEvent(
   paths: HungryPaths,
   nowMs: number = Date.now(),
 ): HookVerdict {
-  if (!input.leaseId) {
-    return {
-      allow: true,
-      leaseState: "ACTIVE",
-      graceRemaining: config.defaults.wrap_up_grace_calls,
-      maxUtilization: 0,
-    };
-  }
+  const unmanaged = (leaseState: LeaseState, graceRemaining: number): HookVerdict => ({
+    allow: true,
+    leaseState,
+    graceRemaining,
+    maxUtilization: 0,
+  });
+  if (!input.leaseId) return unmanaged("ACTIVE", config.defaults.wrap_up_grace_calls);
+  let lease = store.getLease(input.leaseId);
+  if (!lease || lease.state === "EXITED") return unmanaged(lease?.state ?? "ACTIVE", 0);
+  const account = config.accounts.find((a) => a.id === lease!.account_id);
+  if (!account) return unmanaged(lease.state, lease.grace_remaining);
 
-  const foundLease = store.getLease(input.leaseId);
-  if (!foundLease || foundLease.state === "EXITED") {
-    return {
-      allow: true,
-      leaseState: foundLease?.state ?? "ACTIVE",
-      graceRemaining: 0,
-      maxUtilization: 0,
-    };
-  }
-
-  let lease: LeaseRecord = foundLease;
-  const account = config.accounts.find((a) => a.id === lease.account_id);
-  if (!account) {
-    return {
-      allow: true,
-      leaseState: lease.state,
-      graceRemaining: lease.grace_remaining,
-      maxUtilization: 0,
-    };
-  }
-
+  const leaseId = lease.lease_id;
   const modelSpec = account.models[lease.tier];
-  const activeWinIds =
-    modelSpec?.windows ?? account.windows.map((w) => w.id);
-  const handoffTarget = store.handoffFilePath(lease.lease_id);
-  const overageCapUsd = accountMaxOverageUsd(account);
-  let evalCtx = new StoreEvaluationContext(store);
-  const windowFilter = modelSpec?.windows;
+  const windowIds = modelSpec?.windows ?? account.windows.map((w) => w.id);
+  const handoffTarget = store.handoffFilePath(leaseId);
+  const turnEnded = input.event === "Stop" || input.event === "StopFailure";
+  const evaluateQuota = () =>
+    evaluateAccountQuota(account, config.defaults, new StoreEvaluationContext(store), nowMs, modelSpec?.windows);
 
-  const setLeaseState = (
-    state: LeaseState,
-    graceRemaining: number | null = null,
-  ): void => {
-    store.updateLease(lease.lease_id, (l) => {
+  const setLeaseState = (state: LeaseState, graceRemaining: number): void => {
+    store.updateLease(leaseId, (l) => {
       l.state = state;
-      if (graceRemaining !== null) {
-        l.grace_remaining = graceRemaining;
-      }
+      l.grace_remaining = graceRemaining;
       l.heartbeat_at_ms = nowMs;
-      if (input.event === "Stop" || input.event === "StopFailure") {
-        l.turn_ended_at_ms = nowMs;
-      } else {
-        delete l.turn_ended_at_ms;
-      }
+      if (turnEnded) l.turn_ended_at_ms = nowMs;
+      else delete l.turn_ended_at_ms;
     });
   };
 
-  if (input.event === "StopFailure" || input.event === "Stop") {
-    const quotaFailure = detectHarnessQuotaExhaustion({
-      account,
-      activeWindowIds: activeWinIds,
-      input,
-      nowMs,
-    });
-    if (quotaFailure) {
-      if (quotaFailure.windowIds.length > 0) {
-        store.recordHarnessQuotaExhaustion({
-          account_id: account.id,
-          window_ids: quotaFailure.windowIds,
-          resets_at_ms: quotaFailure.resetsAtMs,
-          fallback_hold_ms: quotaFailure.fallbackHoldMs,
-          error_msg: quotaFailure.summary,
-          now_ms: nowMs,
-        });
-        evalCtx = new StoreEvaluationContext(store);
-      }
-      setLeaseState("FUSED", 0);
-      return {
-        allow: false,
-        leaseState: "FUSED",
-        graceRemaining: 0,
-        maxUtilization: 1,
-        systemNotice: buildPostHookNotice({
-          accountId: account.id,
-          handoffTarget,
-          nextState: "FUSED",
-          graceRemaining: 0,
-          thresholds: {
-            maxUtil: 1,
-            triggeredHardAbort: true,
-            triggeredFuse: true,
-            triggeredWarn: true,
-            summary: quotaFailure.summary,
-          },
-        }),
-      };
+  const exhausted = detectHarnessQuotaExhaustion({ account, activeWindowIds: windowIds, input, nowMs });
+  if (exhausted) {
+    if (exhausted.windowIds.length > 0) {
+      store.recordHarnessQuotaExhaustion({
+        account_id: account.id,
+        window_ids: exhausted.windowIds,
+        resets_at_ms: exhausted.resetsAtMs,
+        fallback_hold_ms: exhausted.fallbackHoldMs,
+        error_msg: exhausted.summary,
+        now_ms: nowMs,
+      });
     }
+    setLeaseState("FUSED", 0);
+    return {
+      allow: false,
+      leaseState: "FUSED",
+      graceRemaining: 0,
+      maxUtilization: 1,
+      systemNotice: buildPostHookNotice({
+        accountId: account.id,
+        handoffTarget,
+        transition: { nextState: "FUSED", graceRemaining: 0 },
+        summary: exhausted.summary,
+      }),
+    };
   }
 
-  if (
-    (input.event === "PostToolUse" || input.event === "Stop") &&
-    modelSpec
-  ) {
+  if ((input.event === "PostToolUse" || input.event === "Stop") && modelSpec) {
     attributeOverageTurn({
       paths,
       store,
       account,
       lease,
-      quotaView: evaluateAccountQuota(
-        account,
-        config.defaults,
-        evalCtx,
-        nowMs,
-        windowFilter,
-      ),
+      quotaView: evaluateQuota(),
       transcriptPath: input.transcriptPath,
       nowMs,
     });
-    evalCtx.invalidateLeases();
-
-    const updated = store.recordOptimisticTurnOnLease({
-      lease_id: lease.lease_id,
-      window_ids: activeWinIds,
-      delta_utilization: modelSpec.optimistic_turn_cost * 0.5,
-      est_tokens: input.event === "Stop" ? 8000 : 4000,
-      now_ms: nowMs,
-    });
-    if (updated) lease = updated;
-    evalCtx.invalidateLeases();
+    lease =
+      store.recordOptimisticTurnOnLease({
+        lease_id: leaseId,
+        window_ids: windowIds,
+        delta_utilization: modelSpec.optimistic_turn_cost * 0.5,
+        est_tokens: input.event === "Stop" ? 8000 : 4000,
+        now_ms: nowMs,
+      }) ?? lease;
   }
 
-  const viewAfterTurn = evaluateAccountQuota(
-    account,
-    config.defaults,
-    evalCtx,
-    nowMs,
-    windowFilter,
-  );
-  const windows = viewAfterTurn.windows;
-  let thresholds = computeWindowThresholds(windows, config.defaults);
-  if (overageCapUsd !== null && viewAfterTurn.inOverageSpendState) {
-    const attributed = loadAttributedOverageUsd(paths, account.id, nowMs);
-    thresholds = computeOverageDollarThresholds(attributed, overageCapUsd);
-  }
+  const quota = evaluateQuota();
+  const budgetUsd = accountMaxOverageUsd(account);
+  const thresholds =
+    budgetUsd !== null && quota.inOverageSpendState
+      ? computeOverageDollarThresholds(loadOverageLedger(paths, account.id, nowMs).attributed_usd, budgetUsd)
+      : computeWindowThresholds(quota.windows, config.defaults);
+  const transition = resolveLeaseStateTransition(lease.state, lease.grace_remaining, thresholds);
 
-  const transition = resolveLeaseStateTransition(
-    lease.state,
-    lease.grace_remaining,
-    thresholds,
-  );
-
-  if (input.event === "PreToolUse") {
-    const verdict = decidePreToolUseVerdict({
-      accountId: account.id,
-      handoffTarget,
-      allowGitNoVerify: config.defaults.allow_git_commit_no_verify,
-      input,
-      transition,
-      thresholds,
-    });
-    setLeaseState(verdict.leaseState, verdict.graceRemaining);
-    return verdict;
-  }
-
-  setLeaseState(transition.nextState, transition.graceRemaining);
-
-  const notice = buildPostHookNotice({
-    accountId: account.id,
-    handoffTarget,
-    nextState: transition.nextState,
-    graceRemaining: transition.graceRemaining,
-    thresholds,
-  });
-
-  return {
-    allow: transition.nextState !== "FUSED",
-    leaseState: transition.nextState,
-    graceRemaining: transition.graceRemaining,
-    maxUtilization: thresholds.maxUtil,
-    systemNotice: notice,
-  };
+  const verdict: HookVerdict =
+    input.event === "PreToolUse"
+      ? decidePreToolUseVerdict({
+          accountId: account.id,
+          handoffTarget,
+          allowGitNoVerify: config.defaults.allow_git_commit_no_verify,
+          input,
+          transition,
+          thresholds,
+        })
+      : {
+          allow: transition.nextState !== "FUSED",
+          leaseState: transition.nextState,
+          graceRemaining: transition.graceRemaining,
+          maxUtilization: thresholds.maxUtil,
+          systemNotice: buildPostHookNotice({
+            accountId: account.id,
+            handoffTarget,
+            transition,
+            summary: thresholds.summary,
+          }),
+        };
+  setLeaseState(verdict.leaseState, verdict.graceRemaining);
+  return verdict;
 }

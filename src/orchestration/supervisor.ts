@@ -1,59 +1,178 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { HungryPaths } from "../paths.js";
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createConnection, createServer } from "node:net";
+import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import type { HungryPaths } from "../paths.js";
+import type { DistBundlePaths } from "../shims/harness-artifacts.js";
 import { isProcessAlive } from "../state/fs-store.js";
-import { DistBundlePaths } from "../shims/profile-setup.js";
-import { startSupervisorIpcServer } from "./supervisor-server.js";
+import { type PtySpawnParams, PtyRegistry } from "./supervisor-pty.js";
+import type { TerminalNudgeResult } from "./terminal-backends/types.js";
 
-export function supervisorStateDir(
-  paths: HungryPaths,
-  rootLeaseId: string,
-): string {
+/*
+ * One background process per root session owns the PTYs of its children. The
+ * CLI asks it to start or nudge a child over a Unix socket, one JSON object
+ * per line each way.
+ */
+
+type SupervisorRequest =
+  | { op: "ping" }
+  | ({ op: "spawn_pty" } & PtySpawnParams)
+  | { op: "nudge"; child_lease_id: string; body: string; submit?: boolean };
+
+type SupervisorResponse = { ok: true; result: unknown } | { ok: false; error: string };
+
+function stateDir(paths: HungryPaths, rootLeaseId: string): string {
   return join(paths.orchestrationDir, rootLeaseId);
 }
 
-export function supervisorPidPath(
-  paths: HungryPaths,
-  rootLeaseId: string,
-): string {
-  return join(supervisorStateDir(paths, rootLeaseId), "supervisor.pid");
+function pidFile(paths: HungryPaths, rootLeaseId: string): string {
+  return join(stateDir(paths, rootLeaseId), "supervisor.pid");
 }
 
-export function readSupervisorPid(
-  paths: HungryPaths,
-  rootLeaseId: string,
-): number | null {
-  const pidPath = supervisorPidPath(paths, rootLeaseId);
-  if (!existsSync(pidPath)) return null;
-  const n = Number(readFileSync(pidPath, "utf8").trim());
-  return Number.isInteger(n) && n > 0 ? n : null;
+export function isSupervisorAlive(paths: HungryPaths, rootLeaseId: string): boolean {
+  try {
+    const pid = Number(readFileSync(pidFile(paths, rootLeaseId), "utf8"));
+    return Number.isInteger(pid) && pid > 0 && isProcessAlive(pid);
+  } catch {
+    return false;
+  }
 }
 
-export function isSupervisorAlive(
-  paths: HungryPaths,
-  rootLeaseId: string,
-): boolean {
-  const pid = readSupervisorPid(paths, rootLeaseId);
-  return pid !== null && isProcessAlive(pid);
+export function writeSupervisorPid(paths: HungryPaths, rootLeaseId: string): void {
+  mkdirSync(stateDir(paths, rootLeaseId), { recursive: true });
+  writeFileSync(pidFile(paths, rootLeaseId), `${process.pid}\n`, "utf8");
 }
 
-export function writeSupervisorPid(
-  paths: HungryPaths,
-  rootLeaseId: string,
-  pid: number = process.pid,
-): void {
-  const dir = supervisorStateDir(paths, rootLeaseId);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(supervisorPidPath(paths, rootLeaseId), String(pid) + "\n", "utf8");
+export function clearSupervisorPid(paths: HungryPaths, rootLeaseId: string): void {
+  rmSync(pidFile(paths, rootLeaseId), { force: true });
 }
 
-export function clearSupervisorPid(
+/** A Unix socket path must fit in 104 bytes on macOS (108 on Linux), with its NUL. */
+const MAX_SOCKET_PATH_BYTES = 103;
+
+/**
+ * Beside the root session's state when that fits. A home directory plus a lease
+ * id often does not, so otherwise a short per-user directory under /tmp, named
+ * from the long path so every process computes the same one.
+ */
+export function supervisorSocketPath(paths: HungryPaths, rootLeaseId: string): string {
+  const beside = join(stateDir(paths, rootLeaseId), "supervisor.sock");
+  if (process.platform === "win32" || Buffer.byteLength(beside) <= MAX_SOCKET_PATH_BYTES) return beside;
+  const name = createHash("sha256").update(beside).digest("hex").slice(0, 16);
+  return join(shortSocketDir(), `${name}.sock`);
+}
+
+function shortSocketDir(): string {
+  return `/tmp/hungry-agents-${process.getuid?.() ?? "user"}`;
+}
+
+/**
+ * Create the socket's directory, or check it. /tmp is shared, and requests carry
+ * a child's environment, so a directory another user could write to is refused.
+ */
+export function ensurePrivateSocketDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const found = lstatSync(dir);
+  const uid = process.getuid?.();
+  if (!found.isDirectory() || (uid !== undefined && found.uid !== uid) || (found.mode & 0o022) !== 0) {
+    throw new Error(`Unsafe supervisor socket directory ${dir}: remove it and try again`);
+  }
+}
+
+/** Calls back with each complete line that arrives. */
+function onLines(socket: NodeJS.ReadableStream, handle: (line: string) => void): void {
+  let buffered = "";
+  socket.on("data", (chunk) => {
+    const lines = (buffered + chunk.toString()).split("\n");
+    buffered = lines.pop()!;
+    lines.forEach(handle);
+  });
+}
+
+function request<Result>(
   paths: HungryPaths,
   rootLeaseId: string,
-): void {
-  const pidPath = supervisorPidPath(paths, rootLeaseId);
-  if (existsSync(pidPath)) rmSync(pidPath, { force: true });
+  payload: SupervisorRequest,
+  timeoutMs = 8000,
+): Promise<Result> {
+  const socketPath = supervisorSocketPath(paths, rootLeaseId);
+  return new Promise((resolve, reject) => {
+    if (dirname(socketPath) === shortSocketDir()) ensurePrivateSocketDir(dirname(socketPath));
+    const conn = createConnection(socketPath);
+    conn.setTimeout(timeoutMs, () => conn.destroy(new Error(`supervisor IPC timed out after ${timeoutMs}ms`)));
+    conn.on("error", reject);
+    conn.on("close", () => reject(new Error("supervisor closed the connection without a reply")));
+    conn.on("connect", () => conn.write(JSON.stringify(payload) + "\n"));
+    onLines(conn, (line) => {
+      const res = JSON.parse(line) as SupervisorResponse;
+      if (res.ok) resolve(res.result as Result);
+      else reject(new Error(res.error));
+      conn.end();
+    });
+  });
+}
+
+export async function supervisorPing(paths: HungryPaths, rootLeaseId: string): Promise<boolean> {
+  return request(paths, rootLeaseId, { op: "ping" });
+}
+
+export async function supervisorSpawnPty(
+  paths: HungryPaths,
+  rootLeaseId: string,
+  params: PtySpawnParams,
+): Promise<number> {
+  const pid = await request<number>(paths, rootLeaseId, { op: "spawn_pty", ...params }, 15_000);
+  if (!Number.isInteger(pid) || pid <= 0) throw new Error("supervisor returned invalid pid");
+  return pid;
+}
+
+export async function supervisorNudge(
+  paths: HungryPaths,
+  rootLeaseId: string,
+  input: { child_lease_id: string; body: string; submit?: boolean },
+): Promise<TerminalNudgeResult> {
+  if (!isSupervisorAlive(paths, rootLeaseId)) return { delivered: false, detail: "supervisor is not running" };
+  return request(paths, rootLeaseId, { op: "nudge", ...input });
+}
+
+async function answer(registry: PtyRegistry, req: SupervisorRequest): Promise<unknown> {
+  switch (req.op) {
+    case "ping":
+      return true;
+    case "spawn_pty":
+      return registry.spawn({ ...req, env: { ...process.env, ...req.env } });
+    case "nudge":
+      return registry.nudge(req.child_lease_id, req.body, req.submit);
+    default:
+      throw new Error(`unknown op ${(req as { op: string }).op}`);
+  }
+}
+
+export function startSupervisorIpcServer(paths: HungryPaths, rootLeaseId: string): { stop(): void } {
+  const socketPath = supervisorSocketPath(paths, rootLeaseId);
+  ensurePrivateSocketDir(dirname(socketPath));
+  rmSync(socketPath, { force: true });
+  const registry = new PtyRegistry(paths, rootLeaseId);
+  const server = createServer((conn) => {
+    onLines(conn, async (line) => {
+      let res: SupervisorResponse;
+      try {
+        res = { ok: true, result: await answer(registry, JSON.parse(line) as SupervisorRequest) };
+      } catch (err) {
+        res = { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+      conn.write(JSON.stringify(res) + "\n");
+    });
+  }).listen(socketPath);
+  return {
+    stop() {
+      registry.shutdown();
+      server.close();
+      rmSync(socketPath, { force: true });
+    },
+  };
 }
 
 export async function ensureSupervisor(
@@ -62,47 +181,26 @@ export async function ensureSupervisor(
   bundles: DistBundlePaths,
 ): Promise<void> {
   if (isSupervisorAlive(paths, rootLeaseId)) return;
-
-  const child = spawn(
-    bundles.nodeExecPath,
-    [bundles.cliMjs, "supervise", "--root-lease", rootLeaseId],
-    {
-      detached: true,
-      stdio: "ignore",
-      env: { ...process.env },
-    },
-  );
-  child.unref();
-
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
+  spawn(bundles.nodeExecPath, [bundles.cliMjs, "supervise", "--root-lease", rootLeaseId], {
+    detached: true,
+    stdio: "ignore",
+  }).unref();
+  for (const deadline = Date.now() + 5000; Date.now() < deadline; ) {
     if (isSupervisorAlive(paths, rootLeaseId)) return;
-    await new Promise((r) => setTimeout(r, 100));
+    await delay(100);
   }
-  throw new Error(
-    `Supervisor for root lease ${rootLeaseId} did not start within 5s`,
-  );
+  throw new Error(`Supervisor for root lease ${rootLeaseId} did not start within 5s`);
 }
 
-export function runSupervisorMain(
-  paths: HungryPaths,
-  rootLeaseId: string,
-): void {
+export function runSupervisorMain(paths: HungryPaths, rootLeaseId: string): void {
   writeSupervisorPid(paths, rootLeaseId);
   const server = startSupervisorIpcServer(paths, rootLeaseId);
-  const cleanup = () => {
+  process.on("exit", () => {
     server.stop();
     clearSupervisorPid(paths, rootLeaseId);
-  };
-  process.on("SIGINT", () => {
-    cleanup();
-    process.exit(0);
   });
-  process.on("SIGTERM", () => {
-    cleanup();
-    process.exit(0);
-  });
-  process.on("exit", cleanup);
+  process.on("SIGINT", () => process.exit(0));
+  process.on("SIGTERM", () => process.exit(0));
   process.stderr.write(
     `[hungry-agents] Supervisor active for root lease ${rootLeaseId.slice(0, 8)}… (pid ${process.pid})\n`,
   );

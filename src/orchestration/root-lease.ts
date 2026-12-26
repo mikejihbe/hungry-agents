@@ -1,73 +1,39 @@
-import { FsStateStore } from "../state/fs-store.js";
-import { LeaseRecord } from "../types.js";
+import type { FsStateStore } from "../state/fs-store.js";
+import type { LeaseRecord } from "../types.js";
 
-export function resolveRootLeaseId(
-  store: FsStateStore,
-  leaseId: string,
-): string | null {
+/** The lease and its ancestors, nearest first; empty if it is unknown or its parents form a loop. */
+export function lineage(store: FsStateStore, leaseId: string): LeaseRecord[] {
+  const chain: LeaseRecord[] = [];
   let current = store.getLease(leaseId);
-  if (!current) return null;
-  const visited = new Set<string>();
-  while (current.parent_lease_id) {
-    if (visited.has(current.lease_id)) return null;
-    visited.add(current.lease_id);
-    const parent = store.getLease(current.parent_lease_id);
-    if (!parent) return current.lease_id;
-    current = parent;
+  while (current) {
+    if (chain.some((l) => l.lease_id === current!.lease_id)) return [];
+    chain.push(current);
+    current = current.parent_lease_id ? store.getLease(current.parent_lease_id) : null;
   }
-  return current.lease_id;
+  return chain;
 }
 
-export function listDescendantLeases(
-  store: FsStateStore,
-  rootLeaseId: string,
-): LeaseRecord[] {
-  const all = store.listAllLeases();
-  const byParent = new Map<string, LeaseRecord[]>();
-  for (const lease of all) {
-    if (!lease.parent_lease_id) continue;
-    const bucket = byParent.get(lease.parent_lease_id) ?? [];
-    bucket.push(lease);
-    byParent.set(lease.parent_lease_id, bucket);
-  }
+export function resolveRootLeaseId(store: FsStateStore, leaseId: string): string | null {
+  return lineage(store, leaseId).at(-1)?.lease_id ?? null;
+}
 
-  const out: LeaseRecord[] = [];
+/** Every session under this one, nearest first. */
+export function listDescendantLeases(store: FsStateStore, rootLeaseId: string): LeaseRecord[] {
+  const byParent = Map.groupBy(store.listAllLeases(), (lease) => lease.parent_lease_id);
+  const found = new Map<string, LeaseRecord>();
   const queue = [rootLeaseId];
-  const seen = new Set<string>([rootLeaseId]);
-  while (queue.length > 0) {
-    const id = queue.shift()!;
+  for (const id of queue) {
     for (const child of byParent.get(id) ?? []) {
-      if (seen.has(child.lease_id)) continue;
-      seen.add(child.lease_id);
-      out.push(child);
+      if (child.lease_id === rootLeaseId || found.has(child.lease_id)) continue;
+      found.set(child.lease_id, child);
       queue.push(child.lease_id);
     }
   }
-  return out;
+  return [...found.values()];
 }
 
-export function leasesOnPath(
-  store: FsStateStore,
-  fromLeaseId: string,
-  toLeaseId: string,
-): boolean {
-  if (fromLeaseId === toLeaseId) return true;
-  const rootFrom = resolveRootLeaseId(store, fromLeaseId);
-  const rootTo = resolveRootLeaseId(store, toLeaseId);
-  if (!rootFrom || !rootTo || rootFrom !== rootTo) return false;
-
-  const walkParent = (id: string, target: string): boolean => {
-    let current = store.getLease(id);
-    const guard = new Set<string>();
-    while (current) {
-      if (current.lease_id === target) return true;
-      if (guard.has(current.lease_id)) return false;
-      guard.add(current.lease_id);
-      if (!current.parent_lease_id) return false;
-      current = store.getLease(current.parent_lease_id);
-    }
-    return false;
-  };
-
-  return walkParent(fromLeaseId, toLeaseId) || walkParent(toLeaseId, fromLeaseId);
+/** True when one lease is the other's ancestor, or they are the same. */
+export function leasesOnPath(store: FsStateStore, a: string, b: string): boolean {
+  const isAncestor = (id: string, of: string) => lineage(store, of).some((l) => l.lease_id === id);
+  return a === b || isAncestor(a, b) || isAncestor(b, a);
 }

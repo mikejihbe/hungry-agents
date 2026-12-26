@@ -1,131 +1,125 @@
-// CLI help text and shared parse/format helpers.
-import { execFileSync } from "node:child_process";
-export const HELP_TEXT = `hungry-agents v0.4.0 — Quota-paced multi-account agent scheduler & CLI shim
+/** `--help` output and command lookup, both read from the command table. */
+import { parseArgs } from "node:util";
+import type { HungryPaths } from "../paths.js";
+import { type Command, Invocation, type OptionSpecs, type OptionValues } from "./command.js";
+import { ACCOUNT_COMMANDS } from "./commands/account.js";
+import { AGENT_COMMANDS } from "./commands/agents.js";
+import { LOGIN_COMMANDS } from "./commands/login.js";
+import { MAINTENANCE_COMMANDS } from "./commands/maintenance.js";
+import { MCP_COMMANDS } from "./commands/mcp.js";
+import { PROJECT_COMMANDS } from "./commands/project.js";
+import { SESSION_COMMANDS } from "./commands/session.js";
+import { TELEMETRY_COMMANDS } from "./commands/telemetry.js";
 
-Usage:
-  hungry-agents <command> [options]
+const GROUPS: Record<string, Record<string, Command>> = {
+  "Accounts and policy": { ...LOGIN_COMMANDS, ...ACCOUNT_COMMANDS, ...PROJECT_COMMANDS },
+  "MCP servers (shared by every harness)": MCP_COMMANDS,
+  "Quota and scheduling": TELEMETRY_COMMANDS,
+  "Sessions": SESSION_COMMANDS,
+  "Parent and child sessions": AGENT_COMMANDS,
+  "Setup and health": MAINTENANCE_COMMANDS,
+};
 
-Account Onboarding & Lifecycle (Zero Manual Config Editing):
-  login <cli> [name] [--no-overage | --allow-overage | --max-overage <usd>]
-                     [--tags work,personal] [--hard-limit <pct>]
-                     [--url <http-url>] [--api-key <key>] [--model <id>] [--concurrency <n>] [--register-only]
-        Sign in to an isolated profile (<cli> = claude|grok|agy|cursor|opencode), auto-discover
-        its quota windows & extra_usage status, and save it to config.toml.
-        (opencode auto-detects your local opencode.json endpoint; a named cursor
-        login signs into an isolated per-account credential store, while an
-        unnamed cursor login shares the machine-wide cursor-agent sign-in.)
-  logout <account> [--purge] [--dry-run] Remove an account from config (and delete auth dir with --purge)
-  install [--no-modify-path] [--daemon] [--clis a,b]
-                                         Install PATH shims, hooks, skill, and optional poller
-  uninstall [--purge-state] [--purge-profiles] [--dry-run]
-                                         Cleanly remove shims, RC PATH block, and hooks
+/** Keyed by the words that select a command, e.g. "account set". */
+export const COMMANDS: Record<string, Command> = Object.assign({}, ...Object.values(GROUPS));
 
-CLI Policy & Window Configuration:
-  config [show] [--json]                 Print effective defaults, accounts, and XDG paths
-  config set <key> <value>               Set global policy (warn-at, fuse-at, abort-at, grace-calls,
-                                         default-tier, probe-interval, max-staleness, cache-ttl,
-                                         cache-bonus, auto-discover-windows, allow-no-verify,
-                                         untagged-project-policy, tagged-projects-require-tagged-accounts)
-  account set <account> [--enable|--disable] [--no-overage|--allow-overage] [--tags work,personal]
-                        [--max-overage <usd>] [--hard-limit <pct>] [--target <pct>] [--burst <pct>]
-                        [--concurrency <n>] [--url <http-url>]
-  project tags show [--json]             Show scheduling tags for cwd git repo (origin + sources)
-  project tags set <tags>                Write committed .hungry-agents.toml in repo root
-  project origin list [--json]           List global [[projects]] origin tag rules
-  project origin set <origin> --tags <t> Upsert global project tags by normalized git origin
-  project origin rm <origin>             Remove a global project origin rule
-  account window <account> <win-id> [--duration <5h|7d|...>] [--pacing none|corridor]
-                                    [--target <pct>] [--hard-limit <pct>] [--burst <pct>]
-                                    [--kind rolling|calendar] [--anchor <iso>] [--rm]
-  account model <account> --tier <max|high|medium|low> [--model <id>] [--effort <lvl>]
-                          [--role primary|overflow] [--turn-cost <pct>] [--windows a,b] [--rm]
+const ALIASES: Record<string, string> = {
+  list: "status",
+  rm: "logout",
+  remove: "logout",
+  "config dump": "config show",
+};
 
-MCP Servers (shared by every harness):
-  mcp add <name> (--url <url> | -- <command...>) | mcp list | mcp status | mcp login <name> | mcp remove <name>
-
-Telemetry, Scheduling & Debugging:
-  status | list [--json] [--cached] [--color|--no-color]
-                                         Live probe by default (--cached: stored meters only); utilization & leases
-  probe [<account>] [--force] [--debug] [--json]
-                                         Poll live quotas (auto-discovers new windows)
-  set-quota <account> <win-id> <pct> [--resets-in <5h|7d|...>]
-                                         Manually record a quota reading (0..100%)
-  explain [--tier <t>] [--cli <c>] [--json]
-                                         Explain EDF scores, cache bonus, and disqualifications
-  pick [--tier <t>] [--cli <c>] [--json] Output top healthy account as JSON
-  open [--tier <t>] [--cli <c>] [-- <args...>]
-                                         Pick the top healthy account and open its CLI agent
-  dispatch [--tier <t>] [--cli <c>] [--prompt <text>] [--spec-file <path>] [--resume-lease <id>]
-                                         (no prompt: open an interactive session on the best account)
-                                         Dispatch work with automatic cross-account rollover
-  spawn [--tier <t>] [--cli <c>] [--prompt <text>] [--spec-file <path>] [--parent-lease <id>]
-        [--terminal-backend hooks_only|internal|rex] [--detach] [--json]
-                                         Quota-routed child session under parent lease (orchestration)
-  supervise --root-lease <id>              Long-lived supervisor for a root lease (internal backend)
-  handoffs [--all] [--json]              List unclaimed per-lease rollover handoffs
-  resume [<lease-id>] [--tier <t>] [--cli <c>]
-                                         Resume an unclaimed per-lease handoff
-  resume-session <session-id> [--tier <t>] [--cli <c>] [--parent-lease <id>] [--dry-run]
-                                         Find a harness session id across logged-in
-                                         accounts (incl. agy ~/.gemini/antigravity-cli),
-                                         import its transcript, and open a quota-routed
-                                         interactive session (optional child of a parent lease)
-  agents send --to <lease> --body <text> [--kind nudge|context|...] [--json]
-  agents post --body <text> [--kind status|result] [--outcome succeeded|failed|abandoned] [--json]
-  agents status [--root <lease-id>] [--all] [--json]  Child health (or global view with --all)
-  agents tail --child <lease-id> [--lines N]   Fallback ring log when a backend provides one
-  agents backends [--json]                   List terminal backends (add-ons optional)
-  agents close --child <lease-id> [--force]     Stop an accepted child and close its window
-  agents vacuum [--root <lease-id>] [--older-than-days 90] [--no-compact]
-  which <cli> [--tier <t>] [--json]      Show [shim] -> [account + env + args] -> [real binary]
-  smoke [--json] [--harness <c>] [--backend <ids>|all] [--live] [--live-spawn] [--strict]
-                                         All-harness + terminal-backend smoke (offline by default)
-  doctor [--json] [--smoke] [--live] …   Health checks; --smoke runs full harness smoke suite
-  daemon [--once]                        Run periodic background probe loop
-
-Run "hungry-agents <command> --help" for its options and examples.
-`;
-
-export function formatHours(hours: number): string {
-  if (!Number.isFinite(hours) || hours < 0) return "?";
-  if (hours < 1) return `${Math.round(hours * 60)}m`;
-  if (hours < 48) return `${hours.toFixed(1)}h`;
-  return `${(hours / 24).toFixed(1)}d`;
-}
-
-export function pct(val: number): string {
-  return `${(val * 100).toFixed(1)}%`;
-}
-
-export function parseBoolValue(val: string, key: string): boolean {
-  const lower = val.trim().toLowerCase();
-  if (["true", "1", "on", "yes"].includes(lower)) return true;
-  if (["false", "0", "off", "no"].includes(lower)) return false;
-  throw new Error(`Invalid boolean "${val}" for ${key} (use on/off or true/false)`);
-}
-
-export function isCursorAgentAuthenticated(
-  realBin: string,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  try {
-    const out = execFileSync(realBin, ["status", "--format", "json"], {
-      encoding: "utf8",
-      timeout: 5000,
-      stdio: ["ignore", "pipe", "ignore"],
-      env,
-    });
-    const parsed = JSON.parse(out) as { isAuthenticated?: boolean };
-    return parsed.isAuthenticated === true;
-  } catch {
-    return false;
+/** The most specific command named by the leading words of `words`. */
+export function findHelpPage(words: string[]): string | null {
+  for (let n = words.length; n > 0; n--) {
+    const typed = words.slice(0, n).join(" ");
+    const key = ALIASES[typed] ?? typed;
+    if (Object.hasOwn(COMMANDS, key)) return key;
   }
+  return null;
 }
 
-export function parseMaxOverageUsd(val: unknown): number {
-  const usd = Number(String(val).trim().replace(/^\$/, ""));
-  if (!Number.isFinite(usd) || usd < 0) {
-    throw new Error(`--max-overage must be a non-negative dollar amount`);
+const run = (line: string): string => (line.startsWith("hungry-agents ") ? line : `hungry-agents ${line}`);
+const block = (title: string, lines: string[]): string =>
+  lines.length ? `\n${title}:\n${lines.map((l) => `  ${l}`).join("\n")}\n` : "";
+
+export function renderHelpPage(key: string): string {
+  const { summary, usage, options = {}, notes, examples } = COMMANDS[key]!;
+  const optionLines = Object.entries(options).map(([name, spec]) => {
+    const typed = spec.type === "string" ? `--${name} ${spec.arg}` : `--${name}`;
+    return `${typed.padEnd(30)}  ${spec.help ?? ""}`.trimEnd();
+  });
+  return (
+    `hungry-agents ${key} — ${summary}\n` +
+    block("Usage", usage.map(run)) +
+    block("Options", optionLines) +
+    (notes ? `\n${notes.join("\n")}\n` : "") +
+    block("Examples", examples.map(run))
+  );
+}
+
+export function renderOverview(): string {
+  const groups = Object.entries(GROUPS).map(([title, commands]) =>
+    block(
+      title,
+      Object.entries(commands)
+        .filter(([, command]) => command.run)
+        .map(([key, { summary }]) => `${key.padEnd(22)} ${summary}`),
+    ),
+  );
+  return (
+    `hungry-agents v0.4.0 — Quota-paced multi-account agent scheduler & CLI shim\n` +
+    `${block("Usage", ["hungry-agents <command> [options]"])}${groups.join("")}\n` +
+    `Run "hungry-agents <command> --help" for its options and examples.\n`
+  );
+}
+
+/** Splits off the arguments after `--`, which belong to the harness. */
+function splitPassthrough(argv: string[]): [own: string[], passthrough: string[]] {
+  const at = argv.indexOf("--");
+  return at === -1 ? [argv, []] : [argv.slice(0, at), argv.slice(at + 1)];
+}
+
+/** The page to print for this command line, or null when it is not asking for help. */
+export function helpRequest(argv: string[]): string | null {
+  const [own] = splitPassthrough(argv);
+  const words = own[0] === "help" ? own.slice(1) : own;
+  const firstFlag = words.findIndex((a) => a.startsWith("-"));
+  const key = findHelpPage(firstFlag === -1 ? words : words.slice(0, firstFlag));
+  const bareGroup = own.length === 1 && key !== null && !COMMANDS[key]!.run;
+  return own[0] === "help" || bareGroup || own.some((a) => a === "-h" || a === "--help") ? key : null;
+}
+
+export async function runCommand(paths: HungryPaths, argv: string[]): Promise<void> {
+  const key = findHelpPage(argv);
+  if (!key) throw new Error(`Unknown command "${argv[0]}". Run "hungry-agents --help".`);
+  const command = COMMANDS[key]!;
+  const args = argv.slice(key.split(" ").length);
+  if (!command.run) {
+    const subcommands = Object.keys(COMMANDS)
+      .filter((k) => k.startsWith(`${key} `) && COMMANDS[k]!.run)
+      .map((k) => k.slice(key.length + 1));
+    const problem = args[0] ? `Unknown subcommand "${key} ${args[0]}"` : `"${key}" needs a subcommand`;
+    throw new Error(`${problem}. Expected one of: ${subcommands.join(", ")}`);
   }
-  return usd;
+  const [own, passthrough] = command.passthrough ? splitPassthrough(args) : [args, []];
+  const { values, positionals } = command.ownParser
+    ? { values: {}, positionals: args }
+    : parseArgs({ args: own, options: command.options ?? {}, allowPositionals: command.positionals ?? false });
+  await command.run(
+    new Invocation(paths, values as OptionValues<OptionSpecs>, positionals, passthrough, command.usage[0]),
+  );
+}
+
+/** Append where to read up, when an error came from how the command was typed. */
+export function withHelpPointer(err: unknown, argv: string[]): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const code = (err as { code?: unknown } | null)?.code;
+  const misTyped =
+    (typeof code === "string" && code.startsWith("ERR_PARSE_ARGS")) ||
+    /^(Usage:|Unknown |Invalid |Expected )|needs a subcommand|\brequires? (--|HUNGRY|an explicit)|\bCannot pass both\b|\bmust be /.test(message);
+  if (!misTyped || message.includes("--help")) return message;
+  const page = findHelpPage(argv);
+  return `${message}\n  See: hungry-agents ${page ? `${page} ` : ""}--help`;
 }

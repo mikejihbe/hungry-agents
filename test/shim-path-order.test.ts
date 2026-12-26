@@ -56,7 +56,7 @@ test("reinstall moves the block to the end; uninstall leaves the other lines apa
   assert.equal(content.match(/>>> hungry-agents/g)!.length, 1);
   assert.equal(upsertFencedBlock(content, ["x"]).match(/>>> hungry-agents/g)!.length, 1);
   assert.equal(removeFencedBlock(`a\n\n${upsertFencedBlock("", ["x"])}b\n`), "a\nb\n");
-  runUninstall(s.paths, { homeDir: s.home, platform: "darwin" });
+  runUninstall(s.paths, { homeDir: s.home });
   for (const name of [".zshrc", ".zprofile", ".bash_profile"]) {
     assert.doesNotMatch(readFileSync(join(s.home, name), "utf8"), /hungry-agents/, name);
   }

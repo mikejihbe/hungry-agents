@@ -11,7 +11,7 @@ import { HungryPaths, toSafeFileSlug } from "../paths.js";
 import { resolveAgyMcpConfigPath } from "../shims/agy-hooks.js";
 import type { AccountSpec, HarnessId } from "../types.js";
 import { serversFor, sharedEntries } from "./registry.js";
-import { agyManagedPath, GROK_BEGIN, GROK_END, loadSharedMcp } from "./shared.js";
+import { agyManagedPath, loadSharedMcp, withoutGrokBlock } from "./shared.js";
 
 export interface NativeServer {
   name: string;
@@ -55,7 +55,7 @@ function list(entries: unknown, source: string): NativeServer[] {
   }));
 }
 
-export function nativeServers(
+function nativeServers(
   account: AccountSpec,
   paths: HungryPaths,
   cwd: string,
@@ -75,16 +75,7 @@ export function nativeServers(
   }
   if (account.cli === "grok") {
     const file = join(account.env.GROK_HOME ?? join(profile, "grok"), "config.toml");
-    let text = existsSync(file) ? readFileSync(file, "utf8") : "";
-    const start = text.indexOf(GROK_BEGIN);
-    const end = text.indexOf(GROK_END);
-    if (start !== -1 && end !== -1) text = text.slice(0, start) + text.slice(end + GROK_END.length);
-    let tables: unknown;
-    try {
-      tables = parseToml(text).mcp_servers;
-    } catch {
-      tables = undefined;
-    }
+    const tables = read(file, (text) => parseToml(withoutGrokBlock(text))).mcp_servers;
     // Grok also reads Claude's and the project's files.
     const claude = join(home, ".claude.json");
     return [

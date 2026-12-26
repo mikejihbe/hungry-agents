@@ -1,486 +1,314 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { delimiter, join } from "node:path";
-import { parseArgs } from "node:util";
+import { join } from "node:path";
 import { probeAndRecordAccounts } from "../../collectors/index.js";
 import {
-  applyAutoDiscoveryToAccount,
   buildDefaultAccountSpec,
-  buildDefaultWindowSpec,
-  parseDurationHours,
+  OPENCODE_DEFAULT_MODEL,
+  OPENCODE_DEFAULT_URL,
   parseFlexibleFraction,
   resolveAccountLookup,
 } from "../../config/mutate.js";
-import { loadConfig, saveConfig, writeEmptyConfigIfMissing } from "../../config/schema.js";
-import { detectOpenCodeEndpoint, OpenCodeEndpoint } from "../../config/opencode-endpoint.js";
-import { normalizePathForComparison, resolveHungryPaths, toSafeFileSlug, HungryPaths } from "../../paths.js";
-import { evaluateAccountWindows, selectAccount } from "../../scheduler/engine.js";
-import {
-  ensureGrokProfileHooks,
-  ensureOpenCodeProviderConfig,
-  prepareSessionLaunchConfig,
-} from "../../shims/profile-setup.js";
-import {
-  CursorIsolationPlan,
-  ensureCursorIsolatedHome,
-  planCursorIsolation,
-} from "../../shims/cursor-isolation.js";
+import { detectOpenCodeEndpoint, stripTrailingV1 } from "../../config/opencode-endpoint.js";
+import { saveConfig } from "../../config/schema.js";
+import { type HungryPaths, toSafeFileSlug } from "../../paths.js";
+import { type CursorIsolationPlan, ensureCursorIsolatedHome, planCursorIsolation } from "../../shims/cursor-isolation.js";
+import { ensureGrokProfileHooks, ensureOpenCodeProviderConfig } from "../../shims/profile-setup.js";
 import { resolveUpstreamBinary } from "../../shims/resolve-binary.js";
-import { FsStateStore } from "../../state/fs-store.js";
 import {
-  CAPABILITY_TIERS, CapabilityTier, HARNESS_BINARY_NAMES, HARNESS_IDS, HarnessId,
-  LeaseRecord, ModelTierSpec, TierRole, WindowKind, WindowPacing,
+  type AccountSpec,
+  CAPABILITY_TIERS,
+  HARNESS_BINARY_NAMES,
+  HARNESS_IDS,
+  type HarnessId,
+  type HungryConfig,
 } from "../../types.js";
-import { normalizeOriginUrl } from "../../project/origin.js";
-import { REPO_SCOPE_FILENAME, resolveProjectScope, writeRepoScopeTags } from "../../project/resolve.js";
-import { emitScopeWarning, isUntaggedProjectPolicy, parseTagList } from "../../project/scope.js";
-import { loadOverageLedger } from "../../overage/ledger.js";
-import { accountMaxOverageUsd } from "../../overage/account.js";
-import { runDispatch } from "../dispatch.js";
-import { ensureFreshProbesForRouting } from "../../scheduler/probe-refresh.js";
-import { runDoctor } from "../doctor.js";
-import { claudeProfileCredentialsChanged, runInteractiveLogin, snapshotClaudeProfileCredentials } from "../interactive-login.js";
-import { runInstall, runUninstall } from "../installer.js";
-import { parseCliFlag, parseTierFlag } from "../flags.js";
-import { runSupervisorMain } from "../../orchestration/supervisor.js";
-import { formatHours, isCursorAgentAuthenticated, parseBoolValue, parseMaxOverageUsd, pct } from "../help.js";
+import {
+  type Command,
+  command,
+  flag,
+  type Invocation,
+  JSON_FLAG,
+  option,
+  type OptionValues,
+  parseChoice,
+  say,
+  sayJson,
+} from "../command.js";
+import { requireAccount } from "../errors.js";
+import { runInstall } from "../installer.js";
+import {
+  claudeProfileCredentialsChanged,
+  runInteractiveLogin,
+  snapshotClaudeProfileCredentials,
+} from "../interactive-login.js";
+import { applyLimits, LIMIT_OPTIONS } from "./account.js";
 
-export async function tryLoginCommand(
-  subcmd: string,
-  paths: HungryPaths,
-  rawArgv: string[],
-): Promise<boolean> {
-if (subcmd === "login") {
-  const { values, positionals } = parseArgs({
-    args: rawArgv.slice(1),
-    options: {
-      "no-overage": { type: "boolean", default: false },
-      "allow-overage": { type: "boolean", default: false },
-      "max-overage": { type: "string" },
-      "hard-limit": { type: "string" },
-      url: { type: "string" },
-      "api-key": { type: "string" },
-      model: { type: "string" },
-      concurrency: { type: "string" },
-      "register-only": { type: "boolean", default: false },
-      "no-install": { type: "boolean", default: false },
-      tags: { type: "string" },
-      json: { type: "boolean", default: false },
-    },
-    allowPositionals: true,
-  });
+const LOGIN_OPTIONS = {
+  ...LIMIT_OPTIONS,
+  "hard-limit": option("<pct>", "Never go past this share of a window (new accounts)"),
+  "api-key": option("<key>", "Endpoint key (opencode)"),
+  model: option("<id>", "Default model"),
+  "register-only": flag("Save the account without signing in"),
+  "no-install": flag("Do not install shims on first use"),
+  ...JSON_FLAG,
+};
+type LoginValues = OptionValues<typeof LOGIN_OPTIONS>;
 
-  if (!values["no-install"] && !existsSync(paths.shimsDir)) {
-    const isIsolatedEnv = Boolean(
-      process.env.HUNGRY_AGENTS_CONFIG_DIR ||
-        process.env.HUNGRY_AGENTS_DATA_DIR ||
-        process.env.HUNGRY_AGENTS_STATE_DIR,
-    );
-    runInstall(paths, {
-      modifyPath: !isIsolatedEnv,
-      // Nothing under an isolated setup should reach into the real home.
-      linkSkill: !isIsolatedEnv,
-    });
+const progress = (line: string): void => void process.stderr.write(`${line}\n`);
+
+/** `login claude work` names a harness and profile; `login claude:work` an existing account. */
+function namedAccount(accounts: AccountSpec[], typed: string, name?: string): { cli: HarnessId; name?: string } {
+  if (!HARNESS_IDS.includes(typed as HarnessId)) {
+    const existing = resolveAccountLookup(accounts, typed);
+    if (existing) return { cli: existing.cli, name: existing.id.split(":")[1] ?? existing.id };
   }
+  return { cli: parseChoice(typed, HARNESS_IDS, "CLI"), name };
+}
 
-  const firstPos = positionals[0];
-  if (!firstPos) {
-    throw new Error(
-      `Usage: hungry-agents login <claude|grok|agy|cursor|opencode> [name] [options]`,
-    );
-  }
-
-  const config = loadConfig(paths);
-  let cli: HarnessId;
-  let profileName: string | undefined;
-
-  // Support both `hungry-agents login claude work` AND re-authenticating an existing `hungry-agents login claude:work`
-  const existingLookup = resolveAccountLookup(config.accounts, firstPos);
-  if (existingLookup && !HARNESS_IDS.includes(firstPos as HarnessId)) {
-    cli = existingLookup.cli;
-    profileName = existingLookup.id.split(":")[1] ?? existingLookup.id;
-  } else {
-    const parsedCli = parseCliFlag(firstPos);
-    if (!parsedCli) {
-      throw new Error(
-        `Expected CLI (${HARNESS_IDS.join(", ")}) as first argument to login, got "${firstPos}"`,
-      );
-    }
-    cli = parsedCli;
-    profileName = positionals[1];
-  }
-
-  if (values["no-overage"] && values["allow-overage"]) {
-    throw new Error(`Cannot pass both --no-overage and --allow-overage`);
-  }
-  const maxOverageUsd =
-    values["max-overage"] !== undefined
-      ? parseMaxOverageUsd(values["max-overage"])
-      : undefined;
-  if (maxOverageUsd !== undefined && values["no-overage"]) {
-    throw new Error(
-      `Cannot pass both --no-overage and --max-overage; --max-overage 0 means included-quota-only`,
-    );
-  }
-  // A positive budget implies allow-overage; 0 means included-quota-only (strict).
-  const impliedIncludedOnly =
-    maxOverageUsd === undefined ? undefined : maxOverageUsd === 0;
-  const explicitOverageFlag =
-    Boolean(values["no-overage"]) ||
-    Boolean(values["allow-overage"]) ||
-    maxOverageUsd !== undefined;
-
-  const hardLimit = values["hard-limit"]
-    ? parseFlexibleFraction(String(values["hard-limit"]), "--hard-limit")
-    : undefined;
-  const maxConcurrency = values.concurrency
-    ? Number(values.concurrency)
-    : undefined;
-
-  const draftAccount = buildDefaultAccountSpec({
+/** The account to sign in to, with this command's flags applied but nothing saved. */
+function draftAccount(
+  { config, paths }: Invocation,
+  values: LoginValues,
+  { cli, name }: { cli: HarnessId; name?: string },
+): AccountSpec {
+  const fresh = buildDefaultAccountSpec({
     cli,
-    name: profileName,
-    includedOnly: impliedIncludedOnly ?? Boolean(values["no-overage"]),
-    hardLimit,
-    baseUrl: typeof values.url === "string" ? values.url : undefined,
-    model: typeof values.model === "string" ? values.model : undefined,
-    maxConcurrency,
+    name,
+    includedOnly: values["no-overage"] || Number(values["max-overage"]?.replace("$", "")) === 0,
+    hardLimit: values["hard-limit"] ? parseFlexibleFraction(values["hard-limit"], "--hard-limit") : undefined,
+    model: values.model,
     defaults: config.defaults,
     paths,
   });
-  if (maxOverageUsd !== undefined) {
-    draftAccount.max_overage_usd = maxOverageUsd === 0 ? null : maxOverageUsd;
+  const account = structuredClone(config.accounts.find((a) => a.id === fresh.id) ?? fresh);
+  applyLimits(account, values);
+  return account;
+}
+
+/**
+ * Without --url, use the endpoint a bare `opencode` run would. It replaces only an
+ * unset or built-in endpoint: one the user chose on purpose is never overwritten.
+ */
+function adoptOpenCodeEndpoint(account: AccountSpec, values: LoginValues): void {
+  const options = account.collector_options;
+  const detected = values.url ? null : detectOpenCodeEndpoint();
+  const unset = !options.base_url || options.base_url === OPENCODE_DEFAULT_URL;
+  const adopt = detected && (unset || detected.baseUrl === stripTrailingV1(options.base_url!)) ? detected : null;
+  if (adopt) {
+    progress(
+      `Using local opencode config: endpoint ${adopt.baseUrl}${adopt.model ? `, model ${adopt.model}` : ""}; ` +
+        "pass --url/--api-key/--model to override.",
+    );
+    if (unset) options.base_url = adopt.baseUrl;
   }
-
-  const existingIdx = config.accounts.findIndex(
-    (a) => a.id === draftAccount.id,
-  );
-  const tagsOverride =
-    values.tags !== undefined ? { tags: parseTagList(String(values.tags)) } : {};
-  const account =
-    existingIdx >= 0
-      ? {
-          ...config.accounts[existingIdx]!,
-          ...(values["no-overage"] ? { included_only: true } : {}),
-          ...(values["allow-overage"] ? { included_only: false } : {}),
-          ...(impliedIncludedOnly !== undefined
-            ? { included_only: impliedIncludedOnly }
-            : {}),
-          ...(maxOverageUsd !== undefined
-            ? {
-                max_overage_usd: maxOverageUsd === 0 ? null : maxOverageUsd,
-              }
-            : {}),
-          ...(values.url
-            ? {
-                collector_options: {
-                  ...config.accounts[existingIdx]!.collector_options,
-                  base_url: String(values.url),
-                },
-              }
-            : {}),
-          ...(maxConcurrency !== undefined
-            ? { max_concurrency: maxConcurrency }
-            : {}),
-          ...tagsOverride,
-        }
-      : { ...draftAccount, ...tagsOverride };
-
-  // opencode: without an explicit --url, consult the user's opencode
-  // config for the endpoint a bare `opencode` run would use. Adoption
-  // rules: the detected base URL replaces unset/placeholder endpoints;
-  // the detected API key and model sync when the stored endpoint is
-  // unset, a placeholder, or already matches the config's endpoint.
-  // A deliberately different endpoint is never clobbered.
-  const OPENCODE_PLACEHOLDER_URL = "http://127.0.0.1:11435";
-  const OPENCODE_PLACEHOLDER_MODEL = "omlx/Qwen3.5-122B-A10B-4bit";
-  const normalizeOpenCodeUrl = (u: string) =>
-    u.replace(/\/+$/, "").replace(/\/v1$/i, "");
-  let detectedOpenCode: OpenCodeEndpoint | null = null;
-  if (cli === "opencode") {
-    const existingBase =
-      existingIdx >= 0
-        ? config.accounts[existingIdx]!.collector_options.base_url
-        : undefined;
-    const baseIsPlaceholder =
-      existingIdx < 0 ||
-      !existingBase ||
-      existingBase === OPENCODE_PLACEHOLDER_URL;
-    if (!values.url) {
-      detectedOpenCode = detectOpenCodeEndpoint();
-    }
-    const endpointMatchesConfig =
-      detectedOpenCode && existingBase
-        ? normalizeOpenCodeUrl(detectedOpenCode.baseUrl) ===
-          normalizeOpenCodeUrl(existingBase)
-        : false;
-    const adoptDetected = baseIsPlaceholder || endpointMatchesConfig;
-    const effectiveBaseUrl =
-      typeof values.url === "string"
-        ? values.url
-        : baseIsPlaceholder
-          ? detectedOpenCode?.baseUrl
-          : undefined;
-    const effectiveApiKey =
-      typeof values["api-key"] === "string"
-        ? values["api-key"]
-        : adoptDetected
-          ? detectedOpenCode?.apiKey
-          : undefined;
-    const effectiveModel =
-      typeof values.model === "string"
-        ? values.model
-        : adoptDetected
-          ? detectedOpenCode?.model
-          : undefined;
-    if (detectedOpenCode && adoptDetected) {
-      process.stderr.write(
-        `Using local opencode config: endpoint ${detectedOpenCode.baseUrl}` +
-          (detectedOpenCode.model
-            ? `, model ${detectedOpenCode.model}`
-            : "") +
-          "; pass --url/--api-key/--model to override.\n",
-      );
-    }
-    const collectorOptions = { ...account.collector_options };
-    let collectorTouched = false;
-    if (effectiveBaseUrl && collectorOptions.base_url !== effectiveBaseUrl) {
-      collectorOptions.base_url = effectiveBaseUrl;
-      collectorTouched = true;
-    }
-    if (effectiveApiKey && collectorOptions.api_key !== effectiveApiKey) {
-      collectorOptions.api_key = effectiveApiKey;
-      collectorTouched = true;
-    }
-    if (collectorTouched) {
-      account.collector_options = collectorOptions;
-    }
-    // Adopt the local config's default model when the account still carries
-    // the built-in placeholder model.
-    if (effectiveModel) {
-      for (const tier of CAPABILITY_TIERS) {
-        const spec = account.models[tier];
-        if (
-          spec &&
-          (!spec.model || spec.model === OPENCODE_PLACEHOLDER_MODEL)
-        ) {
-          account.models[tier] = { ...spec, model: effectiveModel };
-        }
-      }
-    }
+  const apiKey = values["api-key"] ?? adopt?.apiKey;
+  if (apiKey) options.api_key = apiKey;
+  const model = values.model ?? adopt?.model;
+  for (const tier of CAPABILITY_TIERS) {
+    const spec = account.models[tier];
+    if (model && spec && (!spec.model || spec.model === OPENCODE_DEFAULT_MODEL)) spec.model = model;
   }
+}
 
-  const profileDir =
-    account.profile_dir ??
-    join(paths.profilesDir, toSafeFileSlug(account.id));
+/** Points the account at credentials of its own, where the harness allows it. */
+function isolateProfile(account: AccountSpec, profileDir: string, name?: string): CursorIsolationPlan | null {
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-
-  let cursorIsolation: CursorIsolationPlan | null = null;
-  if (
-    cli === "cursor" &&
-    profileName !== undefined &&
-    profileName !== "default"
-  ) {
-    cursorIsolation = planCursorIsolation(profileDir);
-    if (cursorIsolation.homeDir) {
-      mkdirSync(cursorIsolation.homeDir, { recursive: true, mode: 0o700 });
-    }
-    ensureCursorIsolatedHome(cursorIsolation);
-    account.env = { ...account.env, ...cursorIsolation.env };
-    account.collector_options = {
-      ...account.collector_options,
-      auth_file: cursorIsolation.authFile,
-    };
-  }
-
-  if (cli === "grok") {
+  if (account.cli === "grok") {
     const grokHome = join(profileDir, "grok");
     mkdirSync(grokHome, { recursive: true, mode: 0o700 });
     ensureGrokProfileHooks(grokHome);
-    account.env = {
-      ...account.env,
-      GROK_HOME: grokHome,
-      GROK_AUTH_PATH: join(grokHome, "auth.json"),
-    };
+    Object.assign(account.env, { GROK_HOME: grokHome, GROK_AUTH_PATH: join(grokHome, "auth.json") });
   }
-
-  if (cli === "opencode") {
-    const lowModel =
-      account.models.low ??
-      account.models.medium ?? {
-        model:
-          (typeof values.model === "string" ? values.model : undefined) ??
-          detectedOpenCode?.model ??
-          OPENCODE_PLACEHOLDER_MODEL,
-        role: "primary" as const,
-        optimistic_turn_cost: 0,
-      };
-    ensureOpenCodeProviderConfig(profileDir, account, lowModel);
+  if (account.cli === "opencode") {
+    const { low, medium } = account.models;
+    const model = { model: OPENCODE_DEFAULT_MODEL, role: "primary", optimistic_turn_cost: 0 } as const;
+    ensureOpenCodeProviderConfig(profileDir, account, low ?? medium ?? model);
   }
+  // An unnamed cursor account shares the machine-wide sign-in.
+  if (account.cli !== "cursor" || name === undefined || name === "default") return null;
+  const isolation = planCursorIsolation(profileDir);
+  if (isolation.homeDir) mkdirSync(isolation.homeDir, { recursive: true, mode: 0o700 });
+  ensureCursorIsolatedHome(isolation);
+  Object.assign(account.env, isolation.env);
+  account.collector_options.auth_file = isolation.authFile;
+  return isolation;
+}
 
-  // Run interactive CLI login unless `--register-only` or local HTTP OpenCode endpoint
-  if (!values["register-only"] && cli !== "opencode") {
-    const realBin = resolveUpstreamBinary(
-      HARNESS_BINARY_NAMES[cli],
-      paths.shimsDir,
-    );
-    if (!realBin) {
-      throw new Error(
-        `Upstream binary "${HARNESS_BINARY_NAMES[cli]}" not found on PATH (pass --register-only to add config without running interactive login)`,
-      );
-    }
-
-    // Antigravity shares its desktop/CLI session when already signed in; only launch `agy` login if needed.
-    // Unnamed cursor accounts share the machine-wide keychain sign-in; named accounts
-    // use isolated file-store credentials (cursorIsolation).
-    let needsInteractiveLogin = cli !== "agy";
-    if (cli === "cursor") {
-      needsInteractiveLogin = !isCursorAgentAuthenticated(
-        realBin,
-        cursorIsolation?.env,
-      );
-      if (!needsInteractiveLogin) {
-        process.stderr.write(
-          cursorIsolation
-            ? `cursor profile "${account.id}" is already authenticated; reusing its isolated sign-in.\n`
-            : `cursor-agent already signed in; reusing its existing sign-in for "${account.id}".\n`,
-        );
-      }
-    }
-    if (needsInteractiveLogin) {
-      const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        ...account.env,
-      };
-      let loginArgs: string[] = [];
-      if (cli === "claude") {
-        env.CLAUDE_CONFIG_DIR = account.env.CLAUDE_CONFIG_DIR ?? profileDir;
-        // `claude login` is not an auth subcommand in current Claude Code:
-        // it boots the interactive REPL with "login" as the prompt text.
-        // `claude auth login` runs the browser OAuth flow and exits.
-        loginArgs = ["auth", "login"];
-      } else if (cli === "cursor") {
-        loginArgs = ["login"];
-        if (cursorIsolation) {
-          process.stderr.write(
-            `If your browser is already signed in to a different Cursor account, complete this login in a private window.\n`,
-          );
-        }
-      } else if (cli === "grok") {
-        loginArgs = [
-          "login",
-          "--leader-socket",
-          join(profileDir, "leader.sock"),
-        ];
-      }
-
-      process.stderr.write(
-        `Launching "${cli} ${loginArgs.join(" ")}" for isolated profile "${account.id}" (${profileDir})...\n`,
-      );
-      // Claude Code may hand off to an interactive session after the
-      // browser login instead of exiting; poll the profile's own
-      // credentials so we can close that session and finish registration.
-      const credsBefore =
-        cli === "claude"
-          ? await snapshotClaudeProfileCredentials(profileDir)
-          : null;
-      const loginResult = await runInteractiveLogin({
-        bin: realBin,
-        args: loginArgs,
-        env,
-        // Run the auth flow inside the profile dir: no folder-trust prompt
-        // for the user's repo, and no project config leakage.
-        cwd:
-          cli === "claude" || cli === "cursor" ? profileDir : undefined,
-        detectSuccess:
-          cli === "claude"
-            ? () =>
-                claudeProfileCredentialsChanged(credsBefore, profileDir)
-            : undefined,
-      });
-
-      if (!loginResult.success) {
-        throw new Error(
-          `Interactive login exited with code ${loginResult.exitCode}; "${account.id}" was not added to config.`,
-        );
-      }
-
-      if (loginResult.success && cursorIsolation) {
-        if (!isCursorAgentAuthenticated(realBin, cursorIsolation.env)) {
-          throw new Error(
-            `cursor-agent login finished but "${account.id}" still reports unauthenticated under its isolated credential store (${cursorIsolation.authFile}); account was not added.`,
-          );
-        }
-      }
-    }
-  }
-
-  // Save account into config and immediately probe to auto-discover windows & overage flags!
-  if (existingIdx >= 0) {
-    config.accounts[existingIdx] = account;
-  } else {
-    config.accounts.push(account);
-  }
-  saveConfig(config, paths);
-
-  const store = new FsStateStore(paths);
-  const signedIn = !values["register-only"] && cli !== "opencode";
-  if (signedIn) store.forgetAuthFailure(account.id);
-  const { results, discoveryNotes } = await probeAndRecordAccounts(
-    config,
-    store,
-    paths,
-    account.id,
-    // A new sign-in deserves a fresh answer, whatever the old one got.
-    { persistDiscoveredConfig: false, force: signedIn },
-  );
-  const probeRes = results[0];
-  if (probeRes && probeRes.ok) {
-    const disc = applyAutoDiscoveryToAccount({
-      account,
-      probeResult: probeRes,
-      defaults: config.defaults,
-      explicitOverageFlagPassed: explicitOverageFlag,
+function isCursorSignedIn(binary: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  try {
+    const out = execFileSync(binary, ["status", "--format", "json"], {
+      encoding: "utf8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "ignore"],
+      env,
     });
-    if (disc.changed || discoveryNotes.length > 0) {
-      saveConfig(config, paths);
-    }
-    for (const n of disc.notes) {
-      if (!discoveryNotes.includes(`${account.id}: ${n}`)) {
-        discoveryNotes.push(`${account.id}: ${n}`);
-      }
-    }
+    return (JSON.parse(out) as { isAuthenticated?: boolean }).isAuthenticated === true;
+  } catch {
+    return false;
   }
+}
 
-  if (values.json) {
-    process.stdout.write(
-      JSON.stringify(
-        { account, probe: probeRes ?? null, discovery_notes: discoveryNotes },
-        null,
-        2,
-      ) + "\n",
+/** Runs the harness's own browser sign-in inside the account's profile. */
+async function signIn(
+  account: AccountSpec,
+  profileDir: string,
+  paths: HungryPaths,
+  isolation: CursorIsolationPlan | null,
+): Promise<void> {
+  const { cli, id } = account;
+  const binary = resolveUpstreamBinary(HARNESS_BINARY_NAMES[cli], paths.shimsDir);
+  if (!binary) {
+    throw new Error(
+      `Upstream binary "${HARNESS_BINARY_NAMES[cli]}" not found on PATH ` +
+        "(pass --register-only to add config without running interactive login)",
     );
-    return true;
+  }
+  // Antigravity shares its desktop and CLI session.
+  if (cli === "agy") return;
+  if (cli === "cursor" && isCursorSignedIn(binary, isolation?.env)) {
+    progress(
+      isolation
+        ? `cursor profile "${id}" is already authenticated; reusing its isolated sign-in.`
+        : `cursor-agent already signed in; reusing its existing sign-in for "${id}".`,
+    );
+    return;
+  }
+  if (isolation) {
+    progress(
+      "If your browser is already signed in to a different Cursor account, complete this login in a private window.",
+    );
   }
 
-  process.stdout.write(
-    `Registered "${account.id}" (cli=${account.cli}, included_only=${account.included_only}, profile=${profileDir})\n`,
+  const isClaude = cli === "claude";
+  const env: NodeJS.ProcessEnv = { ...process.env, ...account.env };
+  if (isClaude) env.CLAUDE_CONFIG_DIR = account.env.CLAUDE_CONFIG_DIR ?? profileDir;
+  // `claude login` would open a chat with "login" as its prompt.
+  const args = isClaude ? ["auth", "login"] : ["login"];
+  if (cli === "grok") args.push("--leader-socket", join(profileDir, "leader.sock"));
+  progress(`Launching "${cli} ${args.join(" ")}" for isolated profile "${id}" (${profileDir})...`);
+
+  // Claude Code may stay open after the browser sign-in, so watch for its credentials.
+  const before = isClaude ? await snapshotClaudeProfileCredentials(profileDir) : null;
+  const result = await runInteractiveLogin({
+    bin: binary,
+    args,
+    env,
+    // Inside the profile there is no folder-trust prompt and no project config.
+    cwd: cli === "grok" ? undefined : profileDir,
+    detectSuccess: isClaude ? () => claudeProfileCredentialsChanged(before, profileDir) : undefined,
+  });
+  if (!result.success) {
+    throw new Error(`Interactive login exited with code ${result.exitCode}; "${id}" was not added to config.`);
+  }
+  if (isolation && !isCursorSignedIn(binary, isolation.env)) {
+    throw new Error(
+      `cursor-agent login finished but "${id}" still reports unauthenticated under its isolated credential store ` +
+        `(${isolation.authFile}); account was not added.`,
+    );
+  }
+}
+
+/** Shims go in on first use. An isolated setup must not reach into the real home. */
+function installOnFirstUse(paths: HungryPaths): void {
+  if (existsSync(paths.shimsDir)) return;
+  const { HUNGRY_AGENTS_CONFIG_DIR, HUNGRY_AGENTS_DATA_DIR, HUNGRY_AGENTS_STATE_DIR } = process.env;
+  const isolated = Boolean(HUNGRY_AGENTS_CONFIG_DIR || HUNGRY_AGENTS_DATA_DIR || HUNGRY_AGENTS_STATE_DIR);
+  runInstall(paths, { modifyPath: !isolated, linkSkill: !isolated });
+}
+
+function upsertAccount(config: HungryConfig, account: AccountSpec): void {
+  const at = config.accounts.findIndex((a) => a.id === account.id);
+  config.accounts.splice(at === -1 ? config.accounts.length : at, 1, account);
+}
+
+async function login(invocation: Invocation<typeof LOGIN_OPTIONS>): Promise<void> {
+  const { paths, values, positionals } = invocation;
+  const typed = invocation.required(0);
+  if (!values["no-install"]) installOnFirstUse(paths);
+  const { config, store } = invocation;
+  const target = namedAccount(config.accounts, typed, positionals[1]);
+  const account = draftAccount(invocation as unknown as Invocation, values, target);
+  if (account.cli === "opencode") adoptOpenCodeEndpoint(account, values);
+
+  const profileDir = account.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(account.id));
+  const isolation = isolateProfile(account, profileDir, target.name);
+  const signedIn = !values["register-only"] && account.cli !== "opencode";
+  if (signedIn) await signIn(account, profileDir, paths, isolation);
+
+  upsertAccount(config, account);
+  saveConfig(config, paths);
+  if (signedIn) store.forgetAuthFailure(account.id);
+  const { results, discoveryNotes } = await probeAndRecordAccounts(config, store, paths, account.id, {
+    persistDiscoveredConfig: false,
+    // A new sign-in deserves a fresh answer, whatever the old one got.
+    force: signedIn,
+    keepOverageMode: Boolean(
+      values["no-overage"] || values["allow-overage"] || values["max-overage"] !== undefined,
+    ),
+  });
+  const probe = results[0];
+  if (discoveryNotes.length > 0 || probe?.ok) saveConfig(config, paths);
+
+  if (values.json) return sayJson({ account, probe: probe ?? null, discovery_notes: discoveryNotes });
+  say(
+    `Registered "${account.id}" (cli=${account.cli}, included_only=${account.included_only}, profile=${profileDir})`,
   );
-  if (account.max_overage_usd !== null && account.max_overage_usd !== undefined) {
-    process.stdout.write(
-      `  paid-overflow cap: $${account.max_overage_usd}/mo (last-resort stage only)\n`,
-    );
+  if (account.max_overage_usd != null) {
+    say(`  paid-overflow cap: $${account.max_overage_usd}/mo (last-resort stage only)`);
   }
-  for (const note of discoveryNotes) {
-    process.stdout.write(`  auto-discovered: ${note}\n`);
-  }
-  if (probeRes) {
-    process.stdout.write(
-      `  initial probe: ${probeRes.ok ? "OK" : `${probeRes.status} (${probeRes.error_msg ?? ""})`}\n`,
-    );
-  }
-  return true;
+  for (const found of discoveryNotes) say(`  auto-discovered: ${found}`);
+  if (probe) say(`  initial probe: ${probe.ok ? "OK" : `${probe.status} (${probe.error_msg ?? ""})`}`);
 }
 
-  return false;
-}
+export const LOGIN_COMMANDS: Record<string, Command> = {
+  login: command({
+    summary: "Sign in to an isolated profile and register it",
+    usage: [
+      `login <${HARNESS_IDS.join("|")}> [name] [options]`,
+      "login <account>                 Sign an existing account in again",
+    ],
+    options: LOGIN_OPTIONS,
+    examples: [
+      "login claude work --no-overage --tags work",
+      "login claude:work",
+      "login opencode studio --url http://mac-studio.local:11435",
+    ],
+    positionals: true,
+    run: login,
+  }),
+
+  logout: command({
+    summary: "Remove an account from the config (aliases: rm, remove)",
+    usage: ["logout <account> [--purge] [--dry-run]"],
+    options: {
+      purge: flag("Also delete the account's sign-in directory"),
+      "dry-run": flag("Show what would be removed; change nothing"),
+    },
+    examples: ["logout claude:work --dry-run", "logout grok:personal --purge"],
+    positionals: true,
+    run({ paths, config, values, required }) {
+      const { id, profile_dir: profile } = requireAccount(config.accounts, required(0));
+      const purge = values.purge && profile && existsSync(profile);
+      if (values["dry-run"]) {
+        const signInFate = purge
+          ? `Would delete profile directory ${profile}.`
+          : values.purge
+            ? "There is no profile directory to delete."
+            : `Would keep the sign-in at ${profile} (pass --purge to delete it).`;
+        return say(
+          `Dry run: nothing was changed.\nWould remove "${id}" from config and its stored quota readings.\n${signInFate}`,
+        );
+      }
+      config.accounts = config.accounts.filter((a) => a.id !== id);
+      saveConfig(config, paths);
+      rmSync(join(paths.quotasDir, `${toSafeFileSlug(id)}.json`), { force: true });
+      if (purge) rmSync(profile, { recursive: true, force: true });
+      say(
+        purge
+          ? `Removed "${id}" from config and purged profile directory ${profile}.`
+          : `Removed "${id}" from config (auth profile preserved at ${profile}; pass --purge to delete).`,
+      );
+    },
+  }),
+};

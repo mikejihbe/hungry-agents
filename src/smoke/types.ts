@@ -1,5 +1,4 @@
-import { HarnessId } from "../types.js";
-import { TerminalBackendId } from "../orchestration/terminal-backends/types.js";
+import type { HarnessId } from "../types.js";
 import type { ChildIntrospectionBundle } from "./child-introspect.js";
 
 export type SmokeSeverity = "pass" | "warn" | "fail" | "skip";
@@ -8,12 +7,32 @@ export interface SmokeCheck {
   /** Stable id, e.g. `agy:hook:session_start` or `backend:rex:reachable` */
   id: string;
   harness?: HarnessId;
-  backend?: TerminalBackendId | "all";
+  backend?: string;
   severity: SmokeSeverity;
   detail: string;
   /** Actionable fix for humans / agents */
   hint?: string;
   evidence?: Record<string, unknown>;
+}
+
+/** Makes checks about one subject; a check that is just true or false passes or fails. */
+export function checksAbout(idPrefix: string, subject: { harness?: HarnessId; backend?: string } = {}) {
+  return (
+    name: string,
+    result: SmokeSeverity | boolean,
+    detail: string,
+    extra: Pick<SmokeCheck, "hint" | "evidence"> = {},
+  ): SmokeCheck => ({
+    id: `${idPrefix}:${name}`,
+    ...subject,
+    severity: typeof result === "string" ? result : result ? "pass" : "fail",
+    detail,
+    ...extra,
+  });
+}
+
+export function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 export interface SmokeRunOptions {

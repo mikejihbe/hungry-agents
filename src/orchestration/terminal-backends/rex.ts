@@ -1,4 +1,4 @@
-import { HungryPaths, resolveHungryPaths } from "../../paths.js";
+import type { HungryPaths } from "../../paths.js";
 import {
   buildRexEnvFlags,
   execRex,
@@ -8,121 +8,38 @@ import {
   rexServerTarget,
   rexSessionTarget,
 } from "./rex-cli.js";
-import {
-  TerminalBackend,
-  TerminalNudgeInput,
-  TerminalNudgeResult,
-  TerminalSpawnHandle,
-} from "./types.js";
-
-export interface RexSpawnInput {
-  argv: string[];
-  env: NodeJS.ProcessEnv;
-  cwd: string;
-  label?: string;
-  /** Explicit Rex window/tab label shown in the leftnav sidebar. */
-  windowLabel?: string;
-  /** Ordered candidate Rex window_ids to place this child window immediately after (first live one wins, then parent REX_BLOCK window). */
-  afterWindowId?: string | null;
-  candidateAfterWindowIds?: string[];
-  /** Make the newly opened Rex window active/visible (default true; override with HUNGRY_AGENTS_REX_FOCUS=false). */
-  focus?: boolean;
-  /** Keep pane open after command exit (default false for interactive TUIs, true for headless runs). */
-  keepOpen?: boolean;
-}
-
-export interface RexSpawnOutcome {
-  handle: TerminalSpawnHandle;
-  creation: ReturnType<typeof parseRexCreationJson>;
-  detail?: string;
-}
-
-function blockFromHandle(handle: TerminalSpawnHandle): string | null {
-  const id = handle.handle_json.block_id;
-  return typeof id === "string" && id.trim() ? id.trim() : null;
-}
-
-function parseEnvBool(raw: string | undefined): boolean | undefined {
-  if (!raw?.trim()) return undefined;
-  const v = raw.trim().toLowerCase();
-  if (v === "1" || v === "true" || v === "yes") return true;
-  if (v === "0" || v === "false" || v === "no") return false;
-  return undefined;
-}
+import type { TerminalBackend, TerminalSpawnHandle } from "./types.js";
 
 export const rexBackend: TerminalBackend = {
   id: "rex",
   label: "Rex terminal multiplexer",
-  available(paths: HungryPaths) {
-    return rexServerReachable(paths);
+  available: (paths) => rexServerReachable(paths),
+  async deliverNudge(paths, handle, input) {
+    if (!handle.block_id) return { delivered: false, detail: "rex handle missing block_id" };
+    const inBlock = ["-b", handle.block_id];
+    const steps = [["send", ...inBlock, "--", input.body]];
+    if (input.submit) steps.push(["send-key", ...inBlock, "enter"]);
+    for (const step of steps) {
+      const { status, stderr } = execRex(paths, [...rexServerTarget(process.env), ...step]);
+      if (status !== 0) return { delivered: false, detail: stderr.trim() || `rex ${step[0]} exited ${status}` };
+    }
+    return { delivered: true, detail: input.submit ? "rex send + send-key enter" : "rex send" };
   },
-  async deliverNudge(
-    paths: HungryPaths,
-    handle: TerminalSpawnHandle,
-    input: TerminalNudgeInput,
-  ): Promise<TerminalNudgeResult> {
-    const block = blockFromHandle(handle);
-    if (!block) {
-      return { delivered: false, detail: "rex handle missing block_id" };
-    }
-    if (!rexServerReachable(paths)) {
-      return { delivered: false, detail: "rex server not reachable" };
-    }
-    const server = rexServerTarget(process.env);
-    const sendRes = execRex(paths, [
-      ...server,
-      "send",
-      "-b",
-      block,
-      "--",
-      input.body,
-    ]);
-    if (sendRes.status !== 0) {
-      return {
-        delivered: false,
-        detail: sendRes.stderr.trim() || `rex send exited ${sendRes.status}`,
-      };
-    }
-    if (input.submit) {
-      const keyRes = execRex(paths, [
-        ...server,
-        "send-key",
-        "-b",
-        block,
-        "enter",
-      ]);
-      if (keyRes.status !== 0) {
-        return {
-          delivered: false,
-          detail:
-            keyRes.stderr.trim() || `rex send-key exited ${keyRes.status}`,
-        };
-      }
-      return { delivered: true, detail: "rex send + send-key enter" };
-    }
-    return { delivered: true, detail: "rex send" };
-  },
-  async readTail(
-    handle: TerminalSpawnHandle,
-    lines: number,
-  ): Promise<{ text: string; source: string } | null> {
-    const block = blockFromHandle(handle);
-    if (!block) return null;
-    const paths = resolveHungryPaths();
-    const server = rexServerTarget(process.env);
-    const res = execRex(paths, [
-      ...server,
-      "capture",
-      "-b",
-      block,
-      "--trim",
-    ]);
+  readTail(paths, handle, lines) {
+    if (!handle.block_id) return null;
+    const res = execRex(paths, [...rexServerTarget(process.env), "capture", "-b", handle.block_id, "--trim"]);
     if (res.status !== 0 || !res.stdout.trim()) return null;
     const text = res.stdout.trimEnd();
-    const tail = lines > 0 ? text.split("\n").slice(-lines).join("\n") : text;
-    return { text: tail, source: "rex capture" };
+    return lines > 0 ? text.split("\n").slice(-lines).join("\n") : text;
   },
 };
+
+function envFlag(raw: string | undefined): boolean | undefined {
+  const value = raw?.trim().toLowerCase() ?? "";
+  if (["1", "true", "yes"].includes(value)) return true;
+  if (["0", "false", "no"].includes(value)) return false;
+  return undefined;
+}
 
 /**
  * Start a child under a new Rex terminal window/block (`rex run --json`),
@@ -130,122 +47,92 @@ export const rexBackend: TerminalBackend = {
  */
 export function spawnChildInRex(
   paths: HungryPaths,
-  input: RexSpawnInput,
-): RexSpawnOutcome {
-  if (!rexServerReachable(paths, input.env)) {
+  input: {
+    argv: string[];
+    env: NodeJS.ProcessEnv;
+    cwd: string;
+    label: string;
+    /** Window label shown in the leftnav sidebar. */
+    windowLabel?: string;
+    /** Windows to place the new one after; the first live one wins, then the parent's. */
+    candidateAfterWindowIds?: string[];
+    /** Show the new window (default true; HUNGRY_AGENTS_REX_FOCUS overrides the default). */
+    focus?: boolean;
+    /** Keep the pane open after the command exits (HUNGRY_AGENTS_REX_KEEP_OPEN overrides the default). */
+    keepOpen?: boolean;
+  },
+): TerminalSpawnHandle {
+  const { env, label } = input;
+  if (!rexServerReachable(paths, env)) {
     throw new Error(
       "Rex is not available (install Rex and ensure `rex ls` succeeds, or set HUNGRY_AGENTS_REX_BIN)",
     );
   }
-
-  const server = rexServerTarget(input.env);
-  const session = rexSessionTarget(input.env);
-  const label =
-    input.label?.trim() ||
-    `ha-child-${Math.random().toString(36).slice(2, 8)}`;
-  // Leading spaces are the tree indent, so only the end is trimmed.
+  const session = rexSessionTarget(env);
   const windowLabel = input.windowLabel?.trimEnd() || label;
+  const focus = input.focus ?? envFlag(env.HUNGRY_AGENTS_REX_FOCUS) ?? true;
+  const keepOpen = input.keepOpen ?? envFlag(env.HUNGRY_AGENTS_REX_KEEP_OPEN) ?? false;
 
-  const envFocus = parseEnvBool(input.env.HUNGRY_AGENTS_REX_FOCUS);
-  const focus = input.focus ?? envFocus ?? true;
+  // Look before spawning, while the parent's block is easy to tell from the new one.
+  const blocks = listRexSessionBlocks(paths, env);
+  const parentWindow = blocks.find((b) => b.block_id === env.REX_BLOCK?.trim())?.window_id;
+  const anchor =
+    input.candidateAfterWindowIds?.find((id) => blocks.some((b) => b.window_id === id)) ?? parentWindow;
 
-  const envKeepOpen = parseEnvBool(input.env.HUNGRY_AGENTS_REX_KEEP_OPEN);
-  const keepOpen = input.keepOpen ?? envKeepOpen ?? false;
-
-  // Snapshot live session blocks before spawning so we can locate the parent/sibling window to place after.
-  const preBlocks = listRexSessionBlocks(paths, input.env);
-  const liveWindowIds = new Set(
-    preBlocks.map((b) => b.window_id).filter((w): w is string => Boolean(w)),
+  const res = execRex(
+    paths,
+    [
+      ...rexServerTarget(env),
+      "run",
+      "--json",
+      ...(keepOpen ? ["--keep-open"] : []),
+      `--focus=${focus}`,
+      "--shell=none",
+      "-c",
+      input.cwd,
+      ...(session ? ["-s", session] : []),
+      "--label",
+      label,
+      ...buildRexEnvFlags(env),
+      "--",
+      ...input.argv,
+    ],
+    { env },
   );
-  const parentBlockId = input.env.REX_BLOCK?.trim();
-  const parentWindowId = parentBlockId
-    ? preBlocks.find((b) => b.block_id === parentBlockId)?.window_id ?? null
-    : null;
-  const candidates = [
-    ...(input.afterWindowId ? [input.afterWindowId] : []),
-    ...(input.candidateAfterWindowIds ?? []),
-  ];
-  const matchedCandidate =
-    candidates.find((id) => Boolean(id) && liveWindowIds.has(id)) ?? null;
-  const anchorWindowId = matchedCandidate ?? parentWindowId;
-
-  const rexArgs = [
-    ...server,
-    "run",
-    "--json",
-    ...(keepOpen ? ["--keep-open"] : []),
-    `--focus=${focus ? "true" : "false"}`,
-    "--shell=none",
-    "-c",
-    input.cwd,
-    ...(session ? ["-s", session] : []),
-    "--label",
-    label,
-    ...buildRexEnvFlags(input.env),
-    "--",
-    ...input.argv,
-  ];
-
-  const res = execRex(paths, rexArgs, { env: input.env });
-  const creation = parseRexCreationJson(res.stdout);
-  if (res.status !== 0 || !creation) {
-    const msg =
-      res.stderr.trim() ||
-      res.stdout.trim() ||
-      `rex run failed (status ${res.status})`;
-    throw new Error(msg);
+  const created = parseRexCreationJson(res.stdout);
+  if (res.status !== 0 || !created) {
+    throw new Error(res.stderr.trim() || res.stdout.trim() || `rex run failed (status ${res.status})`);
   }
-
-  if (creation.window_id) {
-    placeRexWindow(paths, input.env, {
-      windowId: creation.window_id,
+  if (created.window_id) {
+    placeRexWindow(paths, env, {
+      windowId: created.window_id,
       label: windowLabel,
-      afterCandidates: anchorWindowId ? [anchorWindowId] : [],
+      afterCandidates: anchor ? [anchor] : [],
     });
   }
-
-  const handle: TerminalSpawnHandle = {
-    backend_id: "rex",
-    handle_json: {
-      block_id: creation.block_id,
-      session_id: creation.session_id ?? null,
-      window_id: creation.window_id ?? null,
-      label,
-      window_label: windowLabel,
-    },
-    tail_log_path: null,
+  return {
+    block_id: created.block_id,
+    session_id: created.session_id ?? null,
+    window_id: created.window_id ?? null,
+    label,
+    window_label: windowLabel,
   };
-
-  return { handle, creation };
 }
+
 /** Names a window and moves it after the first other candidate window. */
 export function placeRexWindow(
   paths: HungryPaths,
   env: NodeJS.ProcessEnv,
   input: { windowId: string; label: string; afterCandidates: string[] },
 ): void {
-  const server = rexServerTarget(env);
   const session = rexSessionTarget(env);
-  const inSession = session ? ["-s", session] : [];
-  execRex(
-    paths,
-    [...server, "window", "rename", ...inSession, input.windowId, input.label],
-    { env },
-  );
-  const after = input.afterCandidates.find((id) => id !== input.windowId);
-  if (after) {
+  const rexWindow = (verb: string, ...args: string[]) =>
     execRex(
       paths,
-      [
-        ...server,
-        "window",
-        "move",
-        ...inSession,
-        input.windowId,
-        "--after",
-        after,
-      ],
+      [...rexServerTarget(env), "window", verb, ...(session ? ["-s", session] : []), input.windowId, ...args],
       { env },
     );
-  }
+  rexWindow("rename", input.label);
+  const after = input.afterCandidates.find((id) => id !== input.windowId);
+  if (after) rexWindow("move", "--after", after);
 }

@@ -1,44 +1,24 @@
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
-import {
-  expandTilde,
-  HungryPaths,
-  resolveHungryPaths,
-  toSafeFileSlug,
-} from "../paths.js";
-import {
-  AccountSpec,
-  CAPABILITY_TIERS,
-  CapabilityTier,
-  COLLECTOR_KINDS,
-  CollectorKind,
-  DefaultsConfig,
-  HARNESS_IDS,
-  HarnessId,
-  HungryConfig,
-  ModelTierSpec,
-  ProjectOriginSpec,
-  TierRole,
-  UntaggedProjectPolicy,
-  WindowKind,
-  WindowPacing,
-  WindowSpec,
-} from "../types.js";
-import { isUntaggedProjectPolicy, normalizeTagArray } from "../project/scope.js";
+import { expandTilde, type HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
 import { normalizeOriginUrl } from "../project/origin.js";
+import { normalizeTagArray, UNTAGGED_PROJECT_POLICIES } from "../project/scope.js";
+import {
+  type AccountSpec,
+  CAPABILITY_TIERS,
+  COLLECTOR_KINDS,
+  type DefaultsConfig,
+  EFFORT_LEVELS,
+  HARNESS_IDS,
+  type HungryConfig,
+  type ModelTierSpec,
+  type ProjectOriginSpec,
+  type WindowSpec,
+} from "../types.js";
 
 export class ConfigValidationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ConfigValidationError";
-  }
+  override name = "ConfigValidationError";
 }
 
 export const DEFAULT_CONFIG_VALUES: DefaultsConfig = {
@@ -57,491 +37,285 @@ export const DEFAULT_CONFIG_VALUES: DefaultsConfig = {
   tagged_projects_require_tagged_accounts: false,
 };
 
-function expectRecord(val: unknown, ctx: string): Record<string, unknown> {
-  if (typeof val !== "object" || val === null || Array.isArray(val)) {
-    throw new ConfigValidationError(`${ctx} must be a table/object`);
-  }
-  return val as Record<string, unknown>;
-}
-
 export function expectFraction(
   val: unknown,
   ctx: string,
-  opts: { allowZero?: boolean; max?: number } = {},
+  { allowZero = false, max = 1.0 }: { allowZero?: boolean; max?: number } = {},
 ): number {
-  const max = opts.max ?? 1.0;
   if (typeof val !== "number" || !Number.isFinite(val)) {
     throw new ConfigValidationError(`${ctx} must be a finite number`);
   }
-  if (opts.allowZero ? val < 0 : val <= 0) {
-    throw new ConfigValidationError(
-      `${ctx} must be ${opts.allowZero ? ">=" : ">"} 0 (got ${val})`,
-    );
+  if (allowZero ? val < 0 : val <= 0) {
+    throw new ConfigValidationError(`${ctx} must be ${allowZero ? ">=" : ">"} 0 (got ${val})`);
   }
-  if (val > max) {
-    throw new ConfigValidationError(`${ctx} must be <= ${max} (got ${val})`);
-  }
+  if (val > max) throw new ConfigValidationError(`${ctx} must be <= ${max} (got ${val})`);
   return val;
 }
 
-function parseDefaults(raw: unknown): DefaultsConfig {
-  if (raw === undefined) {
-    return { ...DEFAULT_CONFIG_VALUES };
-  }
-  const obj = expectRecord(raw, "defaults");
-  const defaultTier = (obj.default_tier ??
-    DEFAULT_CONFIG_VALUES.default_tier) as CapabilityTier;
-  if (!CAPABILITY_TIERS.includes(defaultTier)) {
-    throw new ConfigValidationError(
-      `defaults.default_tier must be one of ${CAPABILITY_TIERS.join(", ")}`,
-    );
+/** Reads one TOML table, naming the field in every error. */
+class Table {
+  readonly #fields: Record<string, unknown>;
+
+  constructor(
+    raw: unknown,
+    readonly name: string,
+    /** Put before field names in errors; the top level has none. */
+    readonly prefix = `${name}.`,
+  ) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      throw new ConfigValidationError(`${name} must be a table/object`);
+    }
+    this.#fields = raw as Record<string, unknown>;
   }
 
-  const warn =
-    obj.warn_watermark !== undefined
-      ? expectFraction(obj.warn_watermark, "defaults.warn_watermark")
-      : DEFAULT_CONFIG_VALUES.warn_watermark;
-  const fuse =
-    obj.fuse_watermark !== undefined
-      ? expectFraction(obj.fuse_watermark, "defaults.fuse_watermark")
-      : DEFAULT_CONFIG_VALUES.fuse_watermark;
-  const hardAbort =
-    obj.hard_abort_watermark !== undefined
-      ? expectFraction(obj.hard_abort_watermark, "defaults.hard_abort_watermark")
-      : DEFAULT_CONFIG_VALUES.hard_abort_watermark;
+  get(key: string): unknown {
+    return this.#fields[key];
+  }
 
+  fail(key: string, problem: string): never {
+    throw new ConfigValidationError(`${this.name}.${key} ${problem}`);
+  }
+
+  /** Trimmed text; undefined when absent, blank or not text. */
+  text(key: string): string | undefined {
+    const value = this.get(key);
+    return (typeof value === "string" && value.trim()) || undefined;
+  }
+
+  requiredText(key: string): string {
+    return this.text(key) ?? this.fail(key, "must be a non-empty string");
+  }
+
+  flag(key: string, fallback: boolean): boolean {
+    return Boolean(this.get(key) ?? fallback);
+  }
+
+  choice<T extends string>(key: string, choices: readonly T[], fallback?: T): T {
+    const value = (this.get(key) ?? fallback) as T;
+    return choices.includes(value) ? value : this.fail(key, `must be one of ${choices.join(", ")}`);
+  }
+
+  fraction(key: string, fallback: number, opts?: { allowZero?: boolean; max?: number }): number {
+    const value = this.get(key);
+    return value === undefined ? fallback : expectFraction(value, `${this.name}.${key}`, opts);
+  }
+
+  number(key: string, fallback: number, isValid: (n: number) => boolean, rule: string): number {
+    const value = Number(this.get(key) ?? fallback);
+    return Number.isFinite(value) && isValid(value) ? value : this.fail(key, rule);
+  }
+
+  table(key: string): Table {
+    return new Table(this.get(key) ?? {}, `${this.prefix}${key}`);
+  }
+
+  entries(): [string, unknown][] {
+    return Object.entries(this.#fields);
+  }
+
+  /** A list of tables, none sharing the same `idOf`. */
+  tables<T>(key: string, parse: (item: Table) => T, idOf: (item: T) => string, duplicate: (id: string) => string): T[] {
+    const list = this.get(key) ?? [];
+    if (!Array.isArray(list)) return this.fail(key, "must be an array");
+    const seen = new Set<string>();
+    return list.map((raw, i) => {
+      const item = parse(new Table(raw, `${this.prefix}${key}[${i}]`));
+      const id = idOf(item);
+      if (seen.has(id)) throw new ConfigValidationError(duplicate(id));
+      seen.add(id);
+      return item;
+    });
+  }
+
+  tags(): string[] {
+    const tags = this.get("tags");
+    return normalizeTagArray(Array.isArray(tags) ? tags.map(String) : []);
+  }
+}
+
+function parseDefaults(t: Table): DefaultsConfig {
+  const d = DEFAULT_CONFIG_VALUES;
+  const warn = t.fraction("warn_watermark", d.warn_watermark);
+  const fuse = t.fraction("fuse_watermark", d.fuse_watermark);
+  const hardAbort = t.fraction("hard_abort_watermark", d.hard_abort_watermark);
   if (!(warn < fuse && fuse <= hardAbort)) {
     throw new ConfigValidationError(
       `Watermarks must satisfy warn_watermark (${warn}) < fuse_watermark (${fuse}) <= hard_abort_watermark (${hardAbort})`,
     );
   }
-
-  const graceCalls =
-    obj.wrap_up_grace_calls !== undefined
-      ? Number(obj.wrap_up_grace_calls)
-      : DEFAULT_CONFIG_VALUES.wrap_up_grace_calls;
-  if (!Number.isInteger(graceCalls) || graceCalls < 0 || graceCalls > 20) {
-    throw new ConfigValidationError(
-      `defaults.wrap_up_grace_calls must be an integer in [0, 20]`,
-    );
-  }
-
-  const probeInterval =
-    obj.probe_interval_sec !== undefined
-      ? Number(obj.probe_interval_sec)
-      : DEFAULT_CONFIG_VALUES.probe_interval_sec;
-  if (!Number.isFinite(probeInterval) || probeInterval < 10) {
-    throw new ConfigValidationError(`defaults.probe_interval_sec must be >= 10`);
-  }
-
-  const maxStaleness =
-    obj.max_probe_staleness_sec !== undefined
-      ? Number(obj.max_probe_staleness_sec)
-      : DEFAULT_CONFIG_VALUES.max_probe_staleness_sec;
-  if (!Number.isFinite(maxStaleness) || maxStaleness < probeInterval) {
-    throw new ConfigValidationError(
-      `defaults.max_probe_staleness_sec (${maxStaleness}) must be >= probe_interval_sec (${probeInterval})`,
-    );
-  }
-
-  const cacheTtlSec =
-    obj.cache_ttl_sec !== undefined
-      ? Number(obj.cache_ttl_sec)
-      : DEFAULT_CONFIG_VALUES.cache_ttl_sec;
-  if (!Number.isFinite(cacheTtlSec) || cacheTtlSec < 0) {
-    throw new ConfigValidationError(`defaults.cache_ttl_sec must be >= 0`);
-  }
-
-  const maxCacheBonus =
-    obj.max_cache_stickiness_bonus !== undefined
-      ? expectFraction(
-          obj.max_cache_stickiness_bonus,
-          "defaults.max_cache_stickiness_bonus",
-          { allowZero: true, max: 2.0 },
-        )
-      : DEFAULT_CONFIG_VALUES.max_cache_stickiness_bonus;
-
+  const probeInterval = t.number("probe_interval_sec", d.probe_interval_sec, (n) => n >= 10, "must be >= 10");
   return {
-    default_tier: defaultTier,
+    default_tier: t.choice("default_tier", CAPABILITY_TIERS, d.default_tier),
     warn_watermark: warn,
     fuse_watermark: fuse,
     hard_abort_watermark: hardAbort,
-    wrap_up_grace_calls: graceCalls,
+    wrap_up_grace_calls: t.number(
+      "wrap_up_grace_calls",
+      d.wrap_up_grace_calls,
+      (n) => Number.isInteger(n) && n >= 0 && n <= 20,
+      "must be an integer in [0, 20]",
+    ),
     probe_interval_sec: probeInterval,
-    max_probe_staleness_sec: maxStaleness,
-    cache_ttl_sec: cacheTtlSec,
-    max_cache_stickiness_bonus: maxCacheBonus,
-    auto_discover_windows:
-      obj.auto_discover_windows === undefined
-        ? DEFAULT_CONFIG_VALUES.auto_discover_windows
-        : Boolean(obj.auto_discover_windows),
-    allow_git_commit_no_verify: Boolean(
-      obj.allow_git_commit_no_verify ??
-        DEFAULT_CONFIG_VALUES.allow_git_commit_no_verify,
+    max_probe_staleness_sec: t.number(
+      "max_probe_staleness_sec",
+      d.max_probe_staleness_sec,
+      (n) => n >= probeInterval,
+      `must be >= probe_interval_sec (${probeInterval})`,
     ),
-    untagged_project_policy: parseUntaggedProjectPolicy(
-      obj.untagged_project_policy,
+    cache_ttl_sec: t.number("cache_ttl_sec", d.cache_ttl_sec, (n) => n >= 0, "must be >= 0"),
+    max_cache_stickiness_bonus: t.fraction("max_cache_stickiness_bonus", d.max_cache_stickiness_bonus, {
+      allowZero: true,
+      max: 2.0,
+    }),
+    auto_discover_windows: t.flag("auto_discover_windows", d.auto_discover_windows),
+    allow_git_commit_no_verify: t.flag("allow_git_commit_no_verify", d.allow_git_commit_no_verify),
+    untagged_project_policy: t.choice(
+      "untagged_project_policy",
+      UNTAGGED_PROJECT_POLICIES,
+      d.untagged_project_policy,
     ),
-    tagged_projects_require_tagged_accounts:
-      obj.tagged_projects_require_tagged_accounts === undefined
-        ? DEFAULT_CONFIG_VALUES.tagged_projects_require_tagged_accounts
-        : Boolean(obj.tagged_projects_require_tagged_accounts),
+    tagged_projects_require_tagged_accounts: t.flag(
+      "tagged_projects_require_tagged_accounts",
+      d.tagged_projects_require_tagged_accounts,
+    ),
   };
 }
 
-function parseUntaggedProjectPolicy(raw: unknown): UntaggedProjectPolicy {
-  if (raw === undefined) {
-    return DEFAULT_CONFIG_VALUES.untagged_project_policy;
-  }
-  const val = String(raw).trim();
-  if (!isUntaggedProjectPolicy(val)) {
-    throw new ConfigValidationError(
-      `defaults.untagged_project_policy must be one of untagged_accounts_only, allow_all, deny`,
-    );
-  }
-  return val;
+function parseProject(t: Table): ProjectOriginSpec {
+  const raw = t.requiredText("origin");
+  const origin = normalizeOriginUrl(raw) ?? t.fail("origin", `could not be normalized (got "${raw}")`);
+  return { origin, tags: t.tags() };
 }
 
-function parseTagField(raw: unknown): string[] {
-  return normalizeTagArray(Array.isArray(raw) ? raw.map((t) => String(t)) : []);
-}
-
-function parseProjects(raw: unknown): ProjectOriginSpec[] {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw)) {
-    throw new ConfigValidationError(`config.projects must be an array`);
+function parseWindow(t: Table): WindowSpec {
+  const kind = t.choice("kind", ["rolling", "calendar"], "rolling");
+  const pacing = t.choice("pacing", ["none", "corridor"], "none");
+  const anchor = t.get("anchor_iso");
+  if (kind === "calendar" && (typeof anchor !== "string" || Number.isNaN(Date.parse(anchor)))) {
+    t.fail("anchor_iso", 'must be a valid ISO-8601 timestamp when kind = "calendar"');
   }
-  const seen = new Set<string>();
-  return raw.map((item, idx) => {
-    const ctx = `projects[${idx}]`;
-    const obj = expectRecord(item, ctx);
-    if (typeof obj.origin !== "string" || obj.origin.trim() === "") {
-      throw new ConfigValidationError(`${ctx}.origin must be a non-empty string`);
-    }
-    const origin = normalizeOriginUrl(obj.origin);
-    if (!origin) {
-      throw new ConfigValidationError(
-        `${ctx}.origin could not be normalized (got "${obj.origin}")`,
-      );
-    }
-    if (seen.has(origin)) {
-      throw new ConfigValidationError(`Duplicate project origin "${origin}"`);
-    }
-    seen.add(origin);
-    return { origin, tags: parseTagField(obj.tags) };
-  });
-}
-
-function parseWindow(raw: unknown, ctx: string): WindowSpec {
-  const obj = expectRecord(raw, ctx);
-  if (typeof obj.id !== "string" || obj.id.trim() === "") {
-    throw new ConfigValidationError(`${ctx}.id must be a non-empty string`);
-  }
-  const kind = (obj.kind ?? "rolling") as WindowKind;
-  if (kind !== "rolling" && kind !== "calendar") {
-    throw new ConfigValidationError(
-      `${ctx}.kind must be "rolling" or "calendar"`,
-    );
-  }
-  const durationHours = Number(obj.duration_hours);
-  if (!Number.isFinite(durationHours) || durationHours <= 0) {
-    throw new ConfigValidationError(`${ctx}.duration_hours must be > 0`);
-  }
-  let anchorIso: string | undefined;
-  if (kind === "calendar") {
-    if (
-      typeof obj.anchor_iso !== "string" ||
-      Number.isNaN(Date.parse(obj.anchor_iso))
-    ) {
-      throw new ConfigValidationError(
-        `${ctx}.anchor_iso must be a valid ISO-8601 timestamp when kind = "calendar"`,
-      );
-    }
-    anchorIso = obj.anchor_iso;
-  }
-  const hardLimit =
-    obj.hard_limit !== undefined
-      ? expectFraction(obj.hard_limit, `${ctx}.hard_limit`)
-      : 0.90;
-  const target =
-    obj.target !== undefined
-      ? expectFraction(obj.target, `${ctx}.target`)
-      : hardLimit;
-  if (target > hardLimit) {
-    throw new ConfigValidationError(
-      `${ctx}.target (${target}) cannot exceed hard_limit (${hardLimit})`,
-    );
-  }
-  const pacing = (obj.pacing ?? "none") as WindowPacing;
-  if (pacing !== "none" && pacing !== "corridor") {
-    throw new ConfigValidationError(
-      `${ctx}.pacing must be "none" or "corridor"`,
-    );
-  }
-  const burstAllowance =
-    obj.burst_allowance !== undefined
-      ? expectFraction(obj.burst_allowance, `${ctx}.burst_allowance`, {
-          allowZero: true,
-          max: 1.0,
-        })
-      : pacing === "corridor"
-        ? 0.15
-        : 0.0;
-
+  const hardLimit = t.fraction("hard_limit", 0.90);
+  const target = t.fraction("target", hardLimit);
+  if (target > hardLimit) t.fail("target", `(${target}) cannot exceed hard_limit (${hardLimit})`);
   return {
-    id: obj.id.trim(),
+    id: t.requiredText("id"),
     kind,
-    duration_hours: durationHours,
-    anchor_iso: anchorIso,
+    duration_hours: t.number("duration_hours", Number.NaN, (n) => n > 0, "must be > 0"),
+    anchor_iso: kind === "calendar" ? (anchor as string) : undefined,
     target,
     hard_limit: hardLimit,
     pacing,
-    burst_allowance: burstAllowance,
+    burst_allowance: t.fraction("burst_allowance", pacing === "corridor" ? 0.15 : 0.0, { allowZero: true }),
   };
 }
 
-function parseModelTier(
-  raw: unknown,
-  ctx: string,
-  validWindowIds: Set<string>,
-): ModelTierSpec {
-  const obj = expectRecord(raw, ctx);
-  const role = (obj.role ?? "primary") as TierRole;
-  if (role !== "primary" && role !== "overflow") {
-    throw new ConfigValidationError(
-      `${ctx}.role must be "primary" or "overflow"`,
-    );
+function parseModelTier(t: Table, windowIds: string[]): ModelTierSpec {
+  const windows = t.get("windows") as string[] | undefined;
+  if (windows !== undefined && (!Array.isArray(windows) || windows.some((w) => typeof w !== "string"))) {
+    t.fail("windows", "must be an array of window IDs");
   }
-  const effort = obj.effort as ModelTierSpec["effort"];
-  if (
-    effort !== undefined &&
-    !["low", "medium", "high", "xhigh", "max"].includes(effort)
-  ) {
-    throw new ConfigValidationError(
-      `${ctx}.effort must be one of low, medium, high, xhigh, max`,
-    );
-  }
-  let windows: string[] | undefined;
-  if (obj.windows !== undefined) {
-    if (
-      !Array.isArray(obj.windows) ||
-      obj.windows.some((w) => typeof w !== "string")
-    ) {
-      throw new ConfigValidationError(
-        `${ctx}.windows must be an array of window IDs`,
-      );
-    }
-    windows = obj.windows as string[];
-    for (const wid of windows) {
-      if (!validWindowIds.has(wid)) {
-        throw new ConfigValidationError(
-          `${ctx}.windows references unknown window "${wid}"`,
-        );
-      }
-    }
-  }
-  const turnCost =
-    obj.optimistic_turn_cost !== undefined
-      ? expectFraction(obj.optimistic_turn_cost, `${ctx}.optimistic_turn_cost`, {
-          allowZero: true,
-          max: 0.5,
-        })
-      : 0.002;
-
+  const unknown = windows?.find((id) => !windowIds.includes(id));
+  if (unknown !== undefined) t.fail("windows", `references unknown window "${unknown}"`);
   return {
-    model:
-      typeof obj.model === "string" && obj.model.trim() !== ""
-        ? obj.model.trim()
-        : undefined,
-    effort,
-    role,
+    model: t.text("model"),
+    effort: t.get("effort") === undefined ? undefined : t.choice("effort", EFFORT_LEVELS),
+    role: t.choice("role", ["primary", "overflow"], "primary"),
     windows,
-    optimistic_turn_cost: turnCost,
+    optimistic_turn_cost: t.fraction("optimistic_turn_cost", 0.002, { allowZero: true, max: 0.5 }),
   };
 }
 
-export function validateConfigObject(
-  raw: unknown,
-  paths: HungryPaths = resolveHungryPaths(),
-): HungryConfig {
-  const root = expectRecord(raw, "config");
-  const version = root.version ?? 1;
-  if (version !== 1) {
+function parseAccount(t: Table, paths: HungryPaths): AccountSpec {
+  const id = t.get("id");
+  if (typeof id !== "string" || !/^[a-zA-Z0-9:._-]+$/.test(id)) {
+    return t.fail("id", "must match /^[a-zA-Z0-9:._-]+$/");
+  }
+  const windows = t.tables(
+    "windows",
+    parseWindow,
+    (w) => w.id,
+    (windowId) => `Duplicate window id "${windowId}" on account "${id}"`,
+  );
+  // Legacy `overage_capable` keeps the same polarity and migrates on next save.
+  const includedOnly = Boolean(t.get("included_only") ?? t.get("overage_capable"));
+  if (includedOnly && windows.length === 0) {
     throw new ConfigValidationError(
-      `Unsupported config version: ${String(version)}`,
+      `${t.name} ("${id}") has included_only = true and must declare at least one quota window`,
     );
   }
 
-  const defaults = parseDefaults(root.defaults);
-  const rawAccounts = root.accounts === undefined ? [] : root.accounts;
-  if (!Array.isArray(rawAccounts)) {
-    throw new ConfigValidationError(`config.accounts must be an array`);
+  const windowIds = windows.map((w) => w.id);
+  const models: AccountSpec["models"] = {};
+  for (const [key, raw] of t.table("models").entries()) {
+    const tier = CAPABILITY_TIERS.find((known) => known === key);
+    if (!tier) t.fail("models", `has invalid tier "${key}" (expected ${CAPABILITY_TIERS.join(", ")})`);
+    else models[tier] = parseModelTier(new Table(raw, `${t.name}.models.${tier}`), windowIds);
+  }
+  if (Object.keys(models).length === 0) {
+    throw new ConfigValidationError(`${t.name} ("${id}") must define at least one capability tier in models`);
   }
 
-  const seenAccountIds = new Set<string>();
-  const accounts: AccountSpec[] = rawAccounts.map((item, idx) => {
-    const ctx = `accounts[${idx}]`;
-    const obj = expectRecord(item, ctx);
-    if (typeof obj.id !== "string" || !/^[a-zA-Z0-9:._-]+$/.test(obj.id)) {
-      throw new ConfigValidationError(
-        `${ctx}.id must match /^[a-zA-Z0-9:._-]+$/`,
-      );
-    }
-    if (seenAccountIds.has(obj.id)) {
-      throw new ConfigValidationError(`Duplicate account id "${obj.id}"`);
-    }
-    seenAccountIds.add(obj.id);
+  const options = t.table("collector_options");
+  const optionText = (key: string) => {
+    const value = options.get(key);
+    return typeof value === "string" ? value : undefined;
+  };
+  const optionPath = (key: string) => {
+    const value = optionText(key);
+    return value === undefined ? undefined : expandTilde(value);
+  };
+  const timeoutMs = options.get("timeout_ms");
+  const extraArgs = t.get("extra_args");
+  return {
+    id,
+    cli: t.choice("cli", HARNESS_IDS),
+    enabled: t.flag("enabled", true),
+    tags: t.tags(),
+    included_only: includedOnly,
+    max_overage_usd:
+      t.get("max_overage_usd") == null
+        ? null
+        : t.number("max_overage_usd", 0, (n) => n >= 0, "must be a non-negative number or null"),
+    max_concurrency:
+      t.get("max_concurrency") === undefined
+        ? undefined
+        : t.number("max_concurrency", 1, (n) => Number.isInteger(n) && n >= 1, "must be a positive integer"),
+    collector: t.choice("collector", COLLECTOR_KINDS),
+    collector_options: {
+      base_url: optionText("base_url"),
+      api_key: optionText("api_key"),
+      bucket_group: optionText("bucket_group"),
+      timeout_ms: typeof timeoutMs === "number" ? timeoutMs : undefined,
+      binary: optionPath("binary"),
+      auth_file: optionPath("auth_file"),
+    },
+    profile_dir: expandTilde(t.text("profile_dir") ?? join(paths.profilesDir, toSafeFileSlug(id))),
+    env: Object.fromEntries(t.table("env").entries().map(([key, value]) => [key, expandTilde(String(value))])),
+    extra_args: Array.isArray(extraArgs) ? extraArgs.map(String) : [],
+    windows,
+    models,
+  };
+}
 
-    const cli = obj.cli as HarnessId;
-    if (!HARNESS_IDS.includes(cli)) {
-      throw new ConfigValidationError(
-        `${ctx}.cli must be one of ${HARNESS_IDS.join(", ")}`,
-      );
-    }
-
-    const collector = obj.collector as CollectorKind;
-    if (!COLLECTOR_KINDS.includes(collector)) {
-      throw new ConfigValidationError(
-        `${ctx}.collector must be one of ${COLLECTOR_KINDS.join(", ")}`,
-      );
-    }
-
-    const rawWindows = Array.isArray(obj.windows) ? obj.windows : [];
-    const seenWinIds = new Set<string>();
-    const windows = rawWindows.map((w, wIdx) => {
-      const parsed = parseWindow(w, `${ctx}.windows[${wIdx}]`);
-      if (seenWinIds.has(parsed.id)) {
-        throw new ConfigValidationError(
-          `Duplicate window id "${parsed.id}" on account "${obj.id}"`,
-        );
-      }
-      seenWinIds.add(parsed.id);
-      return parsed;
-    });
-
-    // Legacy `overage_capable` keeps the same polarity and migrates on next save.
-    const includedOnly = Boolean(obj.included_only ?? obj.overage_capable ?? false);
-    if (includedOnly && windows.length === 0) {
-      throw new ConfigValidationError(
-        `${ctx} ("${obj.id}") has included_only = true and must declare at least one quota window`,
-      );
-    }
-
-    const rawModels = expectRecord(obj.models ?? {}, `${ctx}.models`);
-    const models: Partial<Record<CapabilityTier, ModelTierSpec>> = {};
-    for (const [k, v] of Object.entries(rawModels)) {
-      if (!CAPABILITY_TIERS.includes(k as CapabilityTier)) {
-        throw new ConfigValidationError(
-          `${ctx}.models has invalid tier "${k}" (expected ${CAPABILITY_TIERS.join(", ")})`,
-        );
-      }
-      models[k as CapabilityTier] = parseModelTier(
-        v,
-        `${ctx}.models.${k}`,
-        seenWinIds,
-      );
-    }
-    if (Object.keys(models).length === 0) {
-      throw new ConfigValidationError(
-        `${ctx} ("${obj.id}") must define at least one capability tier in models`,
-      );
-    }
-
-    const rawEnv =
-      obj.env !== undefined ? expectRecord(obj.env, `${ctx}.env`) : {};
-    const envMap: Record<string, string> = {};
-    for (const [ek, ev] of Object.entries(rawEnv)) {
-      envMap[ek] = expandTilde(String(ev));
-    }
-
-    const profileDir =
-      typeof obj.profile_dir === "string" && obj.profile_dir.trim() !== ""
-        ? expandTilde(obj.profile_dir.trim())
-        : join(paths.profilesDir, toSafeFileSlug(obj.id));
-
-    let maxOverageUsd: number | null = null;
-    if (obj.max_overage_usd !== undefined && obj.max_overage_usd !== null) {
-      const raw = Number(obj.max_overage_usd);
-      if (!Number.isFinite(raw) || raw < 0) {
-        throw new ConfigValidationError(
-          `${ctx}.max_overage_usd must be a non-negative number or null`,
-        );
-      }
-      maxOverageUsd = raw;
-    }
-
-    const maxConcurrency =
-      obj.max_concurrency !== undefined ? Number(obj.max_concurrency) : undefined;
-    if (
-      maxConcurrency !== undefined &&
-      (!Number.isInteger(maxConcurrency) || maxConcurrency < 1)
-    ) {
-      throw new ConfigValidationError(
-        `${ctx}.max_concurrency must be a positive integer`,
-      );
-    }
-
-    const rawCollectorOpts =
-      obj.collector_options !== undefined
-        ? expectRecord(obj.collector_options, `${ctx}.collector_options`)
-        : {};
-
-    const extraArgs = Array.isArray(obj.extra_args)
-      ? obj.extra_args.map((a) => String(a))
-      : [];
-
-    const tags = parseTagField(obj.tags);
-
-    return {
-      id: obj.id,
-      cli,
-      enabled: obj.enabled === undefined ? true : Boolean(obj.enabled),
-      tags,
-      included_only: includedOnly,
-      max_overage_usd: maxOverageUsd,
-      max_concurrency: maxConcurrency,
-      collector,
-      collector_options: {
-        base_url:
-          typeof rawCollectorOpts.base_url === "string"
-            ? rawCollectorOpts.base_url
-            : undefined,
-        api_key:
-          typeof rawCollectorOpts.api_key === "string"
-            ? rawCollectorOpts.api_key
-            : undefined,
-        bucket_group:
-          typeof rawCollectorOpts.bucket_group === "string"
-            ? rawCollectorOpts.bucket_group
-            : undefined,
-        timeout_ms:
-          typeof rawCollectorOpts.timeout_ms === "number"
-            ? rawCollectorOpts.timeout_ms
-            : undefined,
-        binary:
-          typeof rawCollectorOpts.binary === "string"
-            ? expandTilde(rawCollectorOpts.binary)
-            : undefined,
-        auth_file:
-          typeof rawCollectorOpts.auth_file === "string"
-            ? expandTilde(rawCollectorOpts.auth_file)
-            : undefined,
-      },
-      profile_dir: profileDir,
-      env: envMap,
-      extra_args: extraArgs,
-      windows,
-      models,
-    };
-  });
-
-  const projects = parseProjects(root.projects);
-
+export function validateConfigObject(raw: unknown, paths: HungryPaths = resolveHungryPaths()): HungryConfig {
+  const root = new Table(raw, "config", "");
+  const version = root.get("version") ?? 1;
+  if (version !== 1) throw new ConfigValidationError(`Unsupported config version: ${String(version)}`);
   return {
     version: 1,
-    defaults,
-    accounts,
-    projects,
+    defaults: parseDefaults(root.table("defaults")),
+    accounts: root.tables(
+      "accounts",
+      (item) => parseAccount(item, paths),
+      (a) => a.id,
+      (id) => `Duplicate account id "${id}"`,
+    ),
+    projects: root.tables(
+      "projects",
+      parseProject,
+      (p) => p.origin,
+      (origin) => `Duplicate project origin "${origin}"`,
+    ),
   };
 }
 
@@ -570,42 +344,25 @@ export function loadConfigFromTomlString(
 }
 
 export function loadConfig(paths: HungryPaths = resolveHungryPaths()): HungryConfig {
-  if (!existsSync(paths.configFile)) {
-    return createEmptyConfig();
-  }
-  const raw = readFileSync(paths.configFile, "utf8");
-  return loadConfigFromTomlString(raw, paths);
+  if (!existsSync(paths.configFile)) return createEmptyConfig();
+  return loadConfigFromTomlString(readFileSync(paths.configFile, "utf8"), paths);
 }
 
-function stripUndefinedDeep(val: unknown): unknown {
-  if (Array.isArray(val)) {
-    return val.map(stripUndefinedDeep);
-  }
-  if (typeof val === "object" && val !== null) {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(val)) {
-      if (v !== undefined) {
-        out[k] = stripUndefinedDeep(v);
-      }
-    }
-    return out;
-  }
-  return val;
+/** TOML has no undefined, so drop those keys. */
+function withoutUndefined(value: unknown): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
 }
 
 export function saveConfig(
   config: HungryConfig,
   paths: HungryPaths = resolveHungryPaths(),
 ): void {
-  const validated = validateConfigObject(stripUndefinedDeep(config), paths);
+  const validated = validateConfigObject(withoutUndefined(config), paths);
   mkdirSync(dirname(paths.configFile), { recursive: true });
   const header =
-    `# hungry-agents configuration (managed via CLI: \`hungry-agents login\`, \`hungry-agents config\`, \`hungry-agents account\`)\n`;
-  const body = stringifyToml(
-    stripUndefinedDeep(validated) as Record<string, unknown>,
-  );
+    "# hungry-agents configuration (managed via CLI: `hungry-agents login`, `hungry-agents config`, `hungry-agents account`)";
   const tmpPath = `${paths.configFile}.${process.pid}.tmp`;
-  writeFileSync(tmpPath, `${header}${body}\n`, "utf8");
+  writeFileSync(tmpPath, `${header}\n${stringifyToml(withoutUndefined(validated))}\n`, "utf8");
   renameSync(tmpPath, paths.configFile);
 }
 

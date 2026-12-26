@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { buildHeadlessOrPromptArgs, buildInteractiveArgs } from "../harness/argv.js";
-import { openAgentsStore } from "../orchestration/db.js";
+import { buildHeadlessArgs, buildInteractiveArgs } from "../harness/argv.js";
+import { withAgentsStore } from "../orchestration/db.js";
 import { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
@@ -14,6 +14,9 @@ import {
   locateProviderSession,
   writeImportedSessionHandoff,
 } from "./cross-provider-resume.js";
+
+/** A launch or session that ended because no account had quota for it. */
+export const EXIT_QUOTA_ROLLOVER = 75;
 
 /** Gives a Stop hook time to continue the turn before we call it over. */
 const SETTLE_MS = 3_000;
@@ -47,21 +50,11 @@ export function isRotationDue(lease: LeaseRecord, nowMs: number): boolean {
 
 /** A child that has reported its result has nothing left to carry over. */
 export function hasReported(paths: HungryPaths, leaseId: string): boolean {
-  const agents = openAgentsStore(paths);
-  try {
-    return agents.hasResultForChild(leaseId);
-  } finally {
-    agents.close();
-  }
+  return withAgentsStore(paths, (agents) => agents.hasResultForChild(leaseId));
 }
 
-export function notifyParent(
-  paths: HungryPaths,
-  leaseId: string,
-  body: string,
-): void {
-  const agents = openAgentsStore(paths);
-  try {
+export function notifyParent(paths: HungryPaths, leaseId: string, body: string): void {
+  withAgentsStore(paths, (agents) => {
     const spawn = agents.getSpawnByChild(leaseId);
     if (!spawn) return;
     agents.insertMessage({
@@ -72,9 +65,7 @@ export function notifyParent(
       deliver: "hook",
       body,
     });
-  } finally {
-    agents.close();
-  }
+  });
 }
 
 export interface SessionTask {
@@ -129,7 +120,7 @@ export function rotatedArgs(
 ): string[] {
   if (cli !== task.cli) {
     return task.headless
-      ? buildHeadlessOrPromptArgs(cli, prompt, [])
+      ? buildHeadlessArgs(cli, prompt)
       : buildInteractiveArgs(cli, prompt);
   }
   if (task.promptAt !== -1) {

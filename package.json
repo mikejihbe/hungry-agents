@@ -46,7 +46,7 @@
     "test": "npm run build && node --test dist-test/**/*.test.mjs",
     "test:smoke": "npm run build && node dist/cli.mjs smoke --json",
     "test:smoke:live": "npm run build && node dist/cli.mjs smoke --live --json",
-    "test:smoke:matrix": "npm run build && node dist/smoke-live-matrix.mjs --json",
+    "test:smoke:matrix": "npm run build && node dist/cli.mjs smoke --matrix --json",
     "qa": "npm run typecheck && npm test",
     "install-global": "npm install && npm run build && npm install -g . --force --allow-scripts=hungry-agents,node-pty"
   },

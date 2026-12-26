@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { describe, it } from "node:test";
-import { runOpen } from "../src/cli/commands/open.js";
+import { runOpen } from "../src/cli/commands/session.js";
 import { buildDefaultAccountSpec } from "../src/config/mutate.js";
 import { createEmptyConfig, saveConfig } from "../src/config/schema.js";
 import { resolveHungryPaths } from "../src/paths.js";
@@ -104,11 +104,9 @@ describe("hungry-agents open", () => {
           worktreePath: tmp,
         },
         paths,
-        {
-          launchSession: (_bundles, req) => {
-            launched = req;
-            return { status: 0, leaseOutFile: req.leaseOutFile ?? "" };
-          },
+        (req) => {
+          launched = req;
+          return { status: 0, leaseId: null };
         },
       );
 
@@ -127,11 +125,9 @@ describe("hungry-agents open", () => {
       const filtered = await runOpen(
         { tier: "medium", cli: "agy", worktreePath: tmp },
         paths,
-        {
-          launchSession: (_bundles, req) => {
-            launchedFiltered = req;
-            return { status: 0, leaseOutFile: req.leaseOutFile ?? "" };
-          },
+        (req) => {
+          launchedFiltered = req;
+          return { status: 0, leaseId: null };
         },
       );
       assert.equal(filtered.account_id, "agy:personal");

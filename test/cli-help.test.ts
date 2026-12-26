@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findHelpPage, helpRequest, renderHelpPage } from "../src/cli/help-pages.js";
+import { COMMANDS, findHelpPage, helpRequest, renderHelpPage } from "../src/cli/help.js";
 
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), "ha-help-"));
@@ -21,29 +21,8 @@ function sandbox() {
   return { root, env, run };
 }
 
-/** Every command path the CLI dispatches on, read from its source. */
-function commandPaths(): string[] {
-  const read = (file: string) => readFileSync(join("src/cli", file), "utf8");
-  const names = (text: string, variable: string) =>
-    [...text.matchAll(new RegExp(`\\b${variable}\\s*[!=]==\\s*"([a-z][a-z-]*)"`, "g"))].map((m) => m[1]!);
-  const found = new Set<string>();
-  const files = [...readdirSync("src/cli/commands").map((f) => `commands/${f}`), "orchestration-route.ts"];
-  for (const file of files) for (const name of names(read(file), "subcmd")) found.add(name);
-  const under = (parent: string, file: string, variable: string) => {
-    for (const name of names(read(file), variable)) found.add(`${parent} ${name}`);
-  };
-  under("account", "commands/account.ts", "action");
-  under("config", "commands/config.ts", "action");
-  under("project", "commands/project.ts", "action");
-  under("project tags", "commands/project.ts", "tagsAction");
-  under("project origin", "commands/project.ts", "originAction");
-  under("agents", "commands/agents.ts", "sub");
-  under("mcp", "commands/mcp.ts", "verb");
-  return [...found].filter((p) => p !== "config dump");
-}
-
 test("every command prints its own help, with usage and examples", () => {
-  const paths = commandPaths();
+  const paths = [...Object.keys(COMMANDS), "list", "rm", "remove"];
   assert.ok(paths.length > 40, `found only ${paths.length}: ${paths.join(", ")}`);
   const s = sandbox();
   for (const path of paths) {

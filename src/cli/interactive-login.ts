@@ -1,15 +1,11 @@
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { readClaudeCredentialStore } from "../collectors/claude-credential-store.js";
-
 
 const POLL_INTERVAL_MS = 2000;
 const DETECT_TIMEOUT_MS = 15 * 60 * 1000;
 const KILL_GRACE_MS = 3000;
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 /**
  * Captures the OAuth credential payload (raw JSON/text) for one isolated
@@ -39,7 +35,7 @@ export async function claudeProfileCredentialsChanged(
   return now !== null && now !== before;
 }
 
-export interface RunInteractiveLoginOptions {
+interface RunInteractiveLoginOptions {
   bin: string;
   args: string[];
   env: NodeJS.ProcessEnv;
@@ -57,7 +53,7 @@ export interface RunInteractiveLoginOptions {
   detectTimeoutMs?: number;
 }
 
-export interface InteractiveLoginResult {
+interface InteractiveLoginResult {
   exitCode: number;
   /** True when the login is considered successful (clean exit or auth detected). */
   success: boolean;
@@ -74,86 +70,32 @@ export interface InteractiveLoginResult {
  * is non-zero — including when the user interrupts a session that had
  * already authenticated.
  */
-export async function runInteractiveLogin(
-  opts: RunInteractiveLoginOptions,
-): Promise<InteractiveLoginResult> {
-  const pollIntervalMs = opts.pollIntervalMs ?? POLL_INTERVAL_MS;
-  const detectTimeoutMs = opts.detectTimeoutMs ?? DETECT_TIMEOUT_MS;
+export async function runInteractiveLogin(opts: RunInteractiveLoginOptions): Promise<InteractiveLoginResult> {
+  const { pollIntervalMs = POLL_INTERVAL_MS, detectTimeoutMs = DETECT_TIMEOUT_MS } = opts;
+  const child = spawn(opts.bin, opts.args, { stdio: "inherit", env: opts.env, cwd: opts.cwd });
+  let running = true;
+  const closed = new Promise<number>((resolve) => {
+    child.on("close", (code) => resolve(code ?? 1));
+    child.on("error", () => resolve(1));
+  }).finally(() => (running = false));
+  const signedIn = async () => (await opts.detectSuccess?.().catch(() => false)) ?? false;
 
-  const child = spawn(opts.bin, opts.args, {
-    stdio: "inherit",
-    env: opts.env,
-    cwd: opts.cwd,
-  });
-
-  let closed = false;
-  let closeCode: number | null = null;
-  const closedPromise = new Promise<void>((resolve) => {
-    child.on("close", (code) => {
-      closed = true;
-      closeCode = code;
-      resolve();
-    });
-    child.on("error", () => {
-      closed = true;
-      closeCode = 1;
-      resolve();
-    });
-  });
-
-  let authDetected = false;
   if (opts.detectSuccess) {
     const deadline = Date.now() + detectTimeoutMs;
-    while (!closed && Date.now() < deadline) {
+    while (running && Date.now() < deadline) {
       await delay(pollIntervalMs);
-      if (closed) break;
-      let detected = false;
-      try {
-        detected = await opts.detectSuccess();
-      } catch {
-        detected = false;
-      }
-      if (!detected) continue;
-      authDetected = true;
-      process.stderr.write(
-        "Login detected; closing interactive session and finishing registration.\n",
-      );
+      if (!running || !(await signedIn())) continue;
+      process.stderr.write("Login detected; closing interactive session and finishing registration.\n");
       child.kill("SIGTERM");
       const killTimer = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
-      await Promise.race([
-        closedPromise,
-        delay(KILL_GRACE_MS + 250).then(() => "grace-elapsed"),
-      ]);
+      const exitCode = await closed;
       clearTimeout(killTimer);
-      break;
-    }
-  }
-
-  if (!closed) {
-    await closedPromise;
-  }
-
-  // Read through a cast: TypeScript narrows closeCode to `null` here because
-  // the assignments happen inside event callbacks it does not track.
-  const exitCode: number = (closeCode as number | null) ?? 1;
-  if (exitCode === 0) {
-    return { exitCode, success: true, authDetected };
-  }
-  if (authDetected) {
-    return { exitCode, success: true, authDetected };
-  }
-  if (opts.detectSuccess) {
-    // Final out-of-band check: the child may have exited (e.g. the user
-    // interrupted it) after authentication had already completed.
-    let detected = false;
-    try {
-      detected = await opts.detectSuccess();
-    } catch {
-      detected = false;
-    }
-    if (detected) {
       return { exitCode, success: true, authDetected: true };
     }
   }
-  return { exitCode, success: false, authDetected: false };
+
+  const exitCode = await closed;
+  // The user may have interrupted a session that had already signed in.
+  const authDetected = exitCode !== 0 && (await signedIn());
+  return { exitCode, success: exitCode === 0 || authDetected, authDetected };
 }

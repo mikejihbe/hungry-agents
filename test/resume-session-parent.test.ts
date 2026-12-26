@@ -6,7 +6,6 @@ import { test } from "node:test";
 import { buildShimLaunchEnv } from "../src/session/routed-launcher.js";
 import { FsStateStore } from "../src/state/fs-store.js";
 import { resolveHungryPaths } from "../src/paths.js";
-import { resolveDistBundlePaths } from "../src/shims/harness-artifacts.js";
 
 function makePaths(tmp: string) {
   return resolveHungryPaths({
@@ -17,9 +16,7 @@ function makePaths(tmp: string) {
 }
 
 test("buildShimLaunchEnv sets orchestration parent on child dispatch", () => {
-  const bundles = resolveDistBundlePaths();
   const env = buildShimLaunchEnv({
-    bundles,
     cli: "claude",
     accountId: "acct",
     tier: "medium",

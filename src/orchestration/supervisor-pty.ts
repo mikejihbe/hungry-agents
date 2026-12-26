@@ -1,214 +1,119 @@
+import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { HungryPaths } from "../paths.js";
+import type { HungryPaths } from "../paths.js";
 import { tailLogPath } from "./db.js";
-import type { ChildProcess } from "node:child_process";
-
-type PtyModule = typeof import("node-pty");
-
-interface WritableSession {
-  write(data: string): void;
-  kill(): void;
-}
+import type { TerminalNudgeResult } from "./terminal-backends/types.js";
 
 export interface PtySpawnParams {
   argv: string[];
   env: NodeJS.ProcessEnv;
   cwd: string;
+  /** Where the child's shim writes its lease id once it has one. */
   leaseOutFile: string;
+}
+
+interface ChildTerminal {
+  pid: number;
+  write(data: string): void;
+  kill(): void;
+  onOutput(listener: (data: string) => void): void;
+  onExit(listener: () => void): void;
 }
 
 interface PtySession {
-  sessionId: string;
-  pid: number;
-  io: WritableSession;
+  terminal: ChildTerminal;
   leaseOutFile: string;
-  childLeaseId: string | null;
-  tailLogPath: string | null;
-  exited: boolean;
+  childLeaseId?: string;
 }
 
-let ptyModule: PtyModule | null | undefined;
-
-async function loadPty(): Promise<PtyModule | null> {
-  if (ptyModule !== undefined) return ptyModule;
-  try {
-    ptyModule = await import("node-pty");
-    return ptyModule;
-  } catch {
-    ptyModule = null;
-    return null;
+/** A PTY when node-pty is installed, plain pipes when it is not. */
+async function openTerminal(params: PtySpawnParams): Promise<ChildTerminal> {
+  const [file, ...args] = params.argv;
+  if (!file) throw new Error("spawn argv is empty");
+  const options = { cwd: params.cwd, env: params.env };
+  const pty = await import("node-pty").catch(() => null);
+  if (pty) {
+    const term = pty.spawn(file, args, { ...options, name: "hungry-agents-child", cols: 120, rows: 40 });
+    return {
+      pid: term.pid,
+      write: (data) => term.write(data),
+      kill: () => term.kill(),
+      onOutput: (listener) => void term.onData(listener),
+      onExit: (listener) => void term.onExit(listener),
+    };
   }
+  const child = spawn(file, args, { ...options, stdio: "pipe" });
+  return {
+    pid: child.pid ?? 0,
+    write: (data) => void child.stdin.write(data),
+    kill: () => void child.kill(),
+    onOutput(listener) {
+      child.stdout.on("data", (data) => listener(String(data)));
+      child.stderr.on("data", (data) => listener(String(data)));
+    },
+    onExit: (listener) => void child.on("exit", listener),
+  };
 }
 
-function appendTail(path: string | null, data: string): void {
-  if (!path) return;
-  mkdirSync(dirname(path), { recursive: true });
-  appendFileSync(path, data, { encoding: "utf8" });
-}
-
+/** The running children of one root session, and the log of what each printed. */
 export class PtyRegistry {
-  private byLease = new Map<string, PtySession>();
-  private bySession = new Map<string, PtySession>();
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private sessions = new Set<PtySession>();
+  private leasePoll = setInterval(() => this.bindLeases(), 200);
 
   constructor(
     private paths: HungryPaths,
     private rootLeaseId: string,
   ) {}
 
-  startLeasePolling(): void {
-    if (this.pollTimer) return;
-    this.pollTimer = setInterval(() => this.pollLeaseFiles(), 200);
-  }
-
-  stopLeasePolling(): void {
-    if (this.pollTimer) clearInterval(this.pollTimer);
-    this.pollTimer = null;
-  }
-
-  private pollLeaseFiles(): void {
-    for (const session of this.bySession.values()) {
-      if (session.childLeaseId || session.exited) continue;
-      if (!existsSync(session.leaseOutFile)) continue;
+  private bindLeases(): void {
+    for (const session of this.sessions) {
+      if (session.childLeaseId || !existsSync(session.leaseOutFile)) continue;
       const id = readFileSync(session.leaseOutFile, "utf8").trim();
       if (!id) continue;
       session.childLeaseId = id;
-      session.tailLogPath = tailLogPath(
-        this.paths,
-        this.rootLeaseId,
-        id,
-      );
-      appendTail(
-        session.tailLogPath,
-        `[hungry-agents] bound child lease ${id.slice(0, 8)}… pid=${session.pid}\n`,
-      );
-      this.byLease.set(id, session);
+      this.log(session, `[hungry-agents] bound child lease ${id.slice(0, 8)}… pid=${session.terminal.pid}\n`);
     }
   }
 
-  async spawn(params: PtySpawnParams): Promise<{
-    sessionId: string;
-    pid: number;
-    mode: "pty" | "pipe";
-  }> {
-    const pty = await loadPty();
-    const sessionId = crypto.randomUUID();
-    const file = params.leaseOutFile;
-    const env = { ...params.env } as Record<string, string>;
-    const [file0, ...args] = params.argv;
-    if (!file0) throw new Error("spawn argv is empty");
-
-    if (pty) {
-      const term = pty.spawn(file0, args, {
-        name: "hungry-agents-child",
-        cwd: params.cwd,
-        env,
-        cols: 120,
-        rows: 40,
-      });
-      const io: WritableSession = {
-        write: (data) => term.write(data),
-        kill: () => term.kill(),
-      };
-      const session: PtySession = {
-        sessionId,
-        pid: term.pid,
-        io,
-        leaseOutFile: file,
-        childLeaseId: null,
-        tailLogPath: null,
-        exited: false,
-      };
-      term.onData((data) => {
-        appendTail(session.tailLogPath, data);
-      });
-      term.onExit(() => {
-        session.exited = true;
-        if (session.childLeaseId) this.byLease.delete(session.childLeaseId);
-        this.bySession.delete(sessionId);
-      });
-      this.bySession.set(sessionId, session);
-      return { sessionId, pid: term.pid, mode: "pty" };
-    }
-
-    const { spawn } = await import("node:child_process");
-    const child: ChildProcess = spawn(file0, args, {
-      cwd: params.cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    const io: WritableSession = {
-      write: (data) => {
-        child.stdin?.write(data);
-      },
-      kill: () => {
-        child.kill();
-      },
-    };
-    const session: PtySession = {
-      sessionId,
-      pid: child.pid ?? 0,
-      io,
-      leaseOutFile: file,
-      childLeaseId: null,
-      tailLogPath: null,
-      exited: false,
-    };
-    child.stdout?.on("data", (d) => appendTail(session.tailLogPath, d.toString()));
-    child.stderr?.on("data", (d) => appendTail(session.tailLogPath, d.toString()));
-    child.on("exit", () => {
-      session.exited = true;
-      if (session.childLeaseId) this.byLease.delete(session.childLeaseId);
-      this.bySession.delete(sessionId);
-    });
-    this.bySession.set(sessionId, session);
-    return { sessionId, pid: child.pid ?? 0, mode: "pipe" };
+  private log(session: PtySession, data: string): void {
+    if (!session.childLeaseId) return;
+    const path = tailLogPath(this.paths, this.rootLeaseId, session.childLeaseId);
+    mkdirSync(dirname(path), { recursive: true });
+    appendFileSync(path, data, "utf8");
   }
 
-  nudge(
-    childLeaseId: string,
-    body: string,
-    submit?: boolean,
-  ): { delivered: boolean; detail?: string } {
-    const session = this.byLease.get(childLeaseId);
-    if (!session) {
-      return {
-        delivered: false,
-        detail: `no supervised PTY session for child ${childLeaseId}`,
-      };
-    }
-    if (session.exited) {
-      return { delivered: false, detail: "child session already exited" };
-    }
+  async spawn(params: PtySpawnParams): Promise<number> {
+    const terminal = await openTerminal(params);
+    const session: PtySession = { terminal, leaseOutFile: params.leaseOutFile };
+    this.sessions.add(session);
+    terminal.onOutput((data) => this.log(session, data));
+    terminal.onExit(() => this.sessions.delete(session));
+    return terminal.pid;
+  }
+
+  nudge(childLeaseId: string, body: string, submit?: boolean): TerminalNudgeResult {
+    const session = [...this.sessions].find((s) => s.childLeaseId === childLeaseId);
+    if (!session) return { delivered: false, detail: `no supervised PTY session for child ${childLeaseId}` };
     const line = submit ? body + "\r" : body;
     try {
-      session.io.write(line);
-      appendTail(
-        session.tailLogPath,
-        `[hungry-agents] nudge (${line.length} bytes)\n`,
-      );
+      session.terminal.write(line);
+      this.log(session, `[hungry-agents] nudge (${line.length} bytes)\n`);
       return { delivered: true };
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      return { delivered: false, detail: msg };
+    } catch (err) {
+      return { delivered: false, detail: err instanceof Error ? err.message : String(err) };
     }
-  }
-
-  hasSession(childLeaseId: string): boolean {
-    return this.byLease.has(childLeaseId);
   }
 
   shutdown(): void {
-    this.stopLeasePolling();
-    for (const session of this.bySession.values()) {
+    clearInterval(this.leasePoll);
+    for (const { terminal } of this.sessions) {
       try {
-        session.io.kill();
+        terminal.kill();
       } catch {
-        /* ignore */
+        // already gone
       }
     }
-    this.byLease.clear();
-    this.bySession.clear();
+    this.sessions.clear();
   }
 }

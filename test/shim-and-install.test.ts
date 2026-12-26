@@ -253,7 +253,6 @@ process.exit(2);
 
       runUninstall(paths, {
         homeDir: home,
-        platform: "darwin",
       });
       assert.equal(readFileSync(zshenv, "utf8"), 'export EDITOR="nvim"\n');
     } finally {

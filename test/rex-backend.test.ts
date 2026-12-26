@@ -9,8 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { deliverNudgeForSpawn } from "../src/orchestration/deliver.js";
-import { resolveSpawnTerminalBackend } from "../src/orchestration/terminal-backends/registry.js";
+import { deliverNudgeForSpawn, resolveSpawnTerminalBackend } from "../src/orchestration/terminal-backends/registry.js";
 import {
   isInsideRexTerminal,
   parseRexCreationJson,
@@ -144,14 +143,8 @@ test("rex backend reaches fake rex and delivers nudge", async () => {
     });
     assert.equal(nudge.delivered, true);
 
-    const tail = await rexBackend.readTail!(
-      {
-        backend_id: "rex",
-        handle_json: { block_id: "block:fake-rex-child" },
-      },
-      5,
-    );
-    assert.ok(tail?.text.includes("line2"));
+    const tail = rexBackend.readTail!(paths, { block_id: "block:fake-rex-child" }, 5);
+    assert.ok(tail?.includes("line2"));
   } finally {
     if (prevBin === undefined) delete process.env.HUNGRY_AGENTS_REX_BIN;
     else process.env.HUNGRY_AGENTS_REX_BIN = prevBin;
@@ -164,7 +157,7 @@ test("spawnChildInRex returns rex block handle, focuses by default, renames wind
   const paths = makePaths(tmp);
   const leaseOut = join(tmp, "lease-out.txt");
   const logFile = join(tmp, "rex-calls.jsonl");
-  const outcome = spawnChildInRex(paths, {
+  const handle = spawnChildInRex(paths, {
     argv: [process.execPath, "-e", "process.exit(0)"],
     env: envWithFakeRex({
       HUNGRY_AGENTS_LEASE_OUT_FILE: leaseOut,
@@ -175,9 +168,8 @@ test("spawnChildInRex returns rex block handle, focuses by default, renames wind
     label: "ha-test",
     windowLabel: "↳ #1 claude (claude:work)",
   });
-  assert.equal(outcome.handle.backend_id, "rex");
-  assert.equal(outcome.creation?.block_id, "block:fake-rex-child");
-  assert.equal(outcome.creation?.window_id, "window:fake-rex-child");
+  assert.equal(handle.block_id, "block:fake-rex-child");
+  assert.equal(handle.window_id, "window:fake-rex-child");
 
   const calls = readFileSync(logFile, "utf8")
     .trim()

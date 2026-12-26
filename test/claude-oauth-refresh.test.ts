@@ -11,8 +11,8 @@ import {
   mergeRefreshIntoBlob,
   oauthNeedsRefresh,
   persistClaudeCredentialsBlob,
-  readClaudeCredentialsFromConfigDir,
 } from "../src/collectors/claude-oauth-refresh.js";
+import { readClaudeCredentialStore } from "../src/collectors/claude-credential-store.js";
 
 describe("Claude OAuth refresh helpers", () => {
   it("oauthNeedsRefresh respects the 5-minute buffer", () => {
@@ -68,8 +68,8 @@ describe("Claude OAuth refresh helpers", () => {
         },
       };
       persistClaudeCredentialsBlob(dir, blob, "file");
-      const read = readClaudeCredentialsFromConfigDir(dir, "linux");
-      assert.equal(read.blob?.claudeAiOauth?.accessToken, "sk-ant-oat01-test");
+      const read = readClaudeCredentialStore(dir, "linux");
+      assert.equal(read?.token, "sk-ant-oat01-test");
       const onDisk = JSON.parse(
         readFileSync(join(dir, ".credentials.json"), "utf8"),
       ) as { claudeAiOauth?: { refreshToken?: string } };
@@ -92,26 +92,26 @@ describe("Claude OAuth refresh helpers", () => {
 
   it("prefers the keychain on darwin: a sign-in updates only that, leaving the file stale", () => {
     withFile((dir) => {
-      const read = readClaudeCredentialsFromConfigDir(dir, "darwin", dir, () => ({ text: creds("from-keychain") }));
-      assert.equal(read.store, "keychain");
-      assert.equal(read.blob?.claudeAiOauth?.accessToken, "from-keychain");
-      assert.equal(read.refreshable, true);
+      const read = readClaudeCredentialStore(dir, "darwin", dir, () => ({ text: creds("from-keychain") }));
+      assert.equal(read?.store, "keychain");
+      assert.equal(read?.token, "from-keychain");
+      assert.equal(read?.refreshable, true);
     });
   });
 
   it("uses the file when the keychain has no entry", () => {
     withFile((dir) => {
-      const read = readClaudeCredentialsFromConfigDir(dir, "darwin", dir, () => null);
-      assert.equal(read.source, `file:${join(dir, ".credentials.json")}`);
-      assert.equal(read.refreshable, true);
+      const read = readClaudeCredentialStore(dir, "darwin", dir, () => null);
+      assert.equal(read?.source, `file:${join(dir, ".credentials.json")}`);
+      assert.equal(read?.refreshable, true);
     });
   });
 
   it("never refreshes from the file when the keychain cannot be read", () => {
     withFile((dir) => {
-      const read = readClaudeCredentialsFromConfigDir(dir, "darwin", dir, () => "unreadable");
-      assert.equal(read.blob?.claudeAiOauth?.accessToken, "from-file");
-      assert.equal(read.refreshable, false);
+      const read = readClaudeCredentialStore(dir, "darwin", dir, () => "unreadable");
+      assert.equal(read?.token, "from-file");
+      assert.equal(read?.refreshable, false);
     });
   });
 });

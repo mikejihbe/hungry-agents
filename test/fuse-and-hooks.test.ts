@@ -8,10 +8,8 @@ import { buildDefaultAccountSpec } from "../src/config/mutate.js";
 import { createEmptyConfig, saveConfig } from "../src/config/schema.js";
 import { writeExplicitHandoff } from "../src/handoff/fallback.js";
 import { resolveHungryPaths } from "../src/paths.js";
-import {
-  evaluateHookEvent,
-  isSafeWrapUpShellCommand,
-} from "../src/scheduler/fuse.js";
+import { evaluateHookEvent } from "../src/scheduler/fuse-engine.js";
+import { wrapUpShellObjection } from "../src/scheduler/fuse-policy.js";
 import { FsStateStore } from "../src/state/fs-store.js";
 
 describe("Three-Stage Fuse, Per-Lease Handoff Isolation, & Cross-Harness Hooks", () => {
@@ -79,11 +77,10 @@ describe("Three-Stage Fuse, Per-Lease Handoff Isolation, & Cross-Harness Hooks",
 
   it("validates git wrap-up shell allowlist and transitions ACTIVE -> DRAINING -> WRAPPING_UP -> FUSED", () => {
     assert.equal(
-      isSafeWrapUpShellCommand("git add -A && git commit -m 'save'", false).ok,
-      true,
+      wrapUpShellObjection("git add -A && git commit -m 'save'", false), null,
     );
-    assert.equal(isSafeWrapUpShellCommand("npm test", false).ok, false);
-    assert.equal(isSafeWrapUpShellCommand("git push", false).ok, false);
+    assert.notEqual(wrapUpShellObjection("npm test", false), null);
+    assert.notEqual(wrapUpShellObjection("git push", false), null);
 
     const tmp = mkdtempSync(join(tmpdir(), "ha-fuse-state-"));
     try {

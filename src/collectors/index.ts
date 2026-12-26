@@ -11,13 +11,7 @@ import { collectCursorQuota } from "./cursor.js";
 import { collectGrokQuota } from "./grok.js";
 import { collectLocalHttpHealth } from "./local-http.js";
 import { formatRetryCountdown } from "./rate-limit.js";
-import type { CollectorRunResult } from "./types.js";
-
-export type {
-  CollectedWindowReading,
-  CollectorRunResult,
-  DiscoveredWindowMeta,
-} from "./types.js";
+import type { CollectedWindowReading, CollectorRunResult } from "./types.js";
 
 export async function probeSingleAccount(
   account: AccountSpec,
@@ -56,6 +50,8 @@ export async function probeAndRecordAccounts(
   opts: {
     persistDiscoveredConfig?: boolean;
     force?: boolean;
+    /** The caller chose an overage mode, so what the provider reports must not change it. */
+    keepOverageMode?: boolean;
     nowMs?: number;
   } = {},
 ): Promise<{ results: CollectorRunResult[]; discoveryNotes: string[] }> {
@@ -97,6 +93,7 @@ export async function probeAndRecordAccounts(
           account: acct,
           probeResult: res,
           defaults: config.defaults,
+          explicitOverageFlagPassed: opts.keepOverageMode,
         });
         if (disc.changed) {
           anyConfigChanged = true;
@@ -106,52 +103,34 @@ export async function probeAndRecordAccounts(
         }
       }
 
-      if (res.readings.length > 0) {
-        store.recordAccountQuotes(
-          acct.id,
-          res.readings.map((r) => ({
-            account_id: acct.id,
-            window_id: r.window_id,
-            probed_at_ms: nowMs,
-            utilization: r.utilization,
-            resets_at_ms: r.resets_at_ms,
-            duration_hours_hint: r.duration_hours_hint,
-            raw_used: r.raw_used ?? null,
-            raw_limit: r.raw_limit ?? null,
-            status: r.status,
-            latency_ms: res.latency_ms,
-            error_msg: r.error_msg ?? res.error_msg,
-          })),
-          res.extra_usage_enabled,
-        );
-      } else if (res.status === "rate_limited") {
-        // Never overwrite existing window state on HTTP 429; record cooldown metadata only.
-        const rl = store.recordAccountRateLimit(acct.id, {
+      if (res.status === "rate_limited" && res.readings.length === 0) {
+        // Keep the windows as they were on an HTTP 429; record only the cooldown.
+        res.rate_limited_until_ms = store.recordAccountRateLimit(acct.id, {
           now_ms: nowMs,
           retry_after_ms: res.retry_after_ms,
           error_msg: res.error_msg,
-        });
-        res.rate_limited_until_ms = rl.retry_at_ms;
-      } else {
-        const winIds =
-          acct.windows.length > 0
-            ? acct.windows.map((w) => w.id)
-            : ["__health__"];
-        store.recordAccountQuotes(
-          acct.id,
-          winIds.map((wid) => ({
-            account_id: acct.id,
-            window_id: wid,
-            probed_at_ms: nowMs,
-            utilization: 0,
-            resets_at_ms: null,
-            status: res.status,
-            latency_ms: res.latency_ms,
-            error_msg: res.error_msg,
-          })),
-          res.extra_usage_enabled,
-        );
+        }).retry_at_ms;
+        return res;
       }
+      const failed = (windowId: string): CollectedWindowReading => ({
+        window_id: windowId,
+        status: res.status,
+        utilization: 0,
+        resets_at_ms: null,
+      });
+      const windowIds = acct.windows.length > 0 ? acct.windows.map((w) => w.id) : ["__health__"];
+      const readings = res.readings.length > 0 ? res.readings : windowIds.map(failed);
+      store.recordAccountQuotes(
+        acct.id,
+        readings.map((r) => ({
+          ...r,
+          account_id: acct.id,
+          probed_at_ms: nowMs,
+          latency_ms: res.latency_ms,
+          error_msg: r.error_msg ?? res.error_msg,
+        })),
+        res.extra_usage_enabled,
+      );
       return res;
     }),
   );

@@ -1,0 +1,166 @@
+/** Shared setup: a throwaway installation with its own config, state, home and fake CLIs. */
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+import { buildDefaultAccountSpec } from "../src/config/mutate.js";
+import { createEmptyConfig, saveConfig } from "../src/config/schema.js";
+import type { AgentsStore } from "../src/orchestration/db.js";
+import { resolveHungryPaths } from "../src/paths.js";
+import { evaluateAccountQuota } from "../src/scheduler/account-quota-view.js";
+import { selectAccount } from "../src/scheduler/engine.js";
+import { StoreEvaluationContext } from "../src/scheduler/evaluation-context.js";
+import { type CreateLeaseInput, FsStateStore } from "../src/state/fs-store.js";
+import type { AccountSpec, HarnessId, ProbeStatus } from "../src/types.js";
+
+// Tests are often run from inside a managed session, which must not leak in.
+for (const name of Object.keys(process.env)) {
+  if (/^(HUNGRY_AGENTS|REX)_/.test(name)) delete process.env[name];
+}
+
+export const HOUR = 3_600_000;
+
+/** A folder that is removed when the test process ends. */
+export function tempDir(): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "ha-test-")));
+  process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+export function writeJson(file: string, value: unknown): string {
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, JSON.stringify(value));
+  return file;
+}
+
+export function writeJsonLines(file: string, rows: unknown[]): string {
+  writeFileSync(file, rows.map((row) => JSON.stringify(row) + "\n").join(""));
+  return file;
+}
+
+/** Runs `fn` with some environment variables set, then puts the old ones back. */
+export async function withEnv<T>(vars: Record<string, string>, fn: () => T | Promise<T>): Promise<T> {
+  const before = Object.keys(vars).map((name) => [name, process.env[name]] as const);
+  Object.assign(process.env, vars);
+  try {
+    return await fn();
+  } finally {
+    for (const [name, value] of before) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
+type InsertMessageInput = Parameters<AgentsStore["insertMessage"]>[0];
+
+/** A message from one lease to another, as the agents store takes it. */
+export function mail(
+  from: string,
+  to: string,
+  body: string,
+  more: Partial<InsertMessageInput> = {},
+): InsertMessageInput {
+  return { root_lease_id: "root", from_lease_id: from, to_lease_id: to, kind: "context", deliver: "hook", body, ...more };
+}
+
+export type Sandbox = ReturnType<typeof sandbox>;
+
+export function sandbox() {
+  const tmp = tempDir();
+  const dirs = {
+    HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "config"),
+    HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
+    HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
+  };
+  const bin = join(tmp, "bin");
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...dirs,
+    HOME: tmp,
+    PATH: `${bin}${delimiter}${process.env.PATH}`,
+  };
+  const paths = resolveHungryPaths(dirs, process.platform, tmp);
+  const store = new FsStateStore(paths);
+  const config = createEmptyConfig();
+
+  /** Runs one of the built programs in `dist/`. */
+  const run = (program: string, args: string[], more: { env?: NodeJS.ProcessEnv; input?: string } = {}) =>
+    spawnSync(process.execPath, [resolve("dist", `${program}.mjs`), ...args], {
+      cwd: tmp,
+      encoding: "utf8",
+      timeout: 30_000,
+      input: more.input,
+      env: { ...env, ...more.env },
+    });
+
+  return {
+    tmp,
+    env,
+    paths,
+    store,
+    config,
+    run,
+    cli: (...args: string[]) => run("cli", args),
+    hook: (harness: HarnessId, event: string, leaseId: string, payload: unknown) =>
+      run("hook", ["--harness", harness, "--event", event], {
+        input: JSON.stringify(payload),
+        env: { HUNGRY_AGENTS_LEASE_ID: leaseId },
+      }),
+    /** Puts an executable first on the PATH. */
+    fakeCli(name: string, script: string) {
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, name), script, { mode: 0o755 });
+      return join(bin, name);
+    },
+    /** Registers an account such as `claude:work` with its harness's defaults. */
+    account(id: string, more: Partial<AccountSpec> = {}): AccountSpec {
+      const [cli, name] = id.split(":") as [HarnessId, string];
+      const spec = buildDefaultAccountSpec({
+        cli,
+        name,
+        includedOnly: more.included_only,
+        defaults: config.defaults,
+        paths,
+      });
+      const account = Object.assign(spec, more);
+      config.accounts.push(account);
+      return account;
+    },
+    save: () => saveConfig(config, paths),
+    lease: (accountId = "claude:work", more: Partial<CreateLeaseInput> = {}) =>
+      store.createLease({
+        account_id: accountId,
+        cli: accountId.split(":")[0] as HarnessId,
+        tier: "medium",
+        pid: process.pid,
+        worktree_path: tmp,
+        grace_remaining: 4,
+        ...more,
+      }),
+    /** Records `[used fraction, hours until reset]` per window. */
+    quota(
+      accountId: string,
+      windows: Record<string, [used: number, resetsInHours: number | null]>,
+      more: { now?: number; ageMs?: number; status?: ProbeStatus; error?: string } = {},
+    ) {
+      const now = more.now ?? Date.now();
+      store.recordAccountQuotes(
+        accountId,
+        Object.entries(windows).map(([window_id, [utilization, hours]]) => ({
+          account_id: accountId,
+          window_id,
+          probed_at_ms: now - (more.ageMs ?? 0),
+          utilization,
+          resets_at_ms: hours === null ? null : now + hours * HOUR,
+          status: more.status ?? "ok",
+          latency_ms: 1,
+          error_msg: more.error,
+        })),
+      );
+    },
+    view: (account: AccountSpec, now: number, windowIds?: string[]) =>
+      evaluateAccountQuota(account, config.defaults, new StoreEvaluationContext(store), now, windowIds),
+    pick: (query: Parameters<typeof selectAccount>[2] = {}) => selectAccount(config, store, query),
+  };
+}

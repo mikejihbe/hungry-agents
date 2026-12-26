@@ -49,11 +49,14 @@ export interface WindowSpec {
   burst_allowance: number;
 }
 
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
+
 export type TierRole = "primary" | "overflow";
 
 export interface ModelTierSpec {
   model?: string;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  effort?: EffortLevel;
   role: TierRole;
   windows?: string[];
   optimistic_turn_cost: number;

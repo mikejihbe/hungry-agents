@@ -12,10 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import {
-  CURSOR_CREDENTIAL_STORE_ENV,
-  CURSOR_FILE_CREDENTIAL_STORE,
   ensureCursorIsolatedHome,
-  isCursorFileStoreAccount,
   planCursorIsolation,
 } from "../src/shims/cursor-isolation.js";
 import { DEFAULT_CONFIG_VALUES } from "../src/config/schema.js";
@@ -25,7 +22,7 @@ import { resolveHungryPaths } from "../src/paths.js";
 describe("planCursorIsolation", () => {
   it("redirects HOME into the profile on darwin and pins XDG inside it", () => {
     const plan = planCursorIsolation("/tmp/p", "darwin");
-    assert.equal(plan.env[CURSOR_CREDENTIAL_STORE_ENV], CURSOR_FILE_CREDENTIAL_STORE);
+    assert.equal(plan.env.AGENT_CLI_CREDENTIAL_STORE, "file");
     assert.equal(plan.env.HOME, join("/tmp/p", "home"));
     assert.equal(plan.env.XDG_CONFIG_HOME, join("/tmp/p", "home", ".config"));
     assert.equal(plan.authFile, join("/tmp/p", "home", ".cursor", "auth.json"));
@@ -34,7 +31,7 @@ describe("planCursorIsolation", () => {
 
   it("redirects XDG_CONFIG_HOME on linux and keeps the real home", () => {
     const plan = planCursorIsolation("/tmp/p", "linux");
-    assert.equal(plan.env[CURSOR_CREDENTIAL_STORE_ENV], CURSOR_FILE_CREDENTIAL_STORE);
+    assert.equal(plan.env.AGENT_CLI_CREDENTIAL_STORE, "file");
     assert.equal(plan.env.XDG_CONFIG_HOME, "/tmp/p");
     assert.equal(plan.env.HOME, undefined);
     assert.equal(plan.env.CURSOR_DATA_DIR, join("/tmp/p", "data"));
@@ -44,7 +41,7 @@ describe("planCursorIsolation", () => {
 
   it("redirects APPDATA on windows", () => {
     const plan = planCursorIsolation("/tmp/p", "win32");
-    assert.equal(plan.env[CURSOR_CREDENTIAL_STORE_ENV], CURSOR_FILE_CREDENTIAL_STORE);
+    assert.equal(plan.env.AGENT_CLI_CREDENTIAL_STORE, "file");
     assert.equal(plan.env.APPDATA, "/tmp/p");
     assert.equal(plan.authFile, join("/tmp/p", "Cursor", "auth.json"));
     assert.equal(plan.homeDir, null);
@@ -111,40 +108,6 @@ describe("ensureCursorIsolatedHome", () => {
   });
 });
 
-describe("isCursorFileStoreAccount", () => {
-  it("detects isolated cursor accounts by the credential-store env marker", () => {
-    const tmp = mkdtempSync(join(tmpdir(), "ha-cursor-iso-"));
-    try {
-      const paths = resolveHungryPaths(
-        {
-          HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "config"),
-          HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
-          HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
-        },
-        "darwin",
-        tmp,
-      );
-      const base = buildDefaultAccountSpec({
-        cli: "cursor",
-        name: "work",
-        defaults: { ...DEFAULT_CONFIG_VALUES },
-        paths,
-      });
-      assert.equal(isCursorFileStoreAccount(base), false);
-
-      const plan = planCursorIsolation(base.profile_dir!);
-      const isolated = {
-        ...base,
-        env: { ...base.env, ...plan.env },
-        collector_options: { ...base.collector_options, auth_file: plan.authFile },
-      };
-      assert.equal(isCursorFileStoreAccount(isolated), true);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-});
-
 interface AccountRow {
   id: string;
   env: Record<string, string>;
@@ -184,14 +147,14 @@ describe("login cursor isolation (CLI)", () => {
         join(tmp, "data", "profiles", "cursor__work"),
       );
       const work = account("cursor:work");
-      assert.equal(work.env[CURSOR_CREDENTIAL_STORE_ENV], CURSOR_FILE_CREDENTIAL_STORE);
+      assert.equal(work.env.AGENT_CLI_CREDENTIAL_STORE, "file");
       assert.equal(work.collector_options.auth_file, plan.authFile);
 
       // Unnamed login keeps the machine-wide sign-in: no isolation env, no auth_file.
       const shared = runCli("login", "cursor", "--register-only");
       assert.equal(shared.status, 0, shared.stderr);
       const def = account("cursor:default");
-      assert.equal(def.env[CURSOR_CREDENTIAL_STORE_ENV], undefined);
+      assert.equal(def.env.AGENT_CLI_CREDENTIAL_STORE, undefined);
       assert.equal(def.collector_options.auth_file, undefined);
 
       // Re-login to the named account stays isolated.
@@ -199,9 +162,7 @@ describe("login cursor isolation (CLI)", () => {
       assert.equal(relogin.status, 0, relogin.stderr);
       const workAgain = account("cursor:work");
       assert.equal(
-        workAgain.env[CURSOR_CREDENTIAL_STORE_ENV],
-        CURSOR_FILE_CREDENTIAL_STORE,
-      );
+        workAgain.env.AGENT_CLI_CREDENTIAL_STORE, "file");
       assert.equal(workAgain.collector_options.auth_file, plan.authFile);
     } finally {
       rmSync(tmp, { recursive: true, force: true });

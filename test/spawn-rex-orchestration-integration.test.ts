@@ -31,7 +31,6 @@ import { createEmptyConfig, saveConfig } from "../src/config/schema.js";
 import { buildDefaultAccountSpec } from "../src/config/mutate.js";
 import { FsStateStore } from "../src/state/fs-store.js";
 import { buildShimLaunchEnv } from "../src/session/routed-launcher.js";
-import { resolveDistBundlePaths } from "../src/shims/harness-artifacts.js";
 import { LeaseRecord } from "../src/types.js";
 
 const fakeRex = join(process.cwd(), "test", "fixtures", "fake-rex.mjs");
@@ -62,13 +61,11 @@ test("integration: rex JSON + spawn lease env (spawnChildInRex covered in rex-ba
   assert.equal(creation?.block_id, "block:b1");
 
   const env = buildShimLaunchEnv({
-    bundles: resolveDistBundlePaths(),
     cli: "agy",
     accountId: "agy:default",
     tier: "medium",
     cliArgs: ["-p", "hi"],
     parentLeaseId: "parent-lease",
-    shimDepth: 0,
   });
   assert.equal(env.HUNGRY_AGENTS_SHIM_DEPTH, "0");
 

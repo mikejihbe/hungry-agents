@@ -7,16 +7,9 @@ import { LeaseRecord } from "../types.js";
 import { AgentsStore, openAgentsStore } from "./db.js";
 import { listDescendantLeases } from "./root-lease.js";
 import { execRex, rexServerTarget } from "./terminal-backends/rex-cli.js";
+import { parseHandle } from "./terminal-backends/types.js";
 
-export interface CloseChildOptions {
-  child_lease_id: string;
-  /** Defaults to HUNGRY_AGENTS_LEASE_ID. Only an ancestor may close a child. */
-  actor_lease_id?: string;
-  /** Close even without a posted result, along with any children still running under it. */
-  force?: boolean;
-}
-
-export interface ClosedSession {
+interface ClosedSession {
   child_lease_id: string;
   stopped: boolean;
   window_closed: boolean;
@@ -44,25 +37,6 @@ function isRunning(lease: LeaseRecord): boolean {
   return lease.state !== "EXITED" && isShimProcess(lease);
 }
 
-function rexBlockId(agents: AgentsStore, leaseId: string): string | null {
-  const spawn = agents.getSpawnByChild(leaseId);
-  if (spawn?.terminal_backend !== "rex" || !spawn.backend_handle_json) {
-    return null;
-  }
-  try {
-    const handle = JSON.parse(spawn.backend_handle_json) as {
-      block_id?: unknown;
-      borrowed?: boolean;
-    };
-    // A resumed session runs in the user's own shell; don't close that.
-    if (handle.borrowed) return null;
-    const id = handle.block_id;
-    return typeof id === "string" && id.trim() ? id.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
 async function closeOne(
   store: FsStateStore,
   paths: HungryPaths,
@@ -71,19 +45,14 @@ async function closeOne(
 ): Promise<ClosedSession> {
   const notes: string[] = [];
   let windowClosed = false;
-  const block = rexBlockId(agents, lease.lease_id);
-  if (block) {
-    const res = execRex(paths, [
-      ...rexServerTarget(process.env),
-      "block",
-      "close",
-      block,
-    ]);
+  const spawn = agents.getSpawnByChild(lease.lease_id);
+  const { block_id: block, borrowed } = parseHandle(spawn?.backend_handle_json ?? null);
+  // A resumed session runs in the user's own shell; don't close that.
+  if (spawn?.terminal_backend === "rex" && block && !borrowed) {
+    const res = execRex(paths, [...rexServerTarget(process.env), "block", "close", block]);
     windowClosed = res.status === 0;
     notes.push(
-      windowClosed
-        ? "closed Rex block"
-        : `rex block close: ${res.stderr.trim() || `exit ${res.status}`}`,
+      windowClosed ? "closed Rex block" : `rex block close: ${res.stderr.trim() || `exit ${res.status}`}`,
     );
   }
 
@@ -120,7 +89,13 @@ async function closeOne(
 export async function closeChild(
   store: FsStateStore,
   paths: HungryPaths,
-  opts: CloseChildOptions,
+  opts: {
+    child_lease_id: string;
+    /** Defaults to HUNGRY_AGENTS_LEASE_ID. Only an ancestor may close a child. */
+    actor_lease_id?: string;
+    /** Close even without a posted result, along with any children still running under it. */
+    force?: boolean;
+  },
 ): Promise<{ ok: boolean; closed: ClosedSession[] }> {
   const actor = opts.actor_lease_id ?? process.env.HUNGRY_AGENTS_LEASE_ID;
   if (!actor) {

@@ -1,49 +1,32 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-  rmSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { symlinkSync } from "node:fs";
-import { HungryPaths, toSafeFileSlug } from "../paths.js";
-import {
-  DistBundlePaths,
-  buildCrossPlatformHookCommand,
-  harnessArtifactPaths,
-  resolveDistBundlePaths,
-} from "./harness-artifacts.js";
-
-export type { DistBundlePaths } from "./harness-artifacts.js";
-export {
-  buildCrossPlatformHookCommand,
-  ensureHarnessPluginArtifacts,
-  harnessArtifactPaths,
-  resolveDistBundlePaths,
-} from "./harness-artifacts.js";
-import { buildHungryAgentsSessionPreamble } from "../hooks/session-preamble.js";
+import { stripTrailingV1 } from "../config/opencode-endpoint.js";
 import { loadConfig } from "../config/schema.js";
-import { agentsDbPath } from "../orchestration/db.js";
-import { resolveRootLeaseId } from "../orchestration/root-lease.js";
-import { FsStateStore } from "../state/fs-store.js";
-import { AccountSpec, LeaseRecord, ModelTierSpec } from "../types.js";
-import {
-  buildAgySessionSettings,
-  ensureAgyProfileIntegration,
-  resolveAgyMcpConfigPath,
-} from "./agy-hooks.js";
+import { buildHungryAgentsSessionPreamble } from "../hooks/session-preamble.js";
+import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
 import {
   agyManagedPath,
   launchMcp,
   openCodeConfigContent,
-  SharedMcpServers,
+  type SharedMcpServers,
   syncAgyMcp,
   syncGrokMcp,
   writeClaudeMcpConfig,
 } from "../mcp/shared.js";
-import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
+import { agentsDbPath } from "../orchestration/db.js";
+import { resolveRootLeaseId } from "../orchestration/root-lease.js";
+import { type HungryPaths, toSafeFileSlug } from "../paths.js";
+import { FsStateStore } from "../state/fs-store.js";
+import type { AccountSpec, HarnessId, LeaseRecord, ModelTierSpec } from "../types.js";
+import { buildAgySessionSettings, ensureAgyProfileIntegration, resolveAgyMcpConfigPath } from "./agy-hooks.js";
+import {
+  claudeFormatHooks,
+  type DistBundlePaths,
+  harnessArtifactPaths,
+  readJsonObject,
+  resolveDistBundlePaths,
+  writeJsonFile,
+} from "./harness-artifacts.js";
 
 const OPENCODE_SUBCOMMANDS = new Set([
   "upgrade", "update", "uninstall", "acp", "api", "debug", "auth", "mcp",
@@ -56,43 +39,19 @@ const OPENCODE_SUBCOMMANDS = new Set([
  * server sees its own.
  */
 export function withPrivateOpenCodeServer(argv: string[]): string[] {
-  if (argv.some((a) => a === "--standalone" || a.startsWith("--server"))) {
-    return argv;
-  }
+  if (argv.some((a) => a === "--standalone" || a.startsWith("--server"))) return argv;
   if (argv[0] === "run") return ["run", "--standalone", ...argv.slice(1)];
   return OPENCODE_SUBCOMMANDS.has(argv[0] ?? "") ? argv : ["--standalone", ...argv];
 }
 
-function symlinkOpenCodePlugin(stubPath: string, profilePluginPath: string): void {
-  if (!existsSync(stubPath)) return;
+function linkOpenCodePlugin(stubPath: string, pluginPath: string): void {
+  if (!existsSync(stubPath) || existsSync(pluginPath)) return;
   try {
-    if (existsSync(profilePluginPath)) return;
-    mkdirSync(join(profilePluginPath, ".."), { recursive: true });
-    symlinkSync(stubPath, profilePluginPath);
+    symlinkSync(stubPath, pluginPath);
   } catch {
-    try {
-      if (!existsSync(profilePluginPath)) {
-        writeFileSync(
-          profilePluginPath,
-          readFileSync(stubPath, "utf8"),
-          "utf8",
-        );
-      }
-    } catch {
-      // install may not have run yet in dev/test
-    }
+    // Windows may refuse symlinks.
+    writeFileSync(pluginPath, readFileSync(stubPath, "utf8"), "utf8");
   }
-}
-
-function argvHasFlag(argv: string[], flags: string[]): boolean {
-  for (const arg of argv) {
-    for (const f of flags) {
-      if (arg === f || arg.startsWith(`${f}=`)) {
-        return true;
-      }
-    }
-  }
-  return false;
 }
 
 /**
@@ -108,33 +67,20 @@ export function ensureGrokProfileHooks(
   grokHome: string,
   bundles: DistBundlePaths = resolveDistBundlePaths(),
 ): string {
-  const hooksDir = join(grokHome, "hooks");
-  mkdirSync(hooksDir, { recursive: true });
-  const hooksFile = join(hooksDir, "hungry-agents.json");
-  const hookEntry = (
-    event: "PreToolUse" | "PostToolUse" | "Stop" | "StopFailure",
-  ) => ({
-    type: "command",
-    command: buildCrossPlatformHookCommand(bundles, "grok", event),
-    timeout: 5,
-  });
-  writeFileSync(
-    hooksFile,
-    JSON.stringify(
-      {
-        hooks: {
-          PreToolUse: [{ matcher: ".*", hooks: [hookEntry("PreToolUse")] }],
-          PostToolUse: [{ matcher: ".*", hooks: [hookEntry("PostToolUse")] }],
-          Stop: [{ hooks: [hookEntry("Stop")] }],
-          StopFailure: [{ hooks: [hookEntry("StopFailure")] }],
-        },
-      },
-      null,
-      2,
-    ) + "\n",
-    "utf8",
-  );
+  const hooksFile = join(grokHome, "hooks", "hungry-agents.json");
+  writeJsonFile(hooksFile, { hooks: claudeFormatHooks(bundles, "grok") });
   return hooksFile;
+}
+
+/** False for a config the user wrote or edited, which is never touched. */
+function isGeneratedOpenCodeConfig(file: string): boolean {
+  const config = readJsonObject(file);
+  const providers = Object.values((config.provider ?? {}) as Record<string, { name?: string } | null>);
+  const keys = Object.keys(config);
+  return (
+    (keys.length > 0 && keys.every((key) => ["$schema", "model", "small_model"].includes(key))) ||
+    providers.some((provider) => String(provider?.name ?? "").startsWith("Local Inference ("))
+  );
 }
 
 export function ensureOpenCodeProviderConfig(
@@ -142,99 +88,159 @@ export function ensureOpenCodeProviderConfig(
   account: AccountSpec,
   modelSpec: ModelTierSpec,
 ): void {
-  const cfgPath = join(profileDir, "opencode.json");
-  if (existsSync(cfgPath)) {
-    // Regenerate configs hungry-agents generated (endpoint or key may have
-    // changed); never touch a hand-edited profile config.
-    try {
-      const existing = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<
-        string,
-        unknown
-      > & {
-        provider?: Record<string, { name?: string }>;
-      };
-      const keys = Object.keys(existing);
-      const minimalGenerated =
-        keys.length > 0 &&
-        keys.every(
-          (k) => k === "$schema" || k === "model" || k === "small_model",
-        );
-      const generated =
-        minimalGenerated ||
-        Object.values(existing.provider ?? {}).some((p) =>
-          String(p?.name ?? "").startsWith("Local Inference ("),
-        );
-      if (!generated) return;
-    } catch {
-      return;
-    }
-  }
-  if (!account.collector_options.base_url) {
-    if (modelSpec.model) {
-      writeFileSync(
-        cfgPath,
-        JSON.stringify(
-          {
-            $schema: "https://opencode.ai/config.json",
-            model: modelSpec.model,
-            small_model: modelSpec.model,
-          },
-          null,
-          2,
-        ) + "\n",
-        "utf8",
-      );
-    }
+  const file = join(profileDir, "opencode.json");
+  if (existsSync(file) && !isGeneratedOpenCodeConfig(file)) return;
+  const write = (model: string, provider?: object) =>
+    writeJsonFile(file, {
+      $schema: "https://opencode.ai/config.json",
+      model,
+      small_model: model,
+      ...(provider ? { provider } : {}),
+    });
+
+  const { base_url: baseUrl, api_key: apiKey = "local-no-key" } = account.collector_options;
+  if (!baseUrl) {
+    if (modelSpec.model) write(modelSpec.model);
     return;
   }
-  const fullModel = modelSpec.model ?? "omlx/Qwen3.5-122B-A10B-4bit";
-  const modelKey = fullModel.includes("/")
-    ? fullModel.split("/").slice(1).join("/")
-    : fullModel;
-  const providerKey = fullModel.includes("/")
-    ? fullModel.split("/")[0]!
-    : "omlx";
-  const baseUrlRoot = account.collector_options.base_url
-    .replace(/\/+$/, "")
-    .replace(/\/v1$/i, "");
-  const baseUrl = `${baseUrlRoot}/v1`;
-  const apiKey = account.collector_options.api_key ?? "local-no-key";
-
-  writeFileSync(
-    cfgPath,
-    JSON.stringify(
-      {
-        $schema: "https://opencode.ai/config.json",
-        model: `${providerKey}/${modelKey}`,
-        small_model: `${providerKey}/${modelKey}`,
-        provider: {
-          [providerKey]: {
-            npm: "@ai-sdk/openai-compatible",
-            name: `Local Inference (${account.id})`,
-            options: {
-              baseURL: baseUrl,
-              apiKey,
-            },
-            models: {
-              [modelKey]: {
-                name: modelKey,
-                tool_call: true,
-                reasoning: true,
-                limit: {
-                  context: 131072,
-                  output: 16384,
-                },
-              },
-            },
-          },
+  const [, providerKey = "omlx", modelKey] = (modelSpec.model ?? "Qwen3.5-122B-A10B-4bit").match(
+    /^(?:([^/]*)\/)?(.*)$/,
+  ) as unknown as [string, string | undefined, string];
+  write(`${providerKey}/${modelKey}`, {
+    [providerKey]: {
+      npm: "@ai-sdk/openai-compatible",
+      name: `Local Inference (${account.id})`,
+      options: { baseURL: `${stripTrailingV1(baseUrl)}/v1`, apiKey },
+      models: {
+        [modelKey]: {
+          name: modelKey,
+          tool_call: true,
+          reasoning: true,
+          limit: { context: 131072, output: 16384 },
         },
       },
-      null,
-      2,
-    ) + "\n",
-    "utf8",
-  );
+    },
+  });
 }
+
+/** A session about to start; each harness adds what it needs to `env` and `argv`. */
+interface Launch {
+  account: AccountSpec;
+  modelSpec: ModelTierSpec;
+  leaseId: string;
+  profileDir: string;
+  paths: HungryPaths;
+  bundles: DistBundlePaths;
+  sharedMcp: SharedMcpServers | null;
+  env: NodeJS.ProcessEnv;
+  /** Our flags, which go before the user's. */
+  injected: string[];
+  userArgv: string[];
+}
+
+function userPassed(launch: Launch, ...flags: string[]): boolean {
+  return launch.userArgv.some((arg) => flags.some((flag) => arg === flag || arg.startsWith(`${flag}=`)));
+}
+
+/** Passes `flag value` unless the user already chose one, under any of its names. */
+function injectDefault(launch: Launch, flag: string, value: string | undefined, ...aliases: string[]): void {
+  if (value && !userPassed(launch, flag, ...aliases)) launch.injected.push(flag, value);
+}
+
+const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
+  claude(launch) {
+    const { account, modelSpec, env, injected, sharedMcp } = launch;
+    const configDir = account.env.CLAUDE_CONFIG_DIR ?? launch.profileDir;
+    env.CLAUDE_CONFIG_DIR = configDir;
+    injected.push("--plugin-dir", harnessArtifactPaths(launch.paths).claudePluginDir);
+    const mcpFile = sharedMcp && writeClaudeMcpConfig(sharedMcp, configDir);
+    // One token: `--mcp-config <files...>` would swallow a following prompt.
+    if (mcpFile) injected.push(`--mcp-config=${mcpFile}`);
+    if (!userPassed(launch, "--allowedTools", "--allowed-tools")) {
+      // An imported transcript lives outside the worktree; let claude read that one file.
+      const importFile = env.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE?.trim();
+      const allowed = [
+        // Plugin-provided MCP tools are namespaced `mcp__plugin_<plugin>_<server>__`.
+        ...PREAPPROVED_TOOLS.map((tool) => `mcp__plugin_hungry-agents_hungry-agents__${tool}`),
+        "Bash(hungry-agents *)",
+        ...(importFile ? [`Read(/${importFile})`] : []),
+      ];
+      // One token here too: `<tools...>` would consume the positional prompt.
+      injected.push(`--allowedTools=${allowed.join(",")}`);
+    }
+    injectDefault(launch, "--model", modelSpec.model, "-m");
+    injectDefault(launch, "--effort", modelSpec.effort);
+  },
+
+  // Unified Grok Build CLI (2.x): per-account isolation via GROK_HOME —
+  // auth ($GROK_HOME/auth.json), hooks ($GROK_HOME/hooks), and sessions all
+  // live inside the profile. The legacy 1.x CLAUDE_CONFIG_DIR hook injection
+  // is ignored by the unified CLI (verified); it stays as a harmless
+  // fallback for anyone still running a 1.x binary.
+  grok(launch) {
+    const { account, modelSpec, env, injected, paths } = launch;
+    const grokHome = account.env.GROK_HOME ?? join(launch.profileDir, "grok");
+    env.GROK_HOME = grokHome;
+    env.GROK_AUTH_PATH = account.env.GROK_AUTH_PATH ?? join(grokHome, "auth.json");
+    env.CLAUDE_CONFIG_DIR = account.env.CLAUDE_CONFIG_DIR ?? harnessArtifactPaths(paths).grokCompatConfigDir;
+    mkdirSync(grokHome, { recursive: true, mode: 0o700 });
+    ensureGrokProfileHooks(grokHome, launch.bundles);
+    if (launch.sharedMcp) syncGrokMcp(launch.sharedMcp, grokHome);
+    injectDefault(launch, "--leader-socket", join(launch.profileDir, "leader.sock"));
+    injectDefault(launch, "--model", modelSpec.model, "-m");
+    injectDefault(launch, "--effort", modelSpec.effort, "--reasoning-effort");
+    if (!userPassed(launch, "--allow", "--allowedTools", "--allowed-tools", "--always-approve")) {
+      injected.push("--allow=Bash(hungry-agents *)");
+    }
+    // Grok's SessionStart hook cannot reach the model, so the opening note
+    // goes into the system prompt instead.
+    if (!userPassed(launch, "--rules")) {
+      const rules = buildHungryAgentsSessionPreamble(launch.leaseId, loadConfig(paths), new FsStateStore(paths));
+      if (rules) injected.push(`--rules=${rules}`);
+    }
+  },
+
+  agy(launch) {
+    const { modelSpec, env, sharedMcp } = launch;
+    ensureAgyProfileIntegration(env, launch.bundles);
+    if (sharedMcp) syncAgyMcp(sharedMcp, resolveAgyMcpConfigPath(env), agyManagedPath(launch.paths));
+    injectDefault(launch, "--settings", buildAgySessionSettings(env));
+    injectDefault(launch, "--model", modelSpec.model);
+    injectDefault(launch, "--effort", modelSpec.effort);
+  },
+
+  // cursor-agent encodes effort in the model id (e.g. `claude-opus-5-thinking-high`);
+  // it has no separate --effort flag. Isolated (named) accounts carry their
+  // file-store sign-in via account.env (AGENT_CLI_CREDENTIAL_STORE=file plus a
+  // redirected home/config dir — see shims/cursor-isolation.ts); unnamed
+  // accounts share the machine-wide keychain sign-in.
+  cursor(launch) {
+    injectDefault(launch, "--model", launch.modelSpec.model, "-m");
+  },
+
+  opencode(launch) {
+    const { account, modelSpec, env, sharedMcp } = launch;
+    const configDir = account.env.OPENCODE_CONFIG_DIR ?? launch.profileDir;
+    env.OPENCODE_CONFIG_DIR = configDir;
+    ensureOpenCodeProviderConfig(configDir, account, modelSpec);
+    const pluginsDir = join(configDir, "plugins");
+    mkdirSync(pluginsDir, { recursive: true });
+    linkOpenCodePlugin(harnessArtifactPaths(launch.paths).opencodePluginStub, join(pluginsDir, "hungry-agents.js"));
+    rmSync(join(pluginsDir, "hungry-agents.mjs"), { force: true });
+    const content = sharedMcp && openCodeConfigContent(sharedMcp, env.OPENCODE_CONFIG_CONTENT);
+    if (content) env.OPENCODE_CONFIG_CONTENT = content;
+    env.HUNGRY_AGENTS_NODE = process.execPath;
+
+    const headless = launch.userArgv[0] === "run";
+    env.HUNGRY_AGENTS_OPENCODE_MODE = headless ? "run" : "tui";
+    // Top-level interactive `opencode` rejects `--model` (`opencode.json` sets it);
+    // `opencode run` only accepts `--model` after the `run` subcommand.
+    if (headless && modelSpec.model && !userPassed(launch, "--model", "-m")) {
+      launch.userArgv = ["run", "--model", modelSpec.model, ...launch.userArgv.slice(1)];
+    }
+    launch.userArgv = withPrivateOpenCodeServer(launch.userArgv);
+  },
+};
 
 export function prepareSessionLaunchConfig(params: {
   account: AccountSpec;
@@ -246,198 +252,49 @@ export function prepareSessionLaunchConfig(params: {
   bundles?: DistBundlePaths;
   baseEnv?: NodeJS.ProcessEnv;
 }): { env: NodeJS.ProcessEnv; finalArgv: string[] } {
-  const bundles = params.bundles ?? resolveDistBundlePaths();
-  const artifacts = harnessArtifactPaths(params.paths);
-
-  const profileDir =
-    params.account.profile_dir ??
-    join(params.paths.profilesDir, toSafeFileSlug(params.account.id));
+  const { account, modelSpec, lease, paths } = params;
+  const profileDir = account.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(account.id));
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
     try {
       chmodSync(profileDir, 0o700);
     } catch {
-      // ignore
+      // Not ours to change.
     }
   }
 
   const env: NodeJS.ProcessEnv = {
     ...(params.baseEnv ?? process.env),
-    ...params.account.env,
-    HUNGRY_AGENTS_LEASE_ID: params.lease.lease_id,
-    HUNGRY_AGENTS_ACCOUNT_ID: params.account.id,
-    HUNGRY_AGENTS_TIER: params.lease.tier,
+    ...account.env,
+    HUNGRY_AGENTS_LEASE_ID: lease.lease_id,
+    HUNGRY_AGENTS_ACCOUNT_ID: account.id,
+    HUNGRY_AGENTS_TIER: lease.tier,
     HUNGRY_AGENTS_HANDOFF_FILE: params.handoffFilePath,
+    HUNGRY_AGENTS_ROOT_LEASE_ID: resolveRootLeaseId(new FsStateStore(paths), lease.lease_id) ?? lease.lease_id,
+    HUNGRY_AGENTS_AGENTS_DB: agentsDbPath(paths),
+    ...(lease.parent_lease_id ? { HUNGRY_AGENTS_PARENT_LEASE_ID: lease.parent_lease_id } : {}),
   };
-
-  const store = new FsStateStore(params.paths);
-  const rootLeaseId =
-    resolveRootLeaseId(store, params.lease.lease_id) ?? params.lease.lease_id;
-  env.HUNGRY_AGENTS_ROOT_LEASE_ID = rootLeaseId;
-  if (params.lease.parent_lease_id) {
-    env.HUNGRY_AGENTS_PARENT_LEASE_ID = params.lease.parent_lease_id;
-  }
-  env.HUNGRY_AGENTS_AGENTS_DB = agentsDbPath(params.paths);
-
-  const injectedArgs: string[] = [...params.account.extra_args];
-  const cli = params.account.cli;
-
-  let userArgv = [...params.userArgv];
 
   // A broken shared file must not stop a session from starting.
   let sharedMcp: SharedMcpServers | null = null;
   try {
-    sharedMcp = launchMcp(params.paths, env, params.account.tags);
+    sharedMcp = launchMcp(paths, env, account.tags);
   } catch (err) {
     process.stderr.write(`[hungry-agents] ${(err as Error).message}\n`);
   }
 
-  // An imported transcript lives outside the worktree; let claude read that one file.
-  const importFile = env.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE?.trim();
-  const importReadRule = importFile ? `,Read(/${importFile})` : "";
-
-  if (cli === "claude") {
-    env.CLAUDE_CONFIG_DIR = params.account.env.CLAUDE_CONFIG_DIR ?? profileDir;
-    injectedArgs.push("--plugin-dir", artifacts.claudePluginDir);
-    const mcpFile = sharedMcp && writeClaudeMcpConfig(sharedMcp, env.CLAUDE_CONFIG_DIR!);
-    // One token: `--mcp-config <files...>` would swallow a following prompt.
-    if (mcpFile) injectedArgs.push(`--mcp-config=${mcpFile}`);
-    if (!argvHasFlag(userArgv, ["--allowedTools", "--allowed-tools"])) {
-      // Use `--allowedTools=...` single-token syntax so Commander variadic `<tools...>` never consumes positional `[prompt]`.
-      injectedArgs.push(
-        // Plugin-provided MCP tools are namespaced `mcp__plugin_<plugin>_<server>__`.
-        `--allowedTools=${PREAPPROVED_TOOLS.map((t) => `mcp__plugin_hungry-agents_hungry-agents__${t}`).join(",")},Bash(hungry-agents *)${importReadRule}`,
-      );
-    }
-    if (
-      params.modelSpec.model &&
-      !argvHasFlag(userArgv, ["--model", "-m"])
-    ) {
-      injectedArgs.push("--model", params.modelSpec.model);
-    }
-    if (
-      params.modelSpec.effort &&
-      !argvHasFlag(userArgv, ["--effort"])
-    ) {
-      injectedArgs.push("--effort", params.modelSpec.effort);
-    }
-  } else if (cli === "grok") {
-    // Unified Grok Build CLI (2.x): per-account isolation via GROK_HOME —
-    // auth ($GROK_HOME/auth.json), hooks ($GROK_HOME/hooks), and sessions all
-    // live inside the profile. The legacy 1.x CLAUDE_CONFIG_DIR hook injection
-    // is ignored by the unified CLI (verified); it stays as a harmless
-    // fallback for anyone still running a 1.x binary.
-    const grokHome = params.account.env.GROK_HOME ?? join(profileDir, "grok");
-    env.GROK_HOME = grokHome;
-    env.GROK_AUTH_PATH =
-      params.account.env.GROK_AUTH_PATH ?? join(grokHome, "auth.json");
-    mkdirSync(grokHome, { recursive: true, mode: 0o700 });
-    ensureGrokProfileHooks(grokHome, bundles);
-    if (sharedMcp) syncGrokMcp(sharedMcp, grokHome);
-    env.CLAUDE_CONFIG_DIR =
-      params.account.env.CLAUDE_CONFIG_DIR ?? artifacts.grokCompatConfigDir;
-    if (!argvHasFlag(userArgv, ["--leader-socket"])) {
-      injectedArgs.push("--leader-socket", join(profileDir, "leader.sock"));
-    }
-    if (
-      params.modelSpec.model &&
-      !argvHasFlag(userArgv, ["--model", "-m"])
-    ) {
-      injectedArgs.push("--model", params.modelSpec.model);
-    }
-    if (
-      params.modelSpec.effort &&
-      !argvHasFlag(userArgv, ["--effort", "--reasoning-effort"])
-    ) {
-      injectedArgs.push("--effort", params.modelSpec.effort);
-    }
-    if (
-      !argvHasFlag(userArgv, [
-        "--allow",
-        "--allowedTools",
-        "--allowed-tools",
-        "--always-approve",
-      ])
-    ) {
-      injectedArgs.push("--allow=Bash(hungry-agents *)");
-    }
-    // Grok's SessionStart hook cannot reach the model, so the opening note
-    // goes into the system prompt instead.
-    const rules = argvHasFlag(userArgv, ["--rules"])
-      ? null
-      : buildHungryAgentsSessionPreamble(
-          params.lease.lease_id,
-          loadConfig(params.paths),
-          new FsStateStore(params.paths),
-        );
-    if (rules) injectedArgs.push(`--rules=${rules}`);
-  } else if (cli === "agy") {
-    ensureAgyProfileIntegration(env, bundles);
-    if (sharedMcp) {
-      syncAgyMcp(sharedMcp, resolveAgyMcpConfigPath(env), agyManagedPath(params.paths));
-    }
-    if (!argvHasFlag(userArgv, ["--settings"])) {
-      injectedArgs.push("--settings", buildAgySessionSettings(env));
-    }
-    if (
-      params.modelSpec.model &&
-      !argvHasFlag(userArgv, ["--model"])
-    ) {
-      injectedArgs.push("--model", params.modelSpec.model);
-    }
-    if (
-      params.modelSpec.effort &&
-      !argvHasFlag(userArgv, ["--effort"])
-    ) {
-      injectedArgs.push("--effort", params.modelSpec.effort);
-    }
-  } else if (cli === "cursor") {
-    // cursor-agent encodes effort in the model id (e.g. `claude-opus-5-thinking-high`);
-    // it has no separate --effort flag. Isolated (named) accounts carry their
-    // file-store sign-in via account.env (AGENT_CLI_CREDENTIAL_STORE=file plus a
-    // redirected home/config dir — see shims/cursor-isolation.ts), which is
-    // merged above; unnamed accounts share the machine-wide keychain sign-in.
-    if (
-      params.modelSpec.model &&
-      !argvHasFlag(userArgv, ["--model", "-m"])
-    ) {
-      injectedArgs.push("--model", params.modelSpec.model);
-    }
-  } else if (cli === "opencode") {
-    env.OPENCODE_CONFIG_DIR =
-      params.account.env.OPENCODE_CONFIG_DIR ?? profileDir;
-    ensureOpenCodeProviderConfig(
-      env.OPENCODE_CONFIG_DIR!,
-      params.account,
-      params.modelSpec,
-    );
-    const pluginsFolder = join(env.OPENCODE_CONFIG_DIR!, "plugins");
-    mkdirSync(pluginsFolder, { recursive: true });
-    symlinkOpenCodePlugin(
-      artifacts.opencodePluginStub,
-      join(pluginsFolder, "hungry-agents.js"),
-    );
-    rmSync(join(pluginsFolder, "hungry-agents.mjs"), { force: true });
-    // Top-level interactive `opencode` rejects `--model` (`opencode.json` sets it);
-    // `opencode run` only accepts `--model` after the `run` subcommand.
-    if (
-      userArgv[0] === "run" &&
-      params.modelSpec.model &&
-      !argvHasFlag(userArgv, ["--model", "-m"])
-    ) {
-      userArgv = ["run", "--model", params.modelSpec.model, ...userArgv.slice(1)];
-    }
-    if (sharedMcp) {
-      const content = openCodeConfigContent(sharedMcp, env.OPENCODE_CONFIG_CONTENT);
-      if (content) env.OPENCODE_CONFIG_CONTENT = content;
-    }
-    env.HUNGRY_AGENTS_NODE = process.execPath;
-    env.HUNGRY_AGENTS_OPENCODE_MODE = userArgv[0] === "run" ? "run" : "tui";
-    userArgv = withPrivateOpenCodeServer(userArgv);
-  }
-
-  return {
+  const launch: Launch = {
+    account,
+    modelSpec,
+    leaseId: lease.lease_id,
+    profileDir,
+    paths,
+    bundles: params.bundles ?? resolveDistBundlePaths(),
+    sharedMcp,
     env,
-    finalArgv: [...injectedArgs, ...userArgv],
+    injected: [...account.extra_args],
+    userArgv: [...params.userArgv],
   };
+  LAUNCH_SETUP[account.cli](launch);
+  return { env, finalArgv: [...launch.injected, ...launch.userArgv] };
 }

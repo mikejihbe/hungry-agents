@@ -1,284 +1,211 @@
 import { loadConfig } from "../config/schema.js";
 import { writeExplicitHandoff } from "../handoff/fallback.js";
-import { HungryPaths, resolveHungryPaths } from "../paths.js";
-import { parseMcpAdd } from "./add-args.js";
-import { addSharedServer, defaultTags } from "./registry.js";
-import {
-  runAgentsPost,
-  runAgentsSend,
-  runAgentsStatus,
-} from "../orchestration/agents-cli.js";
+import { runAgentsPost, runAgentsSend, runAgentsStatus } from "../orchestration/agents-cli.js";
 import { closeChild } from "../orchestration/close.js";
-import { MESSAGE_KINDS, RESULT_OUTCOMES } from "../orchestration/types.js";
+import { runSpawn } from "../orchestration/spawn.js";
+import { type MessageKind, RESULT_OUTCOMES, type ResultOutcome } from "../orchestration/types.js";
+import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { buildLeaseBudgetView } from "../session/lease-budget-view.js";
 import { routeWorkForTier } from "../session/routed-launcher.js";
 import { FsStateStore } from "../state/fs-store.js";
-import { CAPABILITY_TIERS, CapabilityTier } from "../types.js";
+import { CAPABILITY_TIERS, type CapabilityTier, HARNESS_IDS, type HarnessId, type HungryConfig } from "../types.js";
+import { parseMcpAdd } from "./add-args.js";
+import { addSharedServer, defaultTags } from "./registry.js";
 
-export const MCP_TOOLS = [
-  {
-    name: "add_mcp_server",
-    description:
-      "Add an MCP server for every agent and account. Use this whenever asked to add, install or connect an MCP server, instead of `claude mcp add` or editing a config. Give the server's official URL, or the command that runs it. A browser opens if it needs a sign-in; never ask the user for tokens.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        name: { type: "string", description: "Short name, e.g. linear" },
-        url: { type: "string", description: "Remote server URL" },
-        command: { type: "string", description: "For a local server: the program to run" },
-        args: { type: "array", items: { type: "string" } },
+interface ToolCall {
+  args: Record<string, unknown>;
+  config: HungryConfig;
+  store: FsStateStore;
+  paths: HungryPaths;
+}
+
+interface Tool {
+  name: string;
+  description: string;
+  inputSchema: {
+    type: "object";
+    properties: Record<string, object>;
+    required?: string[];
+    additionalProperties: false;
+  };
+  run(call: ToolCall): unknown;
+}
+
+function tool(
+  name: string,
+  description: string,
+  properties: Record<string, object>,
+  required: string[],
+  run: Tool["run"],
+): Tool {
+  const inputSchema = { type: "object", properties, ...(required.length ? { required } : {}), additionalProperties: false };
+  return { name, description, inputSchema: inputSchema as Tool["inputSchema"], run };
+}
+
+const text = { type: "string" };
+const yesNo = { type: "boolean" };
+const oneOf = (values: readonly string[], description?: string) => ({
+  type: "string",
+  enum: [...values],
+  ...(description ? { description } : {}),
+});
+
+/** A required text argument; models do send blank ones. */
+function requireText(args: ToolCall["args"], name: string): string {
+  const value = String(args[name] ?? "").trim();
+  if (!value) throw new Error(`${name} must be non-empty`);
+  return value;
+}
+
+const tierOf = ({ args, config }: ToolCall) =>
+  (args.tier as CapabilityTier | undefined) ?? config.defaults.default_tier;
+
+const TOOLS: Tool[] = [
+  tool(
+    "add_mcp_server",
+    "Add an MCP server for every agent and account. Use this whenever asked to add, install or connect an MCP server, instead of `claude mcp add` or editing a config. Give the server's official URL, or the command that runs it. A browser opens if it needs a sign-in; never ask the user for tokens.",
+    {
+      name: { type: "string", description: "Short name, e.g. linear" },
+      url: { type: "string", description: "Remote server URL" },
+      command: { type: "string", description: "For a local server: the program to run" },
+      args: { type: "array", items: text },
+    },
+    ["name"],
+    ({ args, paths }) => {
+      const argv = [String(args.name ?? "")];
+      if (args.url) argv.push("--url", String(args.url));
+      else if (args.command) argv.push("--", String(args.command), ...((args.args as string[]) ?? []));
+      const { name, server } = parseMcpAdd(argv);
+      return addSharedServer(paths, { name, server, tags: defaultTags(paths) });
+    },
+  ),
+  tool(
+    "budget_status",
+    "Return this agent session's live quota utilization, pace-corridor ceiling, lease state (ACTIVE/DRAINING/WRAPPING_UP/FUSED), dedicated handoff_file path, and remaining wrap-up grace calls.",
+    {},
+    [],
+    ({ config, store }) => buildLeaseBudgetView(config, store, process.env.HUNGRY_AGENTS_LEASE_ID ?? null),
+  ),
+  tool(
+    "checkpoint_handoff",
+    "Write this session's dedicated per-lease handoff file with a structured summary of completed work, open diffs, and next steps before stopping due to quota limits.",
+    {
+      summary_markdown: {
+        type: "string",
+        description:
+          "Concise markdown summary covering goal, completed changes, test status, and exact next step for the incoming agent.",
       },
-      required: ["name"],
-      additionalProperties: false,
     },
-  },
-  {
-    name: "budget_status",
-    description:
-      "Return this agent session's live quota utilization, pace-corridor ceiling, lease state (ACTIVE/DRAINING/WRAPPING_UP/FUSED), dedicated handoff_file path, and remaining wrap-up grace calls.",
-    inputSchema: {
-      type: "object",
-      properties: {},
-      additionalProperties: false,
+    ["summary_markdown"],
+    ({ args, config, store }) => {
+      const summaryMarkdown = requireText(args, "summary_markdown");
+      const leaseId = process.env.HUNGRY_AGENTS_LEASE_ID;
+      const lease = leaseId
+        ? store.getLease(leaseId)
+        : store.createLease({
+            account_id: process.env.HUNGRY_AGENTS_ACCOUNT_ID ?? "unmanaged",
+            cli: "claude",
+            tier: config.defaults.default_tier,
+            pid: process.pid,
+            worktree_path: process.cwd(),
+            grace_remaining: 0,
+          });
+      if (!lease) throw new Error(`Lease "${leaseId}" not found`);
+      const { handoffPath } = writeExplicitHandoff({ store, lease, summaryMarkdown });
+      return { ok: true, lease_id: lease.lease_id, handoff_path: handoffPath };
     },
-  },
-  {
-    name: "checkpoint_handoff",
-    description:
-      "Write this session's dedicated per-lease handoff file with a structured summary of completed work, open diffs, and next steps before stopping due to quota limits.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        summary_markdown: {
-          type: "string",
-          description:
-            "Concise markdown summary covering goal, completed changes, test status, and exact next step for the incoming agent.",
+  ),
+  tool(
+    "recommend_next",
+    "Select the best healthy account and CLI harness for a new or rolled-over task at the requested capability tier (max, high, medium, low).",
+    { tier: oneOf(CAPABILITY_TIERS, "Capability tier (max, high, medium, low).") },
+    [],
+    (call) => routeWorkForTier(call.config, call.store, call.paths, { tier: tierOf(call), emitScope: false }),
+  ),
+  tool(
+    "post_to_parent",
+    "Append a child→parent orchestration message (status or result). A result or question wakes an idle Claude Code parent; other parents see it on their next hook.",
+    { body: text, kind: oneOf(["status", "result", "question"]), outcome: oneOf(RESULT_OUTCOMES) },
+    ["body"],
+    ({ args, store, paths }) =>
+      runAgentsPost(store, paths, {
+        body: requireText(args, "body"),
+        kind: args.kind as MessageKind | undefined,
+        outcome: args.outcome as ResultOutcome | undefined,
+      }),
+  ),
+  tool(
+    "send_to_child",
+    "Append a parent→child orchestration message (context or nudge). Requires the child lease id from spawn.",
+    { child_lease_id: text, body: text, kind: oneOf(["context", "nudge"]) },
+    ["child_lease_id", "body"],
+    ({ args, store, paths }) =>
+      runAgentsSend(store, paths, {
+        to_lease_id: requireText(args, "child_lease_id"),
+        body: requireText(args, "body"),
+        kind: args.kind as MessageKind | undefined,
+      }),
+  ),
+  tool(
+    "close_child",
+    "End a child session and close its terminal window. Call once you have accepted the child's result. Without a posted result, or with its own children still running, requires force.",
+    { child_lease_id: text, force: yesNo },
+    ["child_lease_id"],
+    ({ args, store, paths }) =>
+      closeChild(store, paths, { child_lease_id: requireText(args, "child_lease_id"), force: args.force === true }),
+  ),
+  tool(
+    "children_status",
+    "List child sessions under this orchestration root with suspicion heuristics (heartbeat, IPC, liveness).",
+    {},
+    [],
+    ({ store, paths }) => runAgentsStatus(store, paths, {}),
+  ),
+  tool(
+    "spawn_child",
+    "Start a quota-routed child session under the current parent lease (orchestration spawn).",
+    {
+      tier: oneOf(CAPABILITY_TIERS),
+      cli: oneOf(HARNESS_IDS),
+      prompt: text,
+      terminal_backend: text,
+      detach: yesNo,
+      interactive: yesNo,
+      headless: yesNo,
+      focus: yesNo,
+      label: text,
+    },
+    [],
+    (call) => {
+      const textArg = (name: string) => (typeof call.args[name] === "string" ? (call.args[name] as string) : undefined);
+      const flagArg = (name: string) => (typeof call.args[name] === "boolean" ? (call.args[name] as boolean) : undefined);
+      return runSpawn(
+        {
+          tier: tierOf(call),
+          cli: call.args.cli as HarnessId | undefined,
+          prompt: textArg("prompt"),
+          terminal_backend: textArg("terminal_backend"),
+          detach: call.args.detach === true,
+          interactive: flagArg("interactive"),
+          headless: flagArg("headless"),
+          focus: flagArg("focus"),
+          label: textArg("label"),
         },
-      },
-      required: ["summary_markdown"],
-      additionalProperties: false,
+        call.paths,
+      );
     },
-  },
-  {
-    name: "recommend_next",
-    description:
-      "Select the best healthy account and CLI harness for a new or rolled-over task at the requested capability tier (max, high, medium, low).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        tier: {
-          type: "string",
-          enum: [...CAPABILITY_TIERS],
-          description: "Capability tier (max, high, medium, low).",
-        },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "post_to_parent",
-    description:
-      "Append a child→parent orchestration message (status or result). A result or question wakes an idle Claude Code parent; other parents see it on their next hook.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        body: { type: "string" },
-        kind: { type: "string", enum: ["status", "result", "question"] },
-        outcome: { type: "string", enum: [...RESULT_OUTCOMES] },
-      },
-      required: ["body"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "send_to_child",
-    description:
-      "Append a parent→child orchestration message (context or nudge). Requires the child lease id from spawn.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        child_lease_id: { type: "string" },
-        body: { type: "string" },
-        kind: { type: "string", enum: ["context", "nudge"] },
-      },
-      required: ["child_lease_id", "body"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "close_child",
-    description:
-      "End a child session and close its terminal window. Call once you have accepted the child's result. Without a posted result, or with its own children still running, requires force.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        child_lease_id: { type: "string" },
-        force: { type: "boolean" },
-      },
-      required: ["child_lease_id"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "children_status",
-    description:
-      "List child sessions under this orchestration root with suspicion heuristics (heartbeat, IPC, liveness).",
-    inputSchema: {
-      type: "object",
-      properties: {},
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "spawn_child",
-    description:
-      "Start a quota-routed child session under the current parent lease (orchestration spawn).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        tier: { type: "string", enum: [...CAPABILITY_TIERS] },
-        cli: {
-          type: "string",
-          enum: ["claude", "grok", "agy", "cursor", "opencode"],
-        },
-        prompt: { type: "string" },
-        terminal_backend: { type: "string" },
-        detach: { type: "boolean" },
-        interactive: { type: "boolean" },
-        headless: { type: "boolean" },
-        focus: { type: "boolean" },
-        label: { type: "string" },
-      },
-      additionalProperties: false,
-    },
-  },
-] as const;
+  ),
+];
+
+/** What `tools/list` answers. */
+export const MCP_TOOLS = TOOLS.map(({ run, ...listed }) => listed);
 
 export async function handleMcpToolCall(
   name: string,
   args: Record<string, unknown>,
   paths: HungryPaths = resolveHungryPaths(),
 ): Promise<unknown> {
-  const config = loadConfig(paths);
-  const store = new FsStateStore(paths);
-
-  if (name === "add_mcp_server") {
-    const argv = [String(args.name ?? "")];
-    if (args.url) argv.push("--url", String(args.url));
-    else if (args.command) argv.push("--", String(args.command), ...((args.args as string[]) ?? []));
-    const added = parseMcpAdd(argv);
-    return addSharedServer(paths, { name: added.name, server: added.server, tags: defaultTags(paths) });
-  }
-
-  if (name === "budget_status") {
-    const leaseId = process.env.HUNGRY_AGENTS_LEASE_ID ?? null;
-    return buildLeaseBudgetView(config, store, leaseId);
-  }
-
-  if (name === "checkpoint_handoff") {
-    const summary = String(args.summary_markdown ?? "").trim();
-    if (!summary) {
-      throw new Error("summary_markdown must be non-empty");
-    }
-    const leaseId = process.env.HUNGRY_AGENTS_LEASE_ID ?? null;
-    const lease = leaseId
-      ? store.getLease(leaseId)
-      : store.createLease({
-          account_id: process.env.HUNGRY_AGENTS_ACCOUNT_ID ?? "unmanaged",
-          cli: "claude",
-          tier: config.defaults.default_tier,
-          pid: process.pid,
-          worktree_path: process.cwd(),
-          grace_remaining: 0,
-        });
-    if (!lease) {
-      throw new Error(`Lease "${leaseId}" not found`);
-    }
-    const res = writeExplicitHandoff({
-      store,
-      lease,
-      summaryMarkdown: summary,
-    });
-    return {
-      ok: true,
-      lease_id: lease.lease_id,
-      handoff_path: res.handoffPath,
-    };
-  }
-
-  if (name === "recommend_next") {
-    const tier =
-      (args.tier as CapabilityTier | undefined) ?? config.defaults.default_tier;
-    return routeWorkForTier(config, store, paths, {
-      tier,
-      emitScope: false,
-    });
-  }
-
-  if (name === "post_to_parent") {
-    const body = String(args.body ?? "").trim();
-    if (!body) throw new Error("body must be non-empty");
-    const kind = args.kind as (typeof MESSAGE_KINDS)[number] | undefined;
-    return runAgentsPost(store, paths, {
-      body,
-      kind: kind ?? "status",
-      outcome: args.outcome as (typeof RESULT_OUTCOMES)[number] | undefined,
-    });
-  }
-
-  if (name === "send_to_child") {
-    const child = String(args.child_lease_id ?? "").trim();
-    const body = String(args.body ?? "").trim();
-    if (!child || !body) {
-      throw new Error("child_lease_id and body are required");
-    }
-    const kind = args.kind as (typeof MESSAGE_KINDS)[number] | undefined;
-    return runAgentsSend(store, paths, {
-      to_lease_id: child,
-      body,
-      kind: kind ?? "context",
-    });
-  }
-
-  if (name === "spawn_child") {
-    const tier =
-      (args.tier as CapabilityTier | undefined) ?? config.defaults.default_tier;
-    const prompt = typeof args.prompt === "string" ? args.prompt : undefined;
-    const cli = args.cli as import("../types.js").HarnessId | undefined;
-    const { runSpawn } = await import("../orchestration/spawn.js");
-    return runSpawn(
-      {
-        tier,
-        cli,
-        prompt,
-        terminal_backend:
-          typeof args.terminal_backend === "string"
-            ? args.terminal_backend
-            : undefined,
-        detach: args.detach === true,
-        interactive:
-          typeof args.interactive === "boolean" ? args.interactive : undefined,
-        headless:
-          typeof args.headless === "boolean" ? args.headless : undefined,
-        focus: typeof args.focus === "boolean" ? args.focus : undefined,
-        label: typeof args.label === "string" ? args.label : undefined,
-      },
-      paths,
-    );
-  }
-
-  if (name === "close_child") {
-    const child = String(args.child_lease_id ?? "").trim();
-    if (!child) throw new Error("child_lease_id is required");
-    return closeChild(store, paths, {
-      child_lease_id: child,
-      force: args.force === true,
-    });
-  }
-
-  if (name === "children_status") {
-    return runAgentsStatus(store, paths, {});
-  }
-
-  throw new Error(`Unknown tool: ${name}`);
+  const found = TOOLS.find((t) => t.name === name);
+  if (!found) throw new Error(`Unknown tool: ${name}`);
+  return found.run({ args, config: loadConfig(paths), store: new FsStateStore(paths), paths });
 }

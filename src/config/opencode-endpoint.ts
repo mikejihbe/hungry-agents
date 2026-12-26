@@ -35,7 +35,7 @@ export function openCodeConfigCandidates(
   return candidates;
 }
 
-function stripTrailingV1(url: string): string {
+export function stripTrailingV1(url: string): string {
   return url.replace(/\/+$/, "").replace(/\/v1$/i, "");
 }
 

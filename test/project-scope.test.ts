@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { normalizeOriginUrl } from "../src/project/origin.js";
 import {
   anyAccountTagged,
-  evaluateAccountScope,
+  scopeConflict,
   parseTagList,
 } from "../src/project/scope.js";
 import { createEmptyConfig } from "../src/config/schema.js";
@@ -50,19 +50,9 @@ describe("project scope", () => {
       path_fallback: false,
     };
 
-    assert.equal(
-      evaluateAccountScope(work, project, cfg.defaults, true).eligible,
-      true,
-    );
-    assert.equal(
-      evaluateAccountScope(personal, project, cfg.defaults, true).eligible,
-      false,
-    );
-    assert.equal(
-      evaluateAccountScope(personal, project, cfg.defaults, true)
-        .reason?.includes("do not match"),
-      true,
-    );
+    assert.equal(scopeConflict(work, project, cfg.defaults, true), null);
+    assert.notEqual(scopeConflict(personal, project, cfg.defaults, true), null);
+    assert.match(scopeConflict(personal, project, cfg.defaults, true) ?? "", /do not match/);
   });
 
   it("untagged project + tagged accounts defaults to untagged accounts only", () => {
@@ -93,14 +83,8 @@ describe("project scope", () => {
       path_fallback: false,
     };
 
-    assert.equal(
-      evaluateAccountScope(untagged, project, cfg.defaults, true).eligible,
-      true,
-    );
-    assert.equal(
-      evaluateAccountScope(work, project, cfg.defaults, true).eligible,
-      false,
-    );
+    assert.equal(scopeConflict(untagged, project, cfg.defaults, true), null);
+    assert.notEqual(scopeConflict(work, project, cfg.defaults, true), null);
   });
 
   it("parseTagList normalizes and dedupes", () => {

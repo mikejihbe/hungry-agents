@@ -20,7 +20,7 @@ describe("Pricing catalog", () => {
       "darwin",
     );
     const p = priceForModel("claude-opus-5-5-20251101", paths);
-    assert.equal(p.matched_prefix, "claude-opus-5-5");
+    assert.equal(p[0], 4);
     const usd = costUsdForUsage(
       "claude-opus-5-5",
       { input: 1_000_000, output: 0, cache_write: 0, cache_read: 0 },
@@ -49,8 +49,7 @@ describe("Pricing catalog", () => {
     );
     invalidatePricingCatalogCache();
     const p = priceForModel("claude-opus-5-5", paths);
-    assert.equal(p.source, "cache");
-    assert.equal(p.input_mtok, 99);
+    assert.equal(p[0], 99);
     rmSync(stateDir, { recursive: true, force: true });
   });
 

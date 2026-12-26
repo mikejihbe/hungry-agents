@@ -1,12 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import {
-  DistBundlePaths,
-  buildCrossPlatformHookCommand,
-  resolveDistBundlePaths,
-} from "./harness-artifacts.js";
 import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
+import {
+  type DistBundlePaths,
+  hookCommand,
+  hungryMcpServer,
+  readJsonObject,
+  resolveDistBundlePaths,
+  writeJsonFile,
+} from "./harness-artifacts.js";
 
 export const HUNGRY_AGY_HOOK_SET_ID = "hungry-agents-fuse";
 
@@ -14,153 +16,57 @@ export const HUNGRY_AGY_HOOK_SET_ID = "hungry-agents-fuse";
  * agy reads hooks and MCP servers only from `$HOME/.gemini/config`. It ignores
  * GEMINI_CONFIG_DIR, so a per-profile copy is never loaded.
  */
-export function resolveAgyGeminiConfigDir(
-  env: NodeJS.ProcessEnv = process.env,
-): string {
-  return join(env.HOME?.trim() || homedir(), ".gemini", "config");
+function geminiFile(env: NodeJS.ProcessEnv, ...path: string[]): string {
+  return join(env.HOME?.trim() || homedir(), ".gemini", ...path);
 }
 
-export function resolveAgyHooksJsonPath(
-  env: NodeJS.ProcessEnv = process.env,
-): string {
-  return join(resolveAgyGeminiConfigDir(env), "hooks.json");
+export function resolveAgyHooksJsonPath(env: NodeJS.ProcessEnv = process.env): string {
+  return geminiFile(env, "config", "hooks.json");
 }
 
-export function resolveAgyMcpConfigPath(
-  env: NodeJS.ProcessEnv = process.env,
-): string {
-  return join(resolveAgyGeminiConfigDir(env), "mcp_config.json");
+export function resolveAgyMcpConfigPath(env: NodeJS.ProcessEnv = process.env): string {
+  return geminiFile(env, "config", "mcp_config.json");
 }
 
-/** agy reads named hook sets from ~/.gemini/config/hooks.json (not --settings). */
-export function ensureAgyProfileHooks(
-  env: NodeJS.ProcessEnv,
-  bundles: DistBundlePaths = resolveDistBundlePaths(),
-): string {
-  const hooksFile = resolveAgyHooksJsonPath(env);
-  mkdirSync(join(hooksFile, ".."), { recursive: true });
-
-  const hookCmd = (
-    event:
-      | "PreToolUse"
-      | "PostToolUse"
-      | "PreInvocation"
-      | "Stop"
-      | "SessionStart",
-  ) => ({
-    type: "command" as const,
-    command: buildCrossPlatformHookCommand(bundles, "agy", event),
-    timeout: 5,
-  });
-
-  const hungrySet: Record<string, unknown> = {
-    enabled: true,
-    PreToolUse: [
-      {
-        matcher: "*",
-        hooks: [hookCmd("PreToolUse")],
-      },
-    ],
-    PostToolUse: [
-      {
-        matcher: "*",
-        hooks: [hookCmd("PostToolUse")],
-      },
-    ],
-    Stop: [hookCmd("Stop")],
-    // Only SessionStart and PreInvocation output can put text in front of the model.
-    PreInvocation: [hookCmd("PreInvocation")],
-    SessionStart: [hookCmd("SessionStart")],
-  };
-
-  let root: Record<string, unknown> = {};
-  if (existsSync(hooksFile)) {
-    try {
-      root = JSON.parse(readFileSync(hooksFile, "utf8")) as Record<
-        string,
-        unknown
-      >;
-    } catch {
-      root = {};
-    }
-  }
-  root[HUNGRY_AGY_HOOK_SET_ID] = hungrySet;
-  writeFileSync(hooksFile, JSON.stringify(root, null, 2) + "\n", "utf8");
-  return hooksFile;
-}
-
-/** Merge Hungry Agents MCP tools into agy ~/.gemini/config/mcp_config.json. */
-export function ensureAgyProfileMcp(
-  env: NodeJS.ProcessEnv,
-  bundles: DistBundlePaths = resolveDistBundlePaths(),
-): string {
-  const mcpFile = resolveAgyMcpConfigPath(env);
-  mkdirSync(join(mcpFile, ".."), { recursive: true });
-
-  let root: Record<string, unknown> = {};
-  if (existsSync(mcpFile)) {
-    try {
-      root = JSON.parse(readFileSync(mcpFile, "utf8")) as Record<string, unknown>;
-    } catch {
-      root = {};
-    }
-  }
-
-  root.mcpServers = {
-    ...(root.mcpServers as Record<string, unknown> | undefined),
-    "hungry-agents": {
-      command: bundles.nodeExecPath,
-      args: [bundles.mcpMjs],
-    },
-  };
-  writeFileSync(mcpFile, JSON.stringify(root, null, 2) + "\n", "utf8");
-  return mcpFile;
-}
-
-/** Hooks + MCP for agy (Antigravity CLI customization dir). */
+/** Adds our hook set and MCP server to agy's config, next to whatever the user has there. */
 export function ensureAgyProfileIntegration(
   env: NodeJS.ProcessEnv,
   bundles: DistBundlePaths = resolveDistBundlePaths(),
 ): { hooksFile: string; mcpFile: string } {
-  return {
-    hooksFile: ensureAgyProfileHooks(env, bundles),
-    mcpFile: ensureAgyProfileMcp(env, bundles),
-  };
-}
+  const hook = (event: string) => hookCommand(bundles, "agy", event);
+  const hooksFile = resolveAgyHooksJsonPath(env);
+  writeJsonFile(hooksFile, {
+    ...readJsonObject(hooksFile),
+    [HUNGRY_AGY_HOOK_SET_ID]: {
+      enabled: true,
+      PreToolUse: [{ matcher: "*", hooks: [hook("PreToolUse")] }],
+      PostToolUse: [{ matcher: "*", hooks: [hook("PostToolUse")] }],
+      Stop: [hook("Stop")],
+      // Only SessionStart and PreInvocation output can put text in front of the model.
+      PreInvocation: [hook("PreInvocation")],
+      SessionStart: [hook("SessionStart")],
+    },
+  });
 
-const HUNGRY_AGY_ALLOW_RULES = [
-  ...PREAPPROVED_TOOLS.map((t) => `mcp(hungry-agents/${t})`),
-  "command(hungry-agents)",
-];
+  const mcpFile = resolveAgyMcpConfigPath(env);
+  const mcpConfig = readJsonObject(mcpFile);
+  const mcpServers = { ...(mcpConfig.mcpServers as object | undefined), "hungry-agents": hungryMcpServer(bundles) };
+  writeJsonFile(mcpFile, { ...mcpConfig, mcpServers });
+  return { hooksFile, mcpFile };
+}
 
 /**
  * Value for agy's `--settings`: pre-approves our own MCP tools and CLI for one
  * session without writing to the user's settings. Their rules are carried over
  * in case the flag replaces `permissions` instead of merging into it.
  */
-export function buildAgySessionSettings(
-  env: NodeJS.ProcessEnv = process.env,
-): string {
-  const userFile = join(
-    env.HOME?.trim() || homedir(),
-    ".gemini",
-    "antigravity-cli",
-    "settings.json",
-  );
-  let permissions: Record<string, unknown> = {};
-  try {
-    const parsed = JSON.parse(readFileSync(userFile, "utf8")) as {
-      permissions?: Record<string, unknown>;
-    };
-    permissions = parsed.permissions ?? {};
-  } catch {
-    // No readable user settings: only our rules apply.
-  }
-  const allow = Array.isArray(permissions.allow) ? permissions.allow : [];
-  return JSON.stringify({
-    permissions: {
-      ...permissions,
-      allow: [...new Set([...allow, ...HUNGRY_AGY_ALLOW_RULES])],
-    },
-  });
+export function buildAgySessionSettings(env: NodeJS.ProcessEnv = process.env): string {
+  const settings = readJsonObject(geminiFile(env, "antigravity-cli", "settings.json"));
+  const permissions = (settings.permissions ?? {}) as { allow?: unknown };
+  const allow = new Set<unknown>([
+    ...(Array.isArray(permissions.allow) ? permissions.allow : []),
+    ...PREAPPROVED_TOOLS.map((tool) => `mcp(hungry-agents/${tool})`),
+    "command(hungry-agents)",
+  ]);
+  return JSON.stringify({ permissions: { ...permissions, allow: [...allow] } });
 }

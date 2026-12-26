@@ -1,7 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { AccountSpec } from "../types.js";
+import { dirname, join } from "node:path";
 
 /**
  * Per-account Cursor sign-in isolation.
@@ -20,9 +19,6 @@ import { AccountSpec } from "../types.js";
  * stops dispatching rather than silently falling back to the wrong sign-in
  * (the collector treats an explicit `auth_file` as authoritative).
  */
-
-export const CURSOR_CREDENTIAL_STORE_ENV = "AGENT_CLI_CREDENTIAL_STORE";
-export const CURSOR_FILE_CREDENTIAL_STORE = "file";
 
 export interface CursorIsolationPlan {
   /**
@@ -47,59 +43,39 @@ export function planCursorIsolation(
   profileDir: string,
   platform: NodeJS.Platform = process.platform,
 ): CursorIsolationPlan {
-  const env: Record<string, string> = {
-    [CURSOR_CREDENTIAL_STORE_ENV]: CURSOR_FILE_CREDENTIAL_STORE,
-  };
+  const fileStore = { AGENT_CLI_CREDENTIAL_STORE: "file" };
   if (platform === "darwin") {
-    // File-store path is `$HOME/.cursor/auth.json`; HOME is the only lever.
     // XDG_CONFIG_HOME is pinned inside the fake home too: when the user's
     // shell exports it, cursor's cli-config.json would otherwise follow the
     // real one and leak the active team across accounts.
     const homeDir = join(profileDir, "home");
-    env.HOME = homeDir;
-    env.XDG_CONFIG_HOME = join(homeDir, ".config");
     return {
-      env,
+      env: { ...fileStore, HOME: homeDir, XDG_CONFIG_HOME: join(homeDir, ".config") },
       authFile: join(homeDir, ".cursor", "auth.json"),
       homeDir,
     };
   }
-  if (platform === "win32") {
-    // File-store path is `%APPDATA%/Cursor/auth.json`.
-    env.APPDATA = profileDir;
-    env.CURSOR_DATA_DIR = join(profileDir, "data");
-    return {
-      env,
-      authFile: join(profileDir, "Cursor", "auth.json"),
-      homeDir: null,
-    };
-  }
-  // Linux: file-store path is `$XDG_CONFIG_HOME/cursor/auth.json`, and the
-  // CLI's own config dir follows the same variable, so everything lands under
-  // profileDir while the real HOME (git, ssh, shells) stays untouched.
-  env.XDG_CONFIG_HOME = profileDir;
-  env.CURSOR_DATA_DIR = join(profileDir, "data");
+  // Elsewhere the real HOME (git, ssh, shells) stays untouched.
+  const windows = platform === "win32";
   return {
-    env,
-    authFile: join(profileDir, "cursor", "auth.json"),
+    env: {
+      ...fileStore,
+      [windows ? "APPDATA" : "XDG_CONFIG_HOME"]: profileDir,
+      CURSOR_DATA_DIR: join(profileDir, "data"),
+    },
+    authFile: join(profileDir, windows ? "Cursor" : "cursor", "auth.json"),
     homeDir: null,
   };
 }
 
-function symlinkBestEffort(source: string, target: string): void {
+/** Best effort: a missing dotfile only makes the agent's shell less handy. */
+function linkIfAbsent(source: string, target: string): void {
   try {
-    if (!existsSync(source)) return;
-    // Already present (file, directory, or symlink): leave it alone.
-    lstatSync(target);
-    return;
-  } catch {
-    // Target missing — create the link below.
-  }
-  try {
-    mkdirSync(join(target, ".."), { recursive: true });
+    if (!existsSync(source) || lstatSync(target, { throwIfNoEntry: false })) return;
+    mkdirSync(dirname(target), { recursive: true });
     symlinkSync(source, target);
   } catch {
-    // Best effort: a missing dotfile only degrades agent shell ergonomics.
+    // leave it missing
   }
 }
 
@@ -113,31 +89,11 @@ export function ensureCursorIsolatedHome(
   realHome: string = homedir(),
   platform: NodeJS.Platform = process.platform,
 ): void {
-  try {
-    if (platform === "darwin" && plan.homeDir) {
-      for (const name of DARWIN_DOTFILES) {
-        symlinkBestEffort(join(realHome, name), join(plan.homeDir, name));
-      }
-      return;
-    }
-    if (platform === "win32") return;
-    // Linux: keep the user's XDG git config visible under the redirected
-    // XDG_CONFIG_HOME (git reads $XDG_CONFIG_HOME/git/config).
-    const realXdg =
-      process.env.XDG_CONFIG_HOME?.trim() || join(realHome, ".config");
-    const redirectedXdg = plan.env.XDG_CONFIG_HOME;
-    if (redirectedXdg) {
-      symlinkBestEffort(join(realXdg, "git"), join(redirectedXdg, "git"));
-    }
-  } catch {
-    // Best effort.
+  if (platform === "darwin" && plan.homeDir) {
+    for (const name of DARWIN_DOTFILES) linkIfAbsent(join(realHome, name), join(plan.homeDir, name));
+  } else if (platform !== "win32" && plan.env.XDG_CONFIG_HOME) {
+    // git reads $XDG_CONFIG_HOME/git/config.
+    const realConfig = process.env.XDG_CONFIG_HOME?.trim() || join(realHome, ".config");
+    linkIfAbsent(join(realConfig, "git"), join(plan.env.XDG_CONFIG_HOME, "git"));
   }
-}
-
-/** True when a cursor account carries isolated file-store credentials. */
-export function isCursorFileStoreAccount(account: AccountSpec): boolean {
-  return (
-    account.cli === "cursor" &&
-    account.env[CURSOR_CREDENTIAL_STORE_ENV] === CURSOR_FILE_CREDENTIAL_STORE
-  );
 }

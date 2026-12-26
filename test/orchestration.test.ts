@@ -10,7 +10,6 @@ import {
   resolveRootLeaseId,
 } from "../src/orchestration/root-lease.js";
 import {
-  evaluateChildSuspicion,
   buildAgentsStatusReport,
 } from "../src/orchestration/status.js";
 import {
@@ -174,19 +173,6 @@ test("suspicion signals and status report", () => {
   store.updateLease(child.lease_id, (l) => {
     l.heartbeat_at_ms = now - 20 * 60 * 1000;
   });
-  const childLease = store.getLease(child.lease_id)!;
-  const stale = evaluateChildSuspicion({
-    lease: childLease,
-    process_alive: true,
-    has_result: false,
-    last_heartbeat_ms: childLease.heartbeat_at_ms,
-    last_ipc_out_ms: null,
-    activity_state: null,
-    activity_at_ms: null,
-    now_ms: now,
-  });
-  assert.equal(stale.suspicion, "heartbeat_stale");
-
   const agents = openAgentsStore(paths);
   try {
     const report = buildAgentsStatusReport({
@@ -195,7 +181,6 @@ test("suspicion signals and status report", () => {
       agents,
       root_lease_id: parent.lease_id,
       parent_lease_id_for_unread: parent.lease_id,
-      now_ms: now,
     });
     assert.equal(report.children.length, 1);
     assert.equal(report.children[0]!.suspicion, "heartbeat_stale");
@@ -264,7 +249,7 @@ test("supervisor pid lifecycle", () => {
   const paths = makePaths(tmp);
   const root = "root-super";
   assert.equal(isSupervisorAlive(paths, root), false);
-  writeSupervisorPid(paths, root, process.pid);
+  writeSupervisorPid(paths, root);
   assert.equal(isSupervisorAlive(paths, root), true);
   clearSupervisorPid(paths, root);
   assert.equal(isSupervisorAlive(paths, root), false);
