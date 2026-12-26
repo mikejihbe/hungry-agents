@@ -296,7 +296,7 @@ if (subcmd === "login") {
   if (cli === "grok") {
     const grokHome = join(profileDir, "grok");
     mkdirSync(grokHome, { recursive: true, mode: 0o700 });
-    ensureGrokProfileHooks(grokHome);
+    ensureGrokProfileHooks(grokHome, paths.dataDir);
     account.env = {
       ...account.env,
       GROK_HOME: grokHome,

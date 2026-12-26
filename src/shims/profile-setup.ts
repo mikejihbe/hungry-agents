@@ -1,3 +1,4 @@
+import { ensureRunner } from "./runner.js";
 import {
   chmodSync,
   existsSync,
@@ -7,7 +8,7 @@ import {
   rmSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { symlinkSync } from "node:fs";
 import { HungryPaths, toSafeFileSlug } from "../paths.js";
 import {
@@ -114,8 +115,10 @@ function argvHasFlag(argv: string[], flags: string[]): boolean {
  */
 export function ensureGrokProfileHooks(
   grokHome: string,
+  dataDir: string,
   bundles: DistBundlePaths = resolveDistBundlePaths(),
 ): string {
+  const runner = ensureRunner(dataDir, dirname(bundles.hookMjs));
   const hooksDir = join(grokHome, "hooks");
   mkdirSync(hooksDir, { recursive: true });
   const hooksFile = join(hooksDir, "hungry-agents.json");
@@ -123,7 +126,7 @@ export function ensureGrokProfileHooks(
     event: "PreToolUse" | "PostToolUse" | "Stop" | "StopFailure",
   ) => ({
     type: "command",
-    command: buildCrossPlatformHookCommand(bundles, "grok", event),
+    command: buildCrossPlatformHookCommand(bundles, runner, "grok", event),
     timeout: 5,
   });
   writeFileSync(
@@ -279,6 +282,7 @@ export function prepareSessionLaunchConfig(params: {
     HUNGRY_AGENTS_ACCOUNT_ID: params.account.id,
     HUNGRY_AGENTS_TIER: params.lease.tier,
     HUNGRY_AGENTS_HANDOFF_FILE: params.handoffFilePath,
+    HUNGRY_AGENTS_DIST: dirname(bundles.hookMjs),
   };
 
   const store = new FsStateStore(params.paths);
@@ -382,7 +386,7 @@ export function prepareSessionLaunchConfig(params: {
       env.HUNGRY_AGENTS_USER_GROK_HOME = source;
       shareGrokUserConfig(userHome, source, grokHome);
     }
-    ensureGrokProfileHooks(grokHome, bundles);
+    ensureGrokProfileHooks(grokHome, params.paths.dataDir, bundles);
     if (sharedMcp) syncGrokMcp(sharedMcp, grokHome);
     env.CLAUDE_CONFIG_DIR =
       params.account.env.CLAUDE_CONFIG_DIR ?? artifacts.grokCompatConfigDir;

@@ -6,6 +6,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { HungryPaths } from "../paths.js";
+import { ensureRunner } from "../shims/runner.js";
 import { authDirFor, proxyScript, serversFor, sharedEntries } from "./registry.js";
 
 export interface SharedMcpServer {
@@ -57,6 +58,7 @@ export function launchMcp(
   const shared = loadSharedMcp(paths);
   const mine = serversFor(shared, accountTags);
   const scopes = new Map(sharedEntries(shared).map((e) => [e.server, e.tags]));
+  const runner = ensureRunner(paths.dataDir, dirname(proxyScript()));
   return {
     ...Object.fromEntries(
       Object.entries(mine).map(([name, s]) => {
@@ -66,7 +68,7 @@ export function launchMcp(
           name,
           {
             command: process.execPath,
-            args: [proxyScript(), "serve", s.url],
+            args: [runner.file, "mcp-proxy", "serve", s.url],
             env: { HUNGRY_AGENTS_MCP_AUTH_DIR: authDirFor(paths, scopes.get(s) ?? []) },
           } satisfies SharedMcpServer,
         ];
@@ -178,7 +180,7 @@ export function syncGrokMcp(servers: SharedMcpServers, grokHome: string): void {
 /** The remote URL an entry reaches, whether directly or through our proxy. */
 function reaches(entry: unknown): string | undefined {
   const e = entry as { serverUrl?: string; url?: string; args?: string[] } | undefined;
-  return e?.serverUrl ?? e?.url ?? (e?.args?.[1] === "serve" ? e.args[2] : undefined);
+  return e?.serverUrl ?? e?.url ?? e?.args?.[(e.args.indexOf("serve") + 1) || e.args.length];
 }
 
 /**

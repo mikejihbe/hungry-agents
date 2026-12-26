@@ -1,3 +1,4 @@
+import { ensureRunner, type Runner } from "./runner.js";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +36,7 @@ export function resolveDistBundlePaths(): DistBundlePaths {
 
 export function buildCrossPlatformHookCommand(
   bundles: DistBundlePaths,
+  runner: Runner,
   harness: "claude" | "grok" | "agy",
   event:
     | "PreToolUse"
@@ -45,17 +47,19 @@ export function buildCrossPlatformHookCommand(
     | "SessionStart"
     | "MailWatch",
 ): string {
-  return `"${bundles.nodeExecPath}" "${bundles.hookMjs}" --harness ${harness} --event ${event}`;
+  return `"${bundles.nodeExecPath}" "${runner.file}" hook --harness ${harness} --event ${event}`;
 }
 
 export function ensureHarnessPluginArtifacts(
   paths: HungryPaths,
   bundles: DistBundlePaths = resolveDistBundlePaths(),
+  options: { install?: boolean } = {},
 ): {
   claudePluginDir: string;
   grokCompatConfigDir: string;
   agySettingsFile: string;
 } {
+  const runner = ensureRunner(paths.dataDir, dirname(bundles.hookMjs), options);
   const claudePluginDir = join(paths.pluginsDir, "claude-plugin");
   mkdirSync(join(claudePluginDir, ".claude-plugin"), { recursive: true });
   mkdirSync(join(claudePluginDir, "hooks"), { recursive: true });
@@ -78,7 +82,7 @@ export function ensureHarnessPluginArtifacts(
   // Stays running while the session is idle, so a child's result can start a turn.
   const mailWatch = {
     type: "command",
-    command: buildCrossPlatformHookCommand(bundles, "claude", "MailWatch"),
+    command: buildCrossPlatformHookCommand(bundles, runner, "claude", "MailWatch"),
     asyncRewake: true,
     timeout: 86_400,
   };
@@ -96,6 +100,7 @@ export function ensureHarnessPluginArtifacts(
                   type: "command",
                   command: buildCrossPlatformHookCommand(
                     bundles,
+                    runner,
                     "claude",
                     "PreToolUse",
                   ),
@@ -112,6 +117,7 @@ export function ensureHarnessPluginArtifacts(
                   type: "command",
                   command: buildCrossPlatformHookCommand(
                     bundles,
+                    runner,
                     "claude",
                     "PostToolUse",
                   ),
@@ -127,6 +133,7 @@ export function ensureHarnessPluginArtifacts(
                   type: "command",
                   command: buildCrossPlatformHookCommand(
                     bundles,
+                    runner,
                     "claude",
                     "Stop",
                   ),
@@ -143,6 +150,7 @@ export function ensureHarnessPluginArtifacts(
                   type: "command",
                   command: buildCrossPlatformHookCommand(
                     bundles,
+                    runner,
                     "claude",
                     "StopFailure",
                   ),
@@ -158,6 +166,7 @@ export function ensureHarnessPluginArtifacts(
                   type: "command",
                   command: buildCrossPlatformHookCommand(
                     bundles,
+                    runner,
                     "claude",
                     "SessionStart",
                   ),
@@ -182,7 +191,7 @@ export function ensureHarnessPluginArtifacts(
         mcpServers: {
           "hungry-agents": {
             command: bundles.nodeExecPath,
-            args: [bundles.mcpMjs],
+            args: [runner.file, "mcp"],
           },
         },
       },
@@ -207,6 +216,7 @@ export function ensureHarnessPluginArtifacts(
                   type: "command",
                   command: buildCrossPlatformHookCommand(
                     bundles,
+                    runner,
                     "grok",
                     "PreToolUse",
                   ),
@@ -223,6 +233,7 @@ export function ensureHarnessPluginArtifacts(
                   type: "command",
                   command: buildCrossPlatformHookCommand(
                     bundles,
+                    runner,
                     "grok",
                     "PostToolUse",
                   ),
@@ -238,6 +249,7 @@ export function ensureHarnessPluginArtifacts(
                   type: "command",
                   command: buildCrossPlatformHookCommand(
                     bundles,
+                    runner,
                     "grok",
                     "Stop",
                   ),
@@ -253,6 +265,7 @@ export function ensureHarnessPluginArtifacts(
                   type: "command",
                   command: buildCrossPlatformHookCommand(
                     bundles,
+                    runner,
                     "grok",
                     "StopFailure",
                   ),
@@ -281,7 +294,15 @@ export function ensureHarnessPluginArtifacts(
   const opencodePluginStub = join(opencodeDir, "hungry-agents.js");
   writeFileSync(
     opencodePluginStub,
-    `export { default } from ${JSON.stringify(bundles.opencodePluginMjs)};\n`,
+    `import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const own = process.env.HUNGRY_AGENTS_DIST;
+const name = "opencode-plugin.mjs";
+const plugin = join(own && existsSync(join(own, name)) ? own : ${JSON.stringify(runner.installed)}, name);
+export default (await import(pathToFileURL(plugin).href)).default;
+`,
     "utf8",
   );
 

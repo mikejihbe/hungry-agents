@@ -68,7 +68,7 @@ describe("ensureGrokProfileHooks", () => {
     const tmp = mkdtempSync(join(tmpdir(), "ha-grok-hooks-"));
     try {
       const grokHome = join(tmp, "grok-home");
-      const file = ensureGrokProfileHooks(grokHome);
+      const file = ensureGrokProfileHooks(grokHome, join(tmp, "data"));
       assert.equal(file, join(grokHome, "hooks", "hungry-agents.json"));
 
       const parsed = JSON.parse(readFileSync(file, "utf8")) as {
@@ -84,7 +84,7 @@ describe("ensureGrokProfileHooks", () => {
       }
 
       // Regeneration is idempotent (same shape, no throw).
-      ensureGrokProfileHooks(grokHome);
+      ensureGrokProfileHooks(grokHome, join(tmp, "data"));
       assert.ok(existsSync(file));
     } finally {
       rmSync(tmp, { recursive: true, force: true });
