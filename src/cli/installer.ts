@@ -43,30 +43,21 @@ export interface InstallManifest {
 export interface InstallOptions {
   clis?: HarnessId[];
   modifyPath?: boolean;
+  /** Link the skill into the home directory. Off for throwaway installs. */
+  linkSkill?: boolean;
   installDaemon?: boolean;
   homeDir?: string;
   platform?: NodeJS.Platform;
 }
 
+/** Put the block at the end, moving it there if something was added after it. */
 export function upsertFencedBlock(
   existingContent: string,
   blockLines: string[],
 ): string {
-  const fenced = `${FENCE_START}\n${blockLines.join("\n")}\n${FENCE_END}`;
-  const regex = new RegExp(
-    `${escapeRegExp(FENCE_START)}[\\s\\S]*?${escapeRegExp(FENCE_END)}\\n?`,
-    "g",
-  );
-  if (regex.test(existingContent)) {
-    return existingContent.replace(regex, fenced + "\n");
-  }
-  const prefix =
-    existingContent.length > 0 && !existingContent.endsWith("\n")
-      ? existingContent + "\n\n"
-      : existingContent.length > 0
-        ? existingContent + "\n"
-        : "";
-  return prefix + fenced + "\n";
+  const rest = removeFencedBlock(existingContent);
+  const fenced = `${FENCE_START}\n${blockLines.join("\n")}\n${FENCE_END}\n`;
+  return rest === "" ? fenced : `${rest}\n${fenced}`;
 }
 
 export function removeFencedBlock(existingContent: string): string {
@@ -74,9 +65,47 @@ export function removeFencedBlock(existingContent: string): string {
     `\\n*${escapeRegExp(FENCE_START)}[\\s\\S]*?${escapeRegExp(FENCE_END)}\\n?`,
     "g",
   );
-  const cleaned = existingContent.replace(regex, "");
+  if (!regex.test(existingContent)) return existingContent;
+  // A block in the middle leaves one line break between its neighbours.
+  const cleaned = existingContent.replace(regex, (block: string, at: number) =>
+    at > 0 && at + block.length < existingContent.length ? "\n" : "",
+  );
   if (cleaned.trim() === "") return "";
   return cleaned.endsWith("\n") ? cleaned : cleaned + "\n";
+}
+
+/**
+ * POSIX shell (sh, bash, zsh) that moves the shims to the front of PATH.
+ * Adding them only when absent is not enough: a later line that prepends
+ * another directory leaves them behind it.
+ */
+function shimsFirstLines(shimsDir: string): string[] {
+  return [
+    `_ha_shims="${shimsDir}"`,
+    `_ha_path=":$PATH:"`,
+    `while case "$_ha_path" in *":$_ha_shims:"*) true ;; *) false ;; esac; do`,
+    `  _ha_path="\${_ha_path%%":$_ha_shims:"*}:\${_ha_path#*":$_ha_shims:"}"`,
+    `done`,
+    `_ha_path="\${_ha_path#:}"`,
+    `_ha_path="\${_ha_path%:}"`,
+    `export PATH="$_ha_shims\${_ha_path:+:$_ha_path}"`,
+    `unset _ha_shims _ha_path`,
+  ];
+}
+
+/**
+ * Where the block goes. Shells read these in order and any of them may prepend
+ * to PATH, so the block is needed at the end of each kind of session's last file.
+ */
+function shellRcFiles(home: string): string[] {
+  // zsh: .zshenv for scripts, .zprofile for login shells, .zshrc for interactive.
+  const always = [".zshenv", ".zprofile", ".zshrc", ".bashrc"];
+  // Creating these would change which files bash and zsh read, so only extend them.
+  const ifPresent = [".zlogin", ".bash_profile", ".bash_login", ".profile"];
+  return [
+    ...always,
+    ...ifPresent.filter((name) => existsSync(join(home, name))),
+  ].map((name) => join(home, name));
 }
 
 function escapeRegExp(s: string): string {
@@ -200,12 +229,10 @@ export function runInstall(
 
   const modifiedRcFiles: string[] = [];
   if (opts.modifyPath !== false && platform !== "win32") {
-    const rcTargets = [join(home, ".zshenv"), join(home, ".bashrc")];
-    const exportLine = `case ":$PATH:" in *":${paths.shimsDir}:"*) ;; *) export PATH="${paths.shimsDir}:$PATH" ;; esac`;
-    for (const rc of rcTargets) {
+    for (const rc of shellRcFiles(home)) {
       const prev = existsSync(rc) ? readFileSync(rc, "utf8") : "";
-      const next = upsertFencedBlock(prev, [exportLine]);
-      writeFileSync(rc, next, "utf8");
+      const next = upsertFencedBlock(prev, shimsFirstLines(paths.shimsDir));
+      if (next !== prev) writeFileSync(rc, next, "utf8");
       modifiedRcFiles.push(rc);
     }
 
@@ -215,14 +242,14 @@ export function runInstall(
       const fishFile = join(fishConfDir, "hungry-agents.fish");
       writeFileSync(
         fishFile,
-        `${FENCE_START}\nfish_add_path --prepend "${paths.shimsDir}"\n${FENCE_END}\n`,
+        `${FENCE_START}\nfish_add_path --move --prepend "${paths.shimsDir}"\n${FENCE_END}\n`,
         "utf8",
       );
       modifiedRcFiles.push(fishFile);
     }
   }
 
-  const skillSymlink = installHungryAgentsSkillLink(home);
+  const skillSymlink = opts.linkSkill === false ? null : installHungryAgentsSkillLink(home);
 
   let launchdPlist: string | null = null;
   let systemdUnitDir: string | null = null;
@@ -388,8 +415,7 @@ export function runUninstall(
 
   const rcCandidates = new Set<string>([
     ...(manifest?.modified_rc_files ?? []),
-    join(home, ".zshenv"),
-    join(home, ".bashrc"),
+    ...shellRcFiles(home),
     join(home, ".config", "fish", "conf.d", "hungry-agents.fish"),
   ]);
   for (const rc of rcCandidates) {

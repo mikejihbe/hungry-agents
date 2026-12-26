@@ -1,6 +1,7 @@
-import { existsSync, unlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { createConnection } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { HungryPaths } from "../paths.js";
 import { supervisorStateDir } from "./supervisor.js";
 
@@ -29,11 +30,41 @@ export interface SupervisorResponse {
   error?: string;
 }
 
+/** A Unix socket path must fit in 104 bytes on macOS (108 on Linux), with its NUL. */
+const MAX_SOCKET_PATH_BYTES = 103;
+
+/**
+ * Beside the root session's state when that fits. A home directory plus a lease
+ * id often does not, so otherwise a short per-user directory under /tmp, named
+ * from the long path so every process computes the same one.
+ */
 export function supervisorSocketPath(
   paths: HungryPaths,
   rootLeaseId: string,
 ): string {
-  return join(supervisorStateDir(paths, rootLeaseId), "supervisor.sock");
+  const beside = join(supervisorStateDir(paths, rootLeaseId), "supervisor.sock");
+  if (process.platform === "win32" || Buffer.byteLength(beside) <= MAX_SOCKET_PATH_BYTES) {
+    return beside;
+  }
+  const name = createHash("sha256").update(beside).digest("hex").slice(0, 16);
+  return join(shortSocketDir(), `${name}.sock`);
+}
+
+function shortSocketDir(): string {
+  return `/tmp/hungry-agents-${process.getuid?.() ?? "user"}`;
+}
+
+/**
+ * Create the socket's directory, or check it. /tmp is shared, and requests carry
+ * a child's environment, so a directory another user could write to is refused.
+ */
+export function ensurePrivateSocketDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const found = lstatSync(dir);
+  const uid = process.getuid?.();
+  if (!found.isDirectory() || (uid !== undefined && found.uid !== uid) || (found.mode & 0o022) !== 0) {
+    throw new Error(`Unsafe supervisor socket directory ${dir}: remove it and try again`);
+  }
 }
 
 export function removeSupervisorSocket(
@@ -56,6 +87,7 @@ export function supervisorRequest(
   const line = JSON.stringify(payload) + "\n";
 
   return new Promise((resolve, reject) => {
+    if (dirname(sockPath) === shortSocketDir()) ensurePrivateSocketDir(dirname(sockPath));
     const conn = createConnection(sockPath);
     let buf = "";
     const timer = setTimeout(() => {

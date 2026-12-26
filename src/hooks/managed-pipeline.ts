@@ -29,7 +29,9 @@ export function runManagedHookPipeline(
   const verdict = runPipeline(params);
   const { event } = params.input;
   const canary =
-    event === "SessionStart" || event === "Stop" ? null : canaryNote("turn");
+    event === "SessionStart" || event === "Stop" || event === "StopFailure"
+      ? null
+      : canaryNote("turn");
   return canary
     ? {
         ...verdict,
@@ -59,6 +61,10 @@ function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
   }
 
   let verdict = evaluateHookEvent(config, store, normalized, paths);
+
+  if (normalized.event === "StopFailure") {
+    return verdict;
+  }
 
   // agy and grok take Stop output only as a reason to keep going.
   if (

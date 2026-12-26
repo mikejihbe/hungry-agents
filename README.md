@@ -45,6 +45,8 @@ npm run build && npm install -g . --ignore-scripts && hungry-agents install
 
 Global installation places `hungry-agents` and per-harness wrappers (`~/.local/share/hungry-agents/shims`) onto your `PATH` and links the `hungry-agents` skill into `~/.agents/skills/` (distinct from Orca's `orchestration` skill).
 
+The installer adds a block to the end of your shell startup files that moves the shims to the front of `PATH`. If another tool later prepends its own directory, `hungry-agents doctor` warns, and `hungry-agents install` moves the block back to the end.
+
 Sign in to each account you pay for. Each login runs inside an isolated profile directory, polls your live usage immediately, discovers that account's active quota windows, and turns on strict overage protection automatically when paid extra usage is enabled on the account:
 
 ```bash

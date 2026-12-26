@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { AccountSpec } from "../types.js";
+import { HeaderBag, parseRetryAfterMs } from "./rate-limit.js";
 import { CollectedWindowReading, CollectorRunResult } from "./types.js";
 
 /**
@@ -26,7 +27,12 @@ const REQUEST_TIMEOUT_MS = 10_000;
 type FetchLike = (
   url: string,
   init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal },
-) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
+) => Promise<{
+  ok: boolean;
+  status: number;
+  headers?: HeaderBag;
+  json: () => Promise<unknown>;
+}>;
 
 function configHome(): string {
   return process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
@@ -119,15 +125,16 @@ interface DashboardUsageResponse {
   displayMessage?: string;
 }
 
+/** `percentUsed` is 0..100, as the dashboard reports it. */
 function windowReading(
   windowId: string,
-  utilization: number,
+  percentUsed: number,
   resetsAtMs: number,
 ): CollectedWindowReading {
   return {
     window_id: windowId,
     status: "ok",
-    utilization,
+    utilization: percentUsed / 100,
     resets_at_ms: resetsAtMs,
     error_msg: null,
   };
@@ -154,24 +161,42 @@ export async function collectCursorQuota(
   }
 
   try {
-    const post = async (method: string): Promise<DashboardUsageResponse> => {
-      const res = await fetchImpl(API_BASE + method, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Connect-Protocol-Version": "1",
-          "Content-Type": "application/json",
-        },
-        body: "{}",
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-      if (!res.ok) {
-        throw new Error(`Cursor dashboard HTTP ${res.status}`);
-      }
-      return (await res.json()) as DashboardUsageResponse;
-    };
-
-    const usage = await post("GetCurrentPeriodUsage");
+    const res = await fetchImpl(API_BASE + "GetCurrentPeriodUsage", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Connect-Protocol-Version": "1",
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const latency = Date.now() - started;
+    if (res.status === 401 || res.status === 403) {
+      return {
+        account_id: account.id,
+        ok: false,
+        status: "auth_err",
+        latency_ms: latency,
+        error_msg: `Cursor dashboard HTTP ${res.status}`,
+        readings: [],
+      };
+    }
+    if (res.status === 429) {
+      return {
+        account_id: account.id,
+        ok: false,
+        status: "rate_limited",
+        latency_ms: latency,
+        retry_after_ms: parseRetryAfterMs(res.headers, nowMs),
+        error_msg: "Cursor dashboard HTTP 429",
+        readings: [],
+      };
+    }
+    if (!res.ok) {
+      throw new Error(`Cursor dashboard HTTP ${res.status}`);
+    }
+    const usage = (await res.json()) as DashboardUsageResponse;
     const planUsage = usage.planUsage;
     if (
       !planUsage ||

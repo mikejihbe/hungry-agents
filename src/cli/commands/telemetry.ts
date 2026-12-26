@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import { probeAndRecordAccounts } from "../../collectors/index.js";
+import { formatRetryCountdown } from "../../collectors/rate-limit.js";
 import {
   parseDurationHours,
   parseFlexibleFraction,
@@ -30,6 +31,7 @@ if (subcmd === "probe") {
     options: {
       debug: { type: "boolean", default: false },
       json: { type: "boolean", default: false },
+      force: { type: "boolean", default: false },
     },
     allowPositionals: true,
   });
@@ -45,6 +47,7 @@ if (subcmd === "probe") {
     store,
     paths,
     filterId,
+    { force: values.force },
   );
 
   if (values.json) {
@@ -215,6 +218,15 @@ if (subcmd === "status" || subcmd === "list") {
       maxOverage !== null
         ? loadOverageLedger(paths, acct.id, nowMs)
         : null;
+    const quotaFile = store.getAccountQuotaFile(acct.id);
+    const rl =
+      quotaFile?.rate_limit ??
+      store.getActiveAccountRateLimit(acct.id, nowMs);
+    const rateLimitNote = rl
+      ? rl.retry_at_ms > nowMs
+        ? `usage probe throttled (HTTP 429) — estimating from prior state; next probe in ${formatRetryCountdown(rl.retry_at_ms, nowMs)}`
+        : `usage probe throttled (HTTP 429) — estimating from prior state`
+      : null;
     return {
       id: acct.id,
       cli: acct.cli,
@@ -228,6 +240,7 @@ if (subcmd === "status" || subcmd === "list") {
       max_concurrency: acct.max_concurrency ?? null,
       local_health: healthSnap?.status ?? null,
       local_health_error: healthSnap?.error_msg ?? null,
+      rate_limit_note: rateLimitNote,
       tiers: Object.keys(acct.models),
       windows,
     };

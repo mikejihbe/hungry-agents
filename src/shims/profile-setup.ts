@@ -111,7 +111,9 @@ export function ensureGrokProfileHooks(
   const hooksDir = join(grokHome, "hooks");
   mkdirSync(hooksDir, { recursive: true });
   const hooksFile = join(hooksDir, "hungry-agents.json");
-  const hookEntry = (event: "PreToolUse" | "PostToolUse" | "Stop") => ({
+  const hookEntry = (
+    event: "PreToolUse" | "PostToolUse" | "Stop" | "StopFailure",
+  ) => ({
     type: "command",
     command: buildCrossPlatformHookCommand(bundles, "grok", event),
     timeout: 5,
@@ -123,7 +125,8 @@ export function ensureGrokProfileHooks(
         hooks: {
           PreToolUse: [{ matcher: ".*", hooks: [hookEntry("PreToolUse")] }],
           PostToolUse: [{ matcher: ".*", hooks: [hookEntry("PostToolUse")] }],
-          Stop: [{ matcher: ".*", hooks: [hookEntry("Stop")] }],
+          Stop: [{ hooks: [hookEntry("Stop")] }],
+          StopFailure: [{ hooks: [hookEntry("StopFailure")] }],
         },
       },
       null,

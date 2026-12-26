@@ -129,8 +129,21 @@ async function setup(ctx: OpenCodeContext): Promise<void> {
 
   await ctx.session.hook("experimental.idle", async ({ sessionID }) => {
     if (await isSubagent(sessionID)) return;
+    const snap = (await ctx.session.get({ sessionID }).catch(() => null)) as
+      | {
+          error?: unknown;
+          data?: { error?: unknown };
+          status?: { error?: unknown };
+        }
+      | null;
+    const sessionError =
+      snap?.error ?? snap?.data?.error ?? snap?.status?.error;
     // Tells the shim the turn is over, so a spent session can move.
-    await runHook("Stop", { sessionID, cwd: process.cwd() });
+    await runHook("Stop", {
+      sessionID,
+      cwd: process.cwd(),
+      ...(sessionError ? { error: sessionError } : {}),
+    });
     // Exit 2 carries a child's report on stderr; a second watcher exits at once.
     const wake = runHookScript("MailWatch", {}, undefined)
       .then(async (out) => {

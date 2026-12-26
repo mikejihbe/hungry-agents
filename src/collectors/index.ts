@@ -10,6 +10,7 @@ import { collectClaudeQuota } from "./claude.js";
 import { collectCursorQuota } from "./cursor.js";
 import { collectGrokQuota } from "./grok.js";
 import { collectLocalHttpHealth } from "./local-http.js";
+import { formatRetryCountdown } from "./rate-limit.js";
 import type { CollectorRunResult } from "./types.js";
 
 export type {
@@ -47,25 +48,16 @@ export async function probeSingleAccount(
   }
 }
 
-function accountHasOkWindowQuote(
-  store: FsStateStore,
-  account: AccountSpec,
-): boolean {
-  const winIds =
-    account.windows.length > 0
-      ? account.windows.map((w) => w.id)
-      : ["__health__"];
-  return winIds.some(
-    (wid) => store.getWindowQuote(account.id, wid)?.status === "ok",
-  );
-}
-
 export async function probeAndRecordAccounts(
   config: HungryConfig,
   store: FsStateStore,
   paths: HungryPaths = resolveHungryPaths(),
   filterAccountId?: string,
-  opts: { persistDiscoveredConfig?: boolean } = {},
+  opts: {
+    persistDiscoveredConfig?: boolean;
+    force?: boolean;
+    nowMs?: number;
+  } = {},
 ): Promise<{ results: CollectorRunResult[]; discoveryNotes: string[] }> {
   const targets = config.accounts.filter(
     (a) =>
@@ -77,8 +69,26 @@ export async function probeAndRecordAccounts(
   const discoveryNotes: string[] = [];
 
   const results = await Promise.all(
-    targets.map(async (acct) => {
-      const nowMs = Date.now();
+    targets.map(async (acct): Promise<CollectorRunResult> => {
+      const nowMs = opts.nowMs ?? Date.now();
+      const activeRateLimit = !opts.force
+        ? store.getActiveAccountRateLimit(acct.id, nowMs)
+        : null;
+      if (activeRateLimit) {
+        const waitStr = formatRetryCountdown(activeRateLimit.retry_at_ms, nowMs);
+        const baseErr =
+          activeRateLimit.error_msg ?? "Usage probe endpoint returned HTTP 429";
+        return {
+          account_id: acct.id,
+          ok: false,
+          status: "rate_limited",
+          latency_ms: 0,
+          rate_limited_until_ms: activeRateLimit.retry_at_ms,
+          error_msg: `${baseErr} (probe cooling down for ${waitStr})`,
+          readings: [],
+        };
+      }
+
       writeFileSync(probeStampPath(paths, acct.id), String(nowMs), "utf8");
       const res = await probeSingleAccount(acct, paths, nowMs);
 
@@ -114,11 +124,14 @@ export async function probeAndRecordAccounts(
           })),
           res.extra_usage_enabled,
         );
-      } else if (
-        res.status === "rate_limited" &&
-        accountHasOkWindowQuote(store, acct)
-      ) {
-        // Keep last good readings so routing isn't blocked after Anthropic HTTP 429.
+      } else if (res.status === "rate_limited") {
+        // Never overwrite existing window state on HTTP 429; record cooldown metadata only.
+        const rl = store.recordAccountRateLimit(acct.id, {
+          now_ms: nowMs,
+          retry_after_ms: res.retry_after_ms,
+          error_msg: res.error_msg,
+        });
+        res.rate_limited_until_ms = rl.retry_at_ms;
       } else {
         const winIds =
           acct.windows.length > 0

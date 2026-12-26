@@ -1,22 +1,18 @@
-import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
 import { expandTilde } from "../paths.js";
 import { AccountSpec, ProbeStatus } from "../types.js";
 import {
   ensureClaudeOAuthFresh,
   oauthNeedsRefresh,
 } from "./claude-oauth-refresh.js";
+import { computeClaudeKeychainServiceName, readClaudeCredentialStore } from "./claude-credential-store.js";
+import { parseRetryAfterMs } from "./rate-limit.js";
 import type {
   CollectedWindowReading,
   CollectorRunResult,
   DiscoveredWindowMeta,
 } from "./types.js";
-
-const execFileAsync = promisify(execFile);
 
 interface ClaudeCredentialsJson {
   claudeAiOauth?: {
@@ -44,21 +40,7 @@ interface AnthropicUsageResponse {
   [key: string]: unknown;
 }
 
-export function computeClaudeKeychainServiceName(
-  claudeConfigDir: string | undefined,
-  home: string = homedir(),
-): string {
-  const defaultDir = resolve(join(home, ".claude"));
-  if (!claudeConfigDir) {
-    return "Claude Code-credentials";
-  }
-  const resolved = resolve(expandTilde(claudeConfigDir, home));
-  if (resolved === defaultDir) {
-    return "Claude Code-credentials";
-  }
-  const suffix = createHash("sha256").update(resolved).digest("hex").slice(0, 8);
-  return `Claude Code-credentials-${suffix}`;
-}
+export { computeClaudeKeychainServiceName };
 
 export interface ExtractedClaudeCredentials {
   token: string | null;
@@ -122,36 +104,11 @@ export async function resolveClaudeOAuthToken(
     ),
   );
 
-  const credFile = join(configDir, ".credentials.json");
-  if (existsSync(credFile)) {
-    const creds = extractClaudeCredentials(readFileSync(credFile, "utf8"));
+  const stored = readClaudeCredentialStore(configDir, platform, home);
+  if (stored) {
+    const creds = extractClaudeCredentials(stored.text);
     if (creds.token) {
-      return {
-        token: creds.token,
-        source: `file:${credFile}`,
-        expiresAtMs: creds.expiresAtMs,
-      };
-    }
-  }
-
-  if (platform === "darwin") {
-    const service = computeClaudeKeychainServiceName(configDir, home);
-    try {
-      const { stdout } = await execFileAsync(
-        "security",
-        ["find-generic-password", "-s", service, "-w"],
-        { timeout: 4000 },
-      );
-      const creds = extractClaudeCredentials(stdout);
-      if (creds.token) {
-        return {
-          token: creds.token,
-          source: `keychain:${service}`,
-          expiresAtMs: creds.expiresAtMs,
-        };
-      }
-    } catch {
-      // Keychain entry missing for this profile
+      return { token: creds.token, source: stored.source, expiresAtMs: creds.expiresAtMs };
     }
   }
 
@@ -393,13 +350,23 @@ export async function collectClaudeQuota(
       };
     }
     if (res.status === 429) {
+      const retryAfterMs = parseRetryAfterMs(res.headers);
+      const apiDetail = await extractAnthropicErrorDetail(res);
+      const detailSuffix = apiDetail ? `: ${apiDetail}` : "";
       return {
         account_id: account.id,
         ok: false,
         status: "rate_limited",
         latency_ms: latency,
-        error_msg: `Anthropic usage endpoint returned HTTP 429`,
+        retry_after_ms: retryAfterMs,
+        error_msg: `Anthropic usage endpoint returned HTTP 429${detailSuffix}`,
         readings: [],
+        debug_payload: {
+          token_source: source,
+          http_status: 429,
+          retry_after_ms: retryAfterMs,
+          api_detail: apiDetail,
+        },
       };
     }
     if (!res.ok) {
