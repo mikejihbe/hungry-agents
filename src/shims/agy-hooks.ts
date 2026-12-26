@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { ensureRunner, userDataDir } from "./runner.js";
 import {
   DistBundlePaths,
   buildCrossPlatformHookCommand,
@@ -39,6 +40,7 @@ export function ensureAgyProfileHooks(
 ): string {
   const hooksFile = resolveAgyHooksJsonPath(env);
   mkdirSync(join(hooksFile, ".."), { recursive: true });
+  const runner = ensureRunner(userDataDir(env), dirname(bundles.hookMjs));
 
   const hookCmd = (
     event:
@@ -49,7 +51,7 @@ export function ensureAgyProfileHooks(
       | "SessionStart",
   ) => ({
     type: "command" as const,
-    command: buildCrossPlatformHookCommand(bundles, "agy", event),
+    command: buildCrossPlatformHookCommand(bundles, runner, "agy", event),
     timeout: 5,
   });
 
@@ -96,6 +98,7 @@ export function ensureAgyProfileMcp(
 ): string {
   const mcpFile = resolveAgyMcpConfigPath(env);
   mkdirSync(join(mcpFile, ".."), { recursive: true });
+  const runner = ensureRunner(userDataDir(env), dirname(bundles.hookMjs));
 
   let root: Record<string, unknown> = {};
   if (existsSync(mcpFile)) {
@@ -110,7 +113,7 @@ export function ensureAgyProfileMcp(
     ...(root.mcpServers as Record<string, unknown> | undefined),
     "hungry-agents": {
       command: bundles.nodeExecPath,
-      args: [bundles.mcpMjs],
+      args: [runner.file, "mcp"],
     },
   };
   writeFileSync(mcpFile, JSON.stringify(root, null, 2) + "\n", "utf8");

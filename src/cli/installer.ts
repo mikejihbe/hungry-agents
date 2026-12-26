@@ -224,7 +224,8 @@ export function runInstall(
   writeEmptyConfigIfMissing(paths, false);
   new FsStateStore(paths);
 
-  ensureHarnessPluginArtifacts(paths);
+  const bundles = resolveDistBundlePaths();
+  ensureHarnessPluginArtifacts(paths, bundles, { install: true });
   writeShimWrappers(paths, clis, platform);
 
   const modifiedRcFiles: string[] = [];
@@ -253,7 +254,6 @@ export function runInstall(
 
   let launchdPlist: string | null = null;
   let systemdUnitDir: string | null = null;
-  const bundles = resolveDistBundlePaths();
 
   if (opts.installDaemon) {
     if (platform === "darwin") {

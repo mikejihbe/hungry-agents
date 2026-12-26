@@ -482,7 +482,7 @@ describe("Harness over-quota detection & quota state updates across claude, grok
       const arts = ensureHarnessPluginArtifacts(paths);
       const claudeHooks = resolve(arts.claudePluginDir, "hooks", "hooks.json");
       const grokCompat = resolve(arts.grokCompatConfigDir, "settings.json");
-      const grokProfileHooks = ensureGrokProfileHooks(join(tmp, "grok-home"));
+      const grokProfileHooks = ensureGrokProfileHooks(join(tmp, "grok-home"), join(tmp, "data"));
 
       for (const file of [claudeHooks, grokCompat, grokProfileHooks]) {
         const raw = spawnSync("cat", [file], { encoding: "utf8" }).stdout;
