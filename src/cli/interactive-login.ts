@@ -1,14 +1,7 @@
-import { execFile, spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { promisify } from "node:util";
-import {
-  computeClaudeKeychainServiceName,
-  extractClaudeCredentialToken,
-} from "../collectors/claude.js";
+import { readClaudeCredentialStore } from "../collectors/claude-credential-store.js";
 
-const execFileAsync = promisify(execFile);
 
 const POLL_INTERVAL_MS = 2000;
 const DETECT_TIMEOUT_MS = 15 * 60 * 1000;
@@ -20,42 +13,15 @@ function delay(ms: number): Promise<void> {
 
 /**
  * Captures the OAuth credential payload (raw JSON/text) for one isolated
- * Claude profile, or null when the profile has no credentials yet.
- *
- * Checks the profile's `.credentials.json` first, then the profile-scoped
- * macOS Keychain entry that Claude Code writes for non-default
- * CLAUDE_CONFIG_DIR values (see computeClaudeKeychainServiceName). The
- * default profile's Keychain entry is never consulted, so results reflect
- * this profile only.
+ * Claude profile, or null when the profile has no credentials yet. Only this
+ * profile's stores are consulted, never the default profile's.
  */
 export async function snapshotClaudeProfileCredentials(
   profileDir: string,
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
 ): Promise<string | null> {
-  const credFile = join(profileDir, ".credentials.json");
-  if (existsSync(credFile)) {
-    try {
-      const raw = readFileSync(credFile, "utf8");
-      if (extractClaudeCredentialToken(raw)) return raw;
-    } catch {
-      // Unreadable/invalid file; fall through to the Keychain check.
-    }
-  }
-  if (platform === "darwin") {
-    const service = computeClaudeKeychainServiceName(profileDir, home);
-    try {
-      const { stdout } = await execFileAsync(
-        "security",
-        ["find-generic-password", "-s", service, "-w"],
-        { timeout: 4000 },
-      );
-      if (extractClaudeCredentialToken(stdout)) return stdout;
-    } catch {
-      // No Keychain entry for this profile.
-    }
-  }
-  return null;
+  return readClaudeCredentialStore(profileDir, platform, home)?.text ?? null;
 }
 
 /**

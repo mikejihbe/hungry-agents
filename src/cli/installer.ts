@@ -43,6 +43,8 @@ export interface InstallManifest {
 export interface InstallOptions {
   clis?: HarnessId[];
   modifyPath?: boolean;
+  /** Link the skill into the home directory. Off for throwaway installs. */
+  linkSkill?: boolean;
   installDaemon?: boolean;
   homeDir?: string;
   platform?: NodeJS.Platform;
@@ -247,7 +249,7 @@ export function runInstall(
     }
   }
 
-  const skillSymlink = installHungryAgentsSkillLink(home);
+  const skillSymlink = opts.linkSkill === false ? null : installHungryAgentsSkillLink(home);
 
   let launchdPlist: string | null = null;
   let systemdUnitDir: string | null = null;
