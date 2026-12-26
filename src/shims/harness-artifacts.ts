@@ -9,6 +9,7 @@ export interface DistBundlePaths {
   shimMjs: string;
   hookMjs: string;
   mcpMjs: string;
+  rexLaunchMjs: string;
   opencodePluginMjs: string;
 }
 
@@ -22,6 +23,7 @@ export function resolveDistBundlePaths(): DistBundlePaths {
     shimMjs: join(distDir, "shim.mjs"),
     hookMjs: join(distDir, "hook.mjs"),
     mcpMjs: join(distDir, "mcp.mjs"),
+    rexLaunchMjs: join(distDir, "rex-launch.mjs"),
     opencodePluginMjs: join(distDir, "opencode-plugin.mjs"),
   };
 }

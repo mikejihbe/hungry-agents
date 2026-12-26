@@ -13,6 +13,7 @@ import {
   HARNESS_IDS,
   type HungryConfig,
   type ModelTierSpec,
+  PERMISSION_MODES,
   type ProjectOriginSpec,
   type WindowSpec,
 } from "../types.js";
@@ -33,6 +34,7 @@ export const DEFAULT_CONFIG_VALUES: DefaultsConfig = {
   max_cache_stickiness_bonus: 0.25,
   auto_discover_windows: true,
   allow_git_commit_no_verify: false,
+  permission_mode: "bypass",
   untagged_project_policy: "untagged_accounts_only",
   tagged_projects_require_tagged_accounts: false,
 };
@@ -169,6 +171,7 @@ function parseDefaults(t: Table): DefaultsConfig {
     }),
     auto_discover_windows: t.flag("auto_discover_windows", d.auto_discover_windows),
     allow_git_commit_no_verify: t.flag("allow_git_commit_no_verify", d.allow_git_commit_no_verify),
+    permission_mode: t.choice("permission_mode", PERMISSION_MODES, d.permission_mode),
     untagged_project_policy: t.choice(
       "untagged_project_policy",
       UNTAGGED_PROJECT_POLICIES,
@@ -292,6 +295,8 @@ function parseAccount(t: Table, paths: HungryPaths): AccountSpec {
     profile_dir: expandTilde(t.text("profile_dir") ?? join(paths.profilesDir, toSafeFileSlug(id))),
     env: Object.fromEntries(t.table("env").entries().map(([key, value]) => [key, expandTilde(String(value))])),
     extra_args: Array.isArray(extraArgs) ? extraArgs.map(String) : [],
+    permission_mode:
+      t.get("permission_mode") === undefined ? undefined : t.choice("permission_mode", PERMISSION_MODES),
     windows,
     models,
   };

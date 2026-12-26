@@ -1,7 +1,9 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { stripTrailingV1 } from "../config/opencode-endpoint.js";
 import { loadConfig } from "../config/schema.js";
+import { permissionBypassFlag } from "../harness/permissions.js";
 import { buildHungryAgentsSessionPreamble } from "../hooks/session-preamble.js";
 import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
 import {
@@ -27,11 +29,23 @@ import {
   resolveDistBundlePaths,
   writeJsonFile,
 } from "./harness-artifacts.js";
+import {
+  shareClaudeUserConfig,
+  shareGrokUserConfig,
+  userConfigDir,
+  writeClaudeSessionSettings,
+} from "./user-config.js";
 
 const OPENCODE_SUBCOMMANDS = new Set([
   "upgrade", "update", "uninstall", "acp", "api", "debug", "auth", "mcp",
   "plugin", "models", "stats", "mini", "session", "service", "serve",
 ]);
+
+/** Adds a session flag where opencode accepts it; subcommands other than `run` take none. */
+function withOpenCodeFlag(argv: string[], flag: string): string[] {
+  if (argv[0] === "run") return ["run", flag, ...argv.slice(1)];
+  return OPENCODE_SUBCOMMANDS.has(argv[0] ?? "") ? argv : [flag, ...argv];
+}
 
 /**
  * OpenCode's shared background server keeps the environment of whoever started
@@ -39,9 +53,8 @@ const OPENCODE_SUBCOMMANDS = new Set([
  * server sees its own.
  */
 export function withPrivateOpenCodeServer(argv: string[]): string[] {
-  if (argv.some((a) => a === "--standalone" || a.startsWith("--server"))) return argv;
-  if (argv[0] === "run") return ["run", "--standalone", ...argv.slice(1)];
-  return OPENCODE_SUBCOMMANDS.has(argv[0] ?? "") ? argv : ["--standalone", ...argv];
+  const chosen = argv.some((a) => a === "--standalone" || a.startsWith("--server"));
+  return chosen ? argv : withOpenCodeFlag(argv, "--standalone");
 }
 
 function linkOpenCodePlugin(stubPath: string, pluginPath: string): void {
@@ -132,6 +145,10 @@ interface Launch {
   paths: HungryPaths;
   bundles: DistBundlePaths;
   sharedMcp: SharedMcpServers | null;
+  /** What we were started with, before any account settings. */
+  baseEnv: NodeJS.ProcessEnv;
+  /** The flag that turns the harness's permission prompts off, if they should be. */
+  bypass: string | null;
   env: NodeJS.ProcessEnv;
   /** Our flags, which go before the user's. */
   injected: string[];
@@ -147,11 +164,48 @@ function injectDefault(launch: Launch, flag: string, value: string | undefined, 
   if (value && !userPassed(launch, flag, ...aliases)) launch.injected.push(flag, value);
 }
 
+/** The user's real home, whatever config dirs the parent session was given. */
+function userHome({ baseEnv }: Launch): string {
+  return baseEnv.HOME || homedir();
+}
+
+/** The user's own config dir, or null when the account names one, which is then theirs to fill. */
+function userConfigSource(launch: Launch, variable: "CLAUDE_CONFIG_DIR" | "GROK_HOME", folder: string): string | null {
+  if (launch.account.env[variable]) return null;
+  const source = userConfigDir({
+    env: launch.baseEnv,
+    variable,
+    fallback: join(userHome(launch), folder),
+    managedRoot: launch.paths.dataDir,
+  });
+  launch.env[`HUNGRY_AGENTS_USER_${variable}`] = source;
+  return source;
+}
+
+function permissionFlag(account: AccountSpec, paths: HungryPaths, baseEnv: NodeJS.ProcessEnv, argv: string[]) {
+  const flag = permissionBypassFlag({ account, defaultMode: loadConfig(paths).defaults.permission_mode, argv });
+  if (flag && account.cli === "claude" && process.getuid?.() === 0 && !baseEnv.IS_SANDBOX) {
+    // Claude Code refuses to start with its flag as root.
+    process.stderr.write("[hungry-agents] running as root, so claude keeps its permission prompts\n");
+    return null;
+  }
+  return flag;
+}
+
 const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
   claude(launch) {
     const { account, modelSpec, env, injected, sharedMcp } = launch;
     const configDir = account.env.CLAUDE_CONFIG_DIR ?? launch.profileDir;
     env.CLAUDE_CONFIG_DIR = configDir;
+    const source = userConfigSource(launch, "CLAUDE_CONFIG_DIR", ".claude");
+    if (source) {
+      shareClaudeUserConfig(userHome(launch), source, launch.profileDir);
+      const alreadySet = [...account.extra_args, ...launch.userArgv].some((arg) => /^--settings(=|$)/.test(arg));
+      // The one-time warning dialog would leave an unattended session waiting.
+      const extra = launch.bypass ? { skipDangerousModePermissionPrompt: true } : {};
+      const settings = alreadySet ? null : writeClaudeSessionSettings(source, launch.profileDir, extra);
+      if (settings) injected.push("--settings", settings);
+    }
     injected.push("--plugin-dir", harnessArtifactPaths(launch.paths).claudePluginDir);
     const mcpFile = sharedMcp && writeClaudeMcpConfig(sharedMcp, configDir);
     // One token: `--mcp-config <files...>` would swallow a following prompt.
@@ -184,6 +238,8 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     env.GROK_AUTH_PATH = account.env.GROK_AUTH_PATH ?? join(grokHome, "auth.json");
     env.CLAUDE_CONFIG_DIR = account.env.CLAUDE_CONFIG_DIR ?? harnessArtifactPaths(paths).grokCompatConfigDir;
     mkdirSync(grokHome, { recursive: true, mode: 0o700 });
+    const source = userConfigSource(launch, "GROK_HOME", ".grok");
+    if (source) shareGrokUserConfig(userHome(launch), source, grokHome);
     ensureGrokProfileHooks(grokHome, launch.bundles);
     if (launch.sharedMcp) syncGrokMcp(launch.sharedMcp, grokHome);
     injectDefault(launch, "--leader-socket", join(launch.profileDir, "leader.sock"));
@@ -252,7 +308,7 @@ export function prepareSessionLaunchConfig(params: {
   bundles?: DistBundlePaths;
   baseEnv?: NodeJS.ProcessEnv;
 }): { env: NodeJS.ProcessEnv; finalArgv: string[] } {
-  const { account, modelSpec, lease, paths } = params;
+  const { account, modelSpec, lease, paths, baseEnv = process.env } = params;
   const profileDir = account.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(account.id));
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
@@ -264,7 +320,7 @@ export function prepareSessionLaunchConfig(params: {
   }
 
   const env: NodeJS.ProcessEnv = {
-    ...(params.baseEnv ?? process.env),
+    ...baseEnv,
     ...account.env,
     HUNGRY_AGENTS_LEASE_ID: lease.lease_id,
     HUNGRY_AGENTS_ACCOUNT_ID: account.id,
@@ -291,10 +347,16 @@ export function prepareSessionLaunchConfig(params: {
     paths,
     bundles: params.bundles ?? resolveDistBundlePaths(),
     sharedMcp,
+    baseEnv,
+    bypass: permissionFlag(account, paths, baseEnv, [...account.extra_args, ...params.userArgv]),
     env,
     injected: [...account.extra_args],
     userArgv: [...params.userArgv],
   };
   LAUNCH_SETUP[account.cli](launch);
+  if (launch.bypass) {
+    if (account.cli === "opencode") launch.userArgv = withOpenCodeFlag(launch.userArgv, launch.bypass);
+    else launch.injected.push(launch.bypass);
+  }
   return { env, finalArgv: [...launch.injected, ...launch.userArgv] };
 }

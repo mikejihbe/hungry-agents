@@ -2,7 +2,7 @@ import { buildDefaultWindowSpec, parseDurationHours, parseFlexibleFraction } fro
 import { saveConfig } from "../../config/schema.js";
 import { parseTagList, UNTAGGED_PROJECT_POLICIES } from "../../project/scope.js";
 import type { AccountSpec, DefaultsConfig, ModelTierSpec, TierRole, WindowKind, WindowPacing } from "../../types.js";
-import { CAPABILITY_TIERS } from "../../types.js";
+import { CAPABILITY_TIERS, PERMISSION_MODES } from "../../types.js";
 import {
   type Command,
   command,
@@ -74,6 +74,7 @@ const POLICY: Record<string, PolicySetting> = {
   "cache-bonus": ["max_cache_stickiness_bonus", Number],
   "auto-discover-windows": ["auto_discover_windows", parseBool],
   "allow-no-verify": ["allow_git_commit_no_verify", parseBool],
+  permissions: ["permission_mode", (value, key) => parseChoice(value, PERMISSION_MODES, key)],
   "untagged-project-policy": ["untagged_project_policy", parsePolicy],
   "tagged-projects-require-tagged-accounts": ["tagged_projects_require_tagged_accounts", parseBool],
 };
@@ -98,8 +99,14 @@ export const ACCOUNT_COMMANDS: Record<string, Command> = {
   "config set": command({
     summary: "Set a global policy value",
     usage: ["config set <key> <value>"],
-    notes: ["Keys:", ...Object.keys(POLICY).map((key) => `  ${key}`)],
-    examples: ["config set warn-at 80%", "config set untagged-project-policy allow_all"],
+    notes: [
+      "Keys:",
+      ...Object.keys(POLICY).map((key) => `  ${key}`),
+      "permissions bypass (default): harnesses run tools without asking.",
+      "permissions prompt: each harness keeps its own checks. To set one account,",
+      '      add permission_mode = "prompt" to its entry in config.toml.',
+    ],
+    examples: ["config set warn-at 80%", "config set permissions prompt", "config set untagged-project-policy allow_all"],
     positionals: true,
     run({ paths, config, required }) {
       const key = required(0);
