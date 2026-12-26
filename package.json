@@ -51,6 +51,7 @@
     "install-global": "npm run build && npm install -g . --force --allow-scripts=hungry-agents,node-pty"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@types/node": "^22.13.0",
     "esbuild": "^0.25.0",
     "smol-toml": "^1.3.1",

@@ -6,6 +6,7 @@ import {
   buildCrossPlatformHookCommand,
   resolveDistBundlePaths,
 } from "./harness-artifacts.js";
+import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
 
 export const HUNGRY_AGY_HOOK_SET_ID = "hungry-agents-fuse";
 
@@ -128,7 +129,7 @@ export function ensureAgyProfileIntegration(
 }
 
 const HUNGRY_AGY_ALLOW_RULES = [
-  "mcp(hungry-agents/*)",
+  ...PREAPPROVED_TOOLS.map((t) => `mcp(hungry-agents/${t})`),
   "command(hungry-agents)",
 ];
 

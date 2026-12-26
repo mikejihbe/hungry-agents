@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   agyManagedPath,
-  loadSharedMcp,
+  launchMcp,
   MCP_EXTRA_ENV,
   openCodeConfigContent,
   syncAgyMcp,
@@ -87,7 +87,7 @@ export function startMcpProbe(paths: HungryPaths) {
       if (previous === undefined) delete process.env[MCP_EXTRA_ENV];
       else process.env[MCP_EXTRA_ENV] = previous;
       // agy keeps one config per user, so take the probe back out of it.
-      syncAgyMcp(loadSharedMcp(paths), resolveAgyMcpConfigPath(), agyManagedPath(paths));
+      syncAgyMcp(launchMcp(paths, {}), resolveAgyMcpConfigPath(), agyManagedPath(paths));
       rmSync(dir, { recursive: true, force: true });
     },
   };

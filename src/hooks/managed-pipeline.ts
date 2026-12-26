@@ -115,6 +115,14 @@ function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
     return verdict;
   }
 
+  const notice = store.getLease(params.leaseId)?.pending_notice;
+  if (notice) {
+    verdict = { ...verdict, systemNotice: [verdict.systemNotice, notice].filter(Boolean).join("\n\n") };
+    store.updateLease(params.leaseId, (l) => {
+      delete l.pending_notice;
+    });
+  }
+
   const agentsContext = drainAgentsForHook({
     leaseId: params.leaseId,
     event: normalized.event,

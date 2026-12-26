@@ -6,6 +6,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { HungryPaths } from "../paths.js";
+import { authDirFor, proxyScript, serversFor, sharedEntries } from "./registry.js";
 
 export interface SharedMcpServer {
   url?: string;
@@ -14,6 +15,8 @@ export interface SharedMcpServer {
   command?: string;
   args?: string[];
   env?: Record<string, string>;
+  /** Remote servers only: whether a sign-in is needed. Unknown until added. */
+  auth?: "oauth" | "none";
 }
 
 export type SharedMcpServers = Record<string, SharedMcpServer>;
@@ -45,10 +48,30 @@ export function loadSharedMcp(paths: HungryPaths): SharedMcpServers {
 }
 
 /** Servers for one launch: the shared ones, plus the probe a smoke run adds. */
-export function launchMcp(paths: HungryPaths, env: NodeJS.ProcessEnv = process.env): SharedMcpServers {
+export function launchMcp(
+  paths: HungryPaths,
+  env: NodeJS.ProcessEnv = process.env,
+  accountTags: string[] = [],
+): SharedMcpServers {
   const extra = env[MCP_EXTRA_ENV];
+  const shared = loadSharedMcp(paths);
+  const mine = serversFor(shared, accountTags);
+  const scopes = new Map(sharedEntries(shared).map((e) => [e.server, e.tags]));
   return {
-    ...loadSharedMcp(paths),
+    ...Object.fromEntries(
+      Object.entries(mine).map(([name, s]) => {
+        // Remote servers go through our proxy, so one sign-in serves every agent.
+        if (!s.url || s.headers || s.transport === "sse" || s.auth === "none") return [name, s];
+        return [
+          name,
+          {
+            command: process.execPath,
+            args: [proxyScript(), "serve", s.url],
+            env: { HUNGRY_AGENTS_MCP_AUTH_DIR: authDirFor(paths, scopes.get(s) ?? []) },
+          } satisfies SharedMcpServer,
+        ];
+      }),
+    ),
     ...(extra ? ((readJson(extra).mcpServers ?? {}) as SharedMcpServers) : {}),
   };
 }
@@ -152,12 +175,22 @@ export function syncGrokMcp(servers: SharedMcpServers, grokHome: string): void {
   if (after !== before) writePrivate(file, after);
 }
 
+/** The remote URL an entry reaches, whether directly or through our proxy. */
+function reaches(entry: unknown): string | undefined {
+  const e = entry as { serverUrl?: string; url?: string; args?: string[] } | undefined;
+  return e?.serverUrl ?? e?.url ?? (e?.args?.[1] === "serve" ? e.args[2] : undefined);
+}
+
 /**
  * agy has one config per user, so remember which entries are ours: a removed
  * server must disappear, and one the user added to agy directly must survive.
+ * Their entry for the same URL is set aside, or it would hide the shared sign-in.
  */
 export function syncAgyMcp(servers: SharedMcpServers, mcpFile: string, managedFile: string): void {
-  const managed = (readJson(managedFile)[mcpFile] ?? []) as string[];
+  const state = readJson(managedFile);
+  const originalsKey = `original:${mcpFile}`;
+  const managed = (state[mcpFile] ?? []) as string[];
+  const originals = (state[originalsKey] ?? {}) as Record<string, unknown>;
   if (managed.length === 0 && Object.keys(servers).length === 0) return;
   let root: Record<string, unknown>;
   try {
@@ -167,13 +200,22 @@ export function syncAgyMcp(servers: SharedMcpServers, mcpFile: string, managedFi
   }
   const current = { ...(root.mcpServers as Record<string, unknown> | undefined) };
   for (const name of managed) delete current[name];
+  Object.assign(current, originals);
   const added = mapServers(servers, (s) =>
     s.url
       ? { serverUrl: s.url, headers: s.headers }
       : { command: s.command, args: s.args ?? [], env: s.env },
   );
-  const ours = Object.keys(added).filter((name) => !(name in current));
-  for (const name of ours) current[name] = added[name];
+  const aside: Record<string, unknown> = {};
+  const ours: string[] = [];
+  for (const [name, entry] of Object.entries(added)) {
+    if (name in current) {
+      if (!reaches(entry) || reaches(current[name]) !== reaches(entry)) continue;
+      aside[name] = current[name];
+    }
+    current[name] = entry;
+    ours.push(name);
+  }
   writePrivate(mcpFile, JSON.stringify({ ...root, mcpServers: current }, null, 2) + "\n");
-  writePrivate(managedFile, JSON.stringify({ ...readJson(managedFile), [mcpFile]: ours }, null, 2) + "\n");
+  writePrivate(managedFile, JSON.stringify({ ...state, [mcpFile]: ours, [originalsKey]: aside }, null, 2) + "\n");
 }
