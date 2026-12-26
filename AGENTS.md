@@ -39,3 +39,15 @@ Agents run this CLI as much as people do.
 - An error says what to run or choose next, such as listing the accounts when
   one is not found.
 - A command that deletes something takes `--dry-run`.
+
+## It works on anyone's machine
+
+This is software that anyone can install. Never build around one person's setup.
+
+- Resolve locations from the harness's own environment variables and defaults,
+  never from a path, account name or installed tool that only your box has.
+- Work on macOS, Linux and Windows. Don't assume symlinks, `~` paths without
+  spaces, a POSIX shell or a particular terminal; give each a fallback.
+- Prefer what a harness documents (a flag, an env var, an import) to relying on
+  its file layout, and check it against the real CLI.
+- A user's own files are read, never rewritten.
