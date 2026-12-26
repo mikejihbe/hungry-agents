@@ -4,6 +4,7 @@ import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { evaluateHookEvent } from "../scheduler/fuse-engine.js";
 import type { HookVerdict, NormalizedHookInput } from "../scheduler/fuse-types.js";
 import { importContextHookNotice } from "../session/import-context.js";
+import { hasFreshHandoff, hasReported } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { HungryConfig } from "../types.js";
 import { canaryNote } from "./canary.js";
@@ -21,6 +22,24 @@ interface ManagedHookPipelineInput {
 
 const joinNotes = (...notes: (string | null | undefined)[]): string | undefined =>
   notes.filter(Boolean).join("\n\n") || undefined;
+
+/**
+ * An agent that stops on a draining account without a handoff would sit at an
+ * idle prompt until its quota ran out. Sends it back once to write one.
+ */
+function handoffNudge(store: FsStateStore, leaseId: string, paths: HungryPaths): string | null {
+  const lease = store.getLease(leaseId);
+  if (!lease || lease.state !== "DRAINING" || lease.handoff_nudged) return null;
+  if (hasFreshHandoff(lease, store.handoffFilePath(leaseId))) return null;
+  if (hasReported(paths, leaseId)) return null;
+  store.updateLease(leaseId, (l) => {
+    l.handoff_nudged = true;
+  });
+  const child = lease.parent_lease_id
+    ? "If your assigned task is finished, post the result to your parent instead (post_to_parent); you need no handoff. Otherwise: "
+    : "";
+  return `[hungry-agents] ${lease.account_id} is close to its quota limit. ${child}Before you stop, record a handoff with checkpoint_handoff (or \`hungry-agents handoff --summary "…"\`), covering what is done and what is left, then end your turn. The session moves to another account by itself.`;
+}
 
 /**
  * Single hook path for every harness: fuse verdict, then orchestration inbox drain.
@@ -50,6 +69,8 @@ function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
   if (event === "StopFailure") return verdict;
 
   if (event === "Stop") {
+    const nudge = input.stopContinued ? null : handoffNudge(store, leaseId, paths);
+    if (nudge) return { ...verdict, continueWith: nudge };
     // Claude and OpenCode get no text on Stop, so leave mail unread for the next event.
     if (harness === "claude") return verdict;
     if (harness === "opencode") return onlyOnStateChange(store, leaseId, verdict);

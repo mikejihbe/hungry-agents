@@ -42,7 +42,9 @@ export function wrapUpShellObjection(command: string | undefined, allowNoVerify:
 function wrapUpCommandObjection(words: string[], allowNoVerify: boolean): string | null {
   const [program, group, action] = words;
   if (program === "cd" && words.length <= 2) return null;
-  if (program === "hungry-agents" && group === "agents" && (action === "post" || action === "send")) return null;
+  if (program === "hungry-agents") {
+    if (group === "handoff" || (group === "agents" && (action === "post" || action === "send"))) return null;
+  }
   if (program !== "git") {
     return `command "${program}" is blocked at 90% quota; only git status/diff/add/commit/stash and checkpoint_handoff are allowed`;
   }
@@ -167,7 +169,7 @@ export function decidePreToolUseVerdict(params: {
   if (nextState === "DRAINING") {
     return {
       ...allowed,
-      systemNotice: `[hungry-agents] Warning: ${accountId} reached drain watermark (${thresholds.summary}). Complete your current atomic edit, git add/commit or stash cleanly, call checkpoint_handoff (or write ${handoffTarget}), and end your session.`,
+      systemNotice: `[hungry-agents] Warning: ${accountId} reached drain watermark (${thresholds.summary}). Complete your current atomic edit, git add/commit or stash cleanly, call checkpoint_handoff (or write ${handoffTarget}), and end your turn: hungry-agents then moves this session to another account by itself. Do not just stop or ask the user to restart.`,
     };
   }
   if (nextState !== "WRAPPING_UP" || input.category === "self_mcp") return allowed;
@@ -203,7 +205,7 @@ export function buildPostHookNotice(params: {
   const { accountId, handoffTarget, transition, summary } = params;
   switch (transition.nextState) {
     case "DRAINING":
-      return `[hungry-agents] Account ${accountId} is draining (${summary}). Wrap up current step, commit/stash, call checkpoint_handoff (or write ${handoffTarget}), and stop before 90%.`;
+      return `[hungry-agents] Account ${accountId} is draining (${summary}). Wrap up current step, commit/stash, call checkpoint_handoff (or write ${handoffTarget}), and end your turn before 90%: hungry-agents then moves this session to another account by itself.`;
     case "WRAPPING_UP":
       return `[hungry-agents] Account ${accountId} hit fuse watermark (${summary}). Only git status/diff/add/commit/stash and checkpoint_handoff / ${handoffTarget} are permitted (${transition.graceRemaining} calls left). End your turn when done; hungry-agents then moves this session to another account.`;
     case "FUSED":

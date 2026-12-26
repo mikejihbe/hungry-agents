@@ -4,6 +4,9 @@ import { dirname } from "node:path";
 import type { FsStateStore } from "../state/fs-store.js";
 import type { LeaseRecord } from "../types.js";
 
+/** Marks a handoff the shim wrote because the agent left none. */
+export const FALLBACK_HANDOFF_TITLE = "Automatic Quota Fuse Handoff (Zero-Token Fallback)";
+
 function gitOutput(cwd: string, ...args: string[]): string | null {
   try {
     const stdio: ["ignore", "pipe", "ignore"] = ["ignore", "pipe", "ignore"];
@@ -47,9 +50,11 @@ export function writeExplicitHandoff(params: {
   store: FsStateStore;
   lease: LeaseRecord;
   summaryMarkdown: string;
+  /** Move the session when this turn ends, even below the drain watermark. */
+  move?: boolean;
   nowMs?: number;
-}): { handoffPath: string } {
-  const { store, lease, nowMs = Date.now() } = params;
+}): { handoffPath: string; next: string } {
+  const { store, lease, move, nowMs = Date.now() } = params;
   const head = gitOutput(lease.worktree_path, "rev-parse", "--short", "HEAD") ?? "not-a-git-repo";
   const handoffPath = writeHandoff(store, lease, {
     title: "Agent Quota Rollover Handoff",
@@ -63,8 +68,21 @@ export function writeExplicitHandoff(params: {
   store.updateLease(lease.lease_id, (l) => {
     l.handoff_path = handoffPath;
     l.heartbeat_at_ms = nowMs;
+    if (move) l.move_requested = true;
   });
-  return { handoffPath };
+  return { handoffPath, next: afterHandoff(lease, move) };
+}
+
+/** What the agent should do once its handoff is saved. */
+function afterHandoff(lease: LeaseRecord, move = false): string {
+  const restart = "Do not ask the user to restart anything.";
+  if (move) {
+    return `End your turn now; hungry-agents starts a new session, on another account if one is free. ${restart}`;
+  }
+  if (lease.state === "ACTIVE" || lease.state === "EXITED") {
+    return "Saved. This account is not near its limit, so the session stays. Ask to move if you want a new session anyway.";
+  }
+  return `End your turn now; hungry-agents moves this session to another account, unless it is a child that has already reported. ${restart}`;
 }
 
 /**
@@ -81,7 +99,7 @@ export function ensureFallbackHandoffOnExit(
   if (!existsSync(handoffPath) || statSync(handoffPath).mtimeMs < lease.started_at_ms) {
     const lastCommit = gitOutput(lease.worktree_path, "log", "-1", "--oneline") ?? "none";
     handoffPath = writeHandoff(store, lease, {
-      title: "Automatic Quota Fuse Handoff (Zero-Token Fallback)",
+      title: FALLBACK_HANDOFF_TITLE,
       facts: [
         ["Final Lease State", `\`${lease.state}\``],
         ["Generated At", new Date(nowMs).toISOString()],

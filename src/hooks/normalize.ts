@@ -100,7 +100,7 @@ export function parseStdinHookPayload(
     sessionId: firstText(payload, "session_id", "sessionId", "conversationId"),
     ...classifyTool(toolName, toolArgs),
     transcriptPath: firstText(payload, "transcript_path", "transcriptPath")?.trim(),
-    stopContinued: Boolean(payload.continuationActive ?? payload.stopHookActive),
+    stopContinued: Boolean(payload.continuationActive ?? payload.stopHookActive ?? payload.stop_hook_active),
     ...readFailure(payload),
   };
 }

@@ -22,22 +22,32 @@ function workspace() {
   return { ...s, use };
 }
 
+const SPEND_QUOTA = `const dir = process.env.HUNGRY_AGENTS_STATE_DIR + "/quotas/";
+const file = dir + fs.readdirSync(dir).find((f) => f.startsWith("agy"));
+const quota = JSON.parse(fs.readFileSync(file, "utf8"));
+for (const w of Object.values(quota.windows)) w.utilization = 0.99;
+fs.writeFileSync(file, JSON.stringify(quota));`;
+
+const ASK_TO_MOVE = `execFileSync(process.execPath, [${JSON.stringify(resolve("dist/cli.mjs"))},
+  "handoff", "--move", "--summary", "half done"]);`;
+
 /**
- * Runs agy through the shim. This agy runs out of quota, ends its turn through
+ * Runs agy through the shim. This agy runs `beforeStop`, ends its turn through
  * the real Stop hook and then sits there like an idle TUI; claude records its argv.
  */
-function runShim(t: ReturnType<typeof workspace>, prompt: string, env: NodeJS.ProcessEnv = {}) {
+function runShim(
+  t: ReturnType<typeof workspace>,
+  prompt: string,
+  env: NodeJS.ProcessEnv = {},
+  beforeStop = SPEND_QUOTA,
+) {
   const ran = (name: string) => JSON.stringify(join(t.tmp, `${name}-ran`));
   t.fakeCli(
     "agy",
     `#!${process.execPath}
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
-const dir = process.env.HUNGRY_AGENTS_STATE_DIR + "/quotas/";
-const file = dir + fs.readdirSync(dir).find((f) => f.startsWith("agy"));
-const quota = JSON.parse(fs.readFileSync(file, "utf8"));
-for (const w of Object.values(quota.windows)) w.utilization = 0.99;
-fs.writeFileSync(file, JSON.stringify(quota));
+${beforeStop}
 execFileSync(process.execPath, [${JSON.stringify(resolve("dist/hook.mjs"))}, "--harness", "agy", "--event", "Stop"], { input: "{}" });
 fs.writeFileSync(${ran("agy")}, process.env.HUNGRY_AGENTS_LEASE_ID);
 setInterval(() => {}, 1000);
@@ -66,6 +76,14 @@ describe("a session that runs out of quota", () => {
     assert.match(next.argv.at(-1)!, /## Original task\n\nfix the bug[\s\S]*## Handoff/);
     const lease = t.store.getLease(leaseId)!;
     assert.deepEqual([lease.account_id, lease.state], ["claude:default", "EXITED"]);
+  });
+
+  it("moves before that when the agent runs handoff --move", () => {
+    const t = workspace();
+    const { leaseId, next } = runShim(t, "fix the bug", {}, ASK_TO_MOVE);
+    assert.equal(next.lease, leaseId);
+    assert.match(next.argv.at(-1)!, /handed off before its account reached the limit[\s\S]*half done/);
+    assert.equal(t.store.getLease(leaseId)!.move_requested, undefined);
   });
 
   it("tells a parent, and keeps the id its reports and close_child use", () => {

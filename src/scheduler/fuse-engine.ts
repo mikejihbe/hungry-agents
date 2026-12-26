@@ -1,4 +1,5 @@
 import { accountMaxOverageUsd } from "../overage/account.js";
+import { SMOKE_DRAIN_ENV } from "../hooks/canary.js";
 import { attributeOverageTurn } from "../overage/attribution.js";
 import { loadOverageLedger } from "../overage/ledger.js";
 import type { HungryPaths } from "../paths.js";
@@ -107,7 +108,10 @@ export function evaluateHookEvent(
     budgetUsd !== null && quota.inOverageSpendState
       ? computeOverageDollarThresholds(loadOverageLedger(paths, account.id, nowMs).attributed_usd, budgetUsd)
       : computeWindowThresholds(quota.windows, config.defaults);
-  const transition = resolveLeaseStateTransition(lease.state, lease.grace_remaining, thresholds);
+  // Lets the live smoke matrix test handoff without spending a real quota.
+  const forceDrain = process.env[SMOKE_DRAIN_ENV] === "1" && lease.state === "ACTIVE";
+  const state = forceDrain ? "DRAINING" : lease.state;
+  const transition = resolveLeaseStateTransition(state, lease.grace_remaining, thresholds);
 
   const verdict: HookVerdict =
     input.event === "PreToolUse"

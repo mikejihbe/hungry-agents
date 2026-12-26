@@ -29,28 +29,30 @@ export function isQuotaSpent(lease: LeaseRecord): boolean {
   return lease.state === "WRAPPING_UP" || lease.state === "FUSED";
 }
 
-function checkpointed(lease: LeaseRecord): boolean {
-  const path = lease.handoff_path;
-  return (
-    lease.state === "DRAINING" &&
-    path !== null &&
-    existsSync(path) &&
-    statSync(path).mtimeMs >= lease.started_at_ms
-  );
+/**
+ * Whether this account's stint left a handoff. The file counts however it was
+ * written: agents may write it directly instead of calling checkpoint_handoff.
+ */
+export function hasFreshHandoff(lease: LeaseRecord, handoffFile: string): boolean {
+  const path = lease.handoff_path ?? handoffFile;
+  return existsSync(path) && statSync(path).mtimeMs >= lease.started_at_ms;
 }
 
 /** Whether a running harness should be stopped so the session can move. */
-export function isRotationDue(lease: LeaseRecord, nowMs: number): boolean {
+export function isRotationDue(lease: LeaseRecord, nowMs: number, handoffFile: string): boolean {
   const spent = isQuotaSpent(lease);
-  if (!spent && !checkpointed(lease)) return false;
+  const handedOff =
+    lease.move_requested === true ||
+    (lease.state === "DRAINING" && hasFreshHandoff(lease, handoffFile));
+  if (!spent && !handedOff) return false;
   const ended = lease.turn_ended_at_ms;
   if (ended) return nowMs - ended >= SETTLE_MS;
   return spent && nowMs - lease.heartbeat_at_ms >= IDLE_MS;
 }
 
-/** A child that has reported its result has nothing left to carry over. */
+/** A child that has reported, and been given nothing since, has nothing to carry over. */
 export function hasReported(paths: HungryPaths, leaseId: string): boolean {
-  return withAgentsStore(paths, (agents) => agents.hasResultForChild(leaseId));
+  return withAgentsStore(paths, (agents) => agents.hasCurrentResult(leaseId));
 }
 
 export function notifyParent(paths: HungryPaths, leaseId: string, body: string): void {
@@ -133,9 +135,12 @@ export function rotationPrompt(
   task: SessionTask,
   handoffPath: string | null,
   transcriptPath: string | null,
+  spent: boolean,
 ): string {
   const parts = [
-    "Continue this task. The session ran out of quota on its previous account and has been moved to this one.",
+    spent
+      ? "Continue this task. The session ran out of quota on its previous account and has been moved to this one."
+      : "Continue this task. The session handed off before its account reached the limit, and this is the new session. Any request to rotate or move has been carried out: do not move again unless asked anew. If the handoff says nothing is left to do, say so and wait.",
   ];
   const original = task.args[task.promptAt];
   if (original) parts.push(`## Original task\n\n${original}`);
@@ -172,6 +177,31 @@ export function exportTranscript(
   } catch {
     return null;
   }
+}
+
+/**
+ * Where a move the agent asked for goes: another free account if there is one,
+ * otherwise a new session on the same one. It never waits, since the account
+ * it is on still works.
+ */
+export function pickRequestedMove(
+  candidates: CandidateEvaluation[],
+  current: LeaseRecord,
+  held: Map<string, number>,
+  nowMs: number = Date.now(),
+): CandidateEvaluation | null {
+  const others = candidates.filter(
+    (c) =>
+      c.eligible &&
+      c.account_id !== current.account_id &&
+      (held.get(c.account_id) ?? 0) <= nowMs,
+  );
+  return (
+    others.find((c) => c.cli === current.cli) ??
+    others[0] ??
+    candidates.find((c) => c.account_id === current.account_id) ??
+    null
+  );
 }
 
 export function heldAccounts(lease: LeaseRecord): Map<string, number> {
@@ -218,6 +248,8 @@ export function moveLease(
     l.handoff_path = null;
     l.between_accounts = false;
     delete l.turn_ended_at_ms;
+    delete l.move_requested;
+    delete l.handoff_nudged;
     delete l.notified_state;
     delete l.harness_session_id;
   });

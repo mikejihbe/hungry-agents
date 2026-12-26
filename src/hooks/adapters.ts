@@ -36,9 +36,10 @@ type Renderer = (event: NormalizedHookInput["event"], verdict: HookVerdict) => H
 const RENDERERS: Record<HookHarness, Renderer> = {
   // Claude reads injected text only from hookSpecificOutput. On Stop it would
   // also force another turn, so nothing is sent there.
-  claude(event, { allow, reason, systemNotice }) {
+  claude(event, { allow, reason, systemNotice, continueWith }) {
     const preTool = event === "PreToolUse";
     if (preTool && !allow) return { ...SILENT, exitCode: 2, stderr: (reason ?? DEFAULT_BLOCK_REASON) + "\n" };
+    if (event === "Stop" && continueWith) return reply({ decision: "block", reason: continueWith });
     if (!systemNotice || event === "Stop" || event === "StopFailure") return SILENT;
     return reply({
       hookSpecificOutput: {
@@ -68,8 +69,8 @@ const RENDERERS: Record<HookHarness, Renderer> = {
     return note && event !== "StopFailure" ? reply(note) : SILENT;
   },
 
-  opencode(event, { allow, reason, systemNotice }) {
-    return reply({ allow, reason, notice: event === "StopFailure" ? undefined : systemNotice });
+  opencode(event, { allow, reason, systemNotice, continueWith }) {
+    return reply({ allow, reason, notice: event === "StopFailure" ? undefined : systemNotice, continueWith });
   },
 };
 

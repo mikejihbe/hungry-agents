@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runDoctor } from "../cli/doctor.js";
 import { createEmptyConfig, loadConfig } from "../config/schema.js";
-import { CANARY_ENV } from "../hooks/canary.js";
+import { CANARY_ENV, SMOKE_DRAIN_ENV } from "../hooks/canary.js";
 import { runSpawn } from "../orchestration/spawn.js";
 import { listTerminalBackends, resolveSpawnTerminalBackend } from "../orchestration/terminal-backends/registry.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
@@ -25,7 +25,13 @@ import {
 } from "../types.js";
 import type { ChildIntrospectionBundle } from "./child-introspect.js";
 import { checkMcpRendering, startMcpProbe } from "./mcp.js";
-import { buildMatrixSpawnPrompt, validatePostSpawn } from "./post-spawn-validate.js";
+import {
+  buildHandoffSpawnPrompt,
+  buildMatrixSpawnPrompt,
+  HANDOFF_CASES,
+  validateHandoff,
+  validatePostSpawn,
+} from "./post-spawn-validate.js";
 import { checksAbout, errorText, type SmokeCheck, type SmokeReport, type SmokeRunOptions } from "./types.js";
 
 const globalCheck = checksAbout("global");
@@ -233,12 +239,12 @@ async function spawnAndCheck(
     const request = {
       tier: (options.tier ?? "medium") as CapabilityTier,
       cli: harness,
-      prompt: buildMatrixSpawnPrompt(harness, backend),
       parent_lease_id: parentLeaseId,
       terminal_backend: backend,
       detach: true,
     };
-    const spawned = await withEnv(childEnv, () => runSpawn(request, paths));
+    const prompt = buildMatrixSpawnPrompt(harness, backend);
+    const spawned = await withEnv(childEnv, () => runSpawn({ ...request, prompt }, paths));
     const { ok, child_lease_id, spawn_id, terminal_backend } = spawned;
     checks.push(
       check(
@@ -264,6 +270,17 @@ async function spawnAndCheck(
         })),
       );
       if (mcp && ok) checks.push(await mcp.check(harness, backend));
+    }
+    if (options.validateSpawn && backend === "hooks_only" && harness !== "cursor") {
+      const { spawnTimeoutMs, spawnPollMs } = options;
+      for (const scenario of HANDOFF_CASES) {
+        const prompt = buildHandoffSpawnPrompt(harness, scenario);
+        const child = await withEnv({ ...childEnv, [SMOKE_DRAIN_ENV]: "1" }, () =>
+          runSpawn({ ...request, prompt }, paths),
+        );
+        const id = child.child_lease_id ?? "";
+        checks.push(await validateHandoff(paths, harness, scenario, id, spawnTimeoutMs, spawnPollMs));
+      }
     }
   } catch (err) {
     const hint = String(err).includes("EPERM") ? "Sandbox blocked config — run smoke unsandboxed." : undefined;

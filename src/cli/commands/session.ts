@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { delimiter, join } from "node:path";
 import { resolveResumeParent } from "../../orchestration/attach.js";
+import { writeExplicitHandoff } from "../../handoff/fallback.js";
 import { type HungryPaths, normalizePathForComparison } from "../../paths.js";
 import { selectAccount } from "../../scheduler/engine.js";
 import { ensureFreshProbesForRouting } from "../../scheduler/probe-refresh.js";
@@ -278,6 +279,32 @@ export const SESSION_COMMANDS: Record<string, Command> = {
       );
       if (values.json) sayJson(res);
       if (!res.ok) process.exitCode = 1;
+    },
+  }),
+
+  handoff: command({
+    summary: "Hand this session off to another account",
+    usage: ["handoff --summary <markdown> [--move]"],
+    options: {
+      summary: option("<markdown>", "What is done, what is left and the exact next step"),
+      move: flag("Start a new session when this turn ends, on another account if one is free"),
+    },
+    notes: ["Run inside a managed session. A session near its limit moves without --move."],
+    examples: [
+      'handoff --summary "Tests pass; next: open the PR"',
+      'handoff --move --summary "Want a fresh account for the migration"',
+    ],
+    run({ store, values }) {
+      const summaryMarkdown = values.summary?.trim();
+      if (!summaryMarkdown) throw new Error('Say what is left to do: hungry-agents handoff --summary "…"');
+      const lease = store.getLease(process.env.HUNGRY_AGENTS_LEASE_ID ?? "");
+      if (!lease) {
+        throw new Error(
+          "Not inside a managed session. Start one with `hungry-agents open`, or see `hungry-agents handoffs`.",
+        );
+      }
+      const { handoffPath, next } = writeExplicitHandoff({ store, lease, summaryMarkdown, move: values.move });
+      say(`${handoffPath}\n${next}`);
     },
   }),
 

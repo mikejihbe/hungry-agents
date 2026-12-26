@@ -230,7 +230,7 @@ describe("Harness over-quota detection & quota state updates across claude, grok
       assert.equal(s.store.getWindowQuote(accountId, windowId)?.utilization, 1, accountId);
       const fused = s.store.getLease(lease.lease_id)!;
       assert.equal(fused.state, "FUSED", accountId);
-      assert.equal(isRotationDue(fused, Date.now() + 4_000), true, accountId);
+      assert.equal(isRotationDue(fused, Date.now() + 4_000, "/nonexistent"), true, accountId);
     }
 
     // The message named the 7-day limit, so the 5h window is left alone.

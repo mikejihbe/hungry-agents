@@ -36,6 +36,7 @@ interface HookReply {
   allow: boolean;
   reason?: string;
   notice?: string;
+  continueWith?: string;
 }
 
 const HOOK_SCRIPT = fileURLToPath(new URL("./hook.mjs", import.meta.url));
@@ -139,11 +140,18 @@ async function setup(ctx: OpenCodeContext): Promise<void> {
     const sessionError =
       snap?.error ?? snap?.data?.error ?? snap?.status?.error;
     // Tells the shim the turn is over, so a spent session can move.
-    await runHook("Stop", {
+    const stop = await runHook("Stop", {
       sessionID,
       cwd: process.cwd(),
       ...(sessionError ? { error: sessionError } : {}),
     });
+    if (stop.continueWith) {
+      await ctx.session.synthetic({
+        sessionID,
+        text: stop.continueWith,
+        description: "hungry-agents",
+      });
+    }
     // Exit 2 carries a child's report on stderr; a second watcher exits at once.
     const wake = runHookScript("MailWatch", {}, undefined)
       .then(async (out) => {
