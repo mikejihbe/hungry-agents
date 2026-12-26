@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, chmodSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ensurePrivateSocketDir, supervisorSocketPath } from "../src/orchestration/supervisor-ipc.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { resolveHungryPaths } from "../src/paths.js";
@@ -109,4 +110,17 @@ test("supervisor IPC ping and PTY nudge", async () => {
     clearSupervisorPid(paths, root);
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+test("a long state path still gets a socket that fits, and a shared directory is refused", { skip: process.platform === "win32" }, () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ha-sup-long-"));
+  const paths = makePaths(join(tmp, "a".repeat(80)));
+  const sock = supervisorSocketPath(paths, "fb5e66f0-6d47-45d7-9ce6-7ee66cf33be0");
+  assert.ok(Buffer.byteLength(sock) <= 103, sock);
+  assert.equal(sock, supervisorSocketPath(paths, "fb5e66f0-6d47-45d7-9ce6-7ee66cf33be0"));
+  assert.notEqual(sock, supervisorSocketPath(paths, "another-root"));
+
+  const open = join(tmp, "open");
+  mkdirSync(open);
+  chmodSync(open, 0o777);
+  assert.throws(() => ensurePrivateSocketDir(open), /Unsafe supervisor socket directory/);
 });

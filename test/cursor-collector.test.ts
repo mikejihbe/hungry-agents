@@ -93,9 +93,9 @@ describe("Cursor dashboard collector", () => {
       assert.equal(requestedAuth, "Bearer fake-jwt");
 
       const byId = new Map(res.readings.map((r) => [r.window_id, r]));
-      assert.equal(byId.get("billing-cycle")?.utilization, 79.988);
-      assert.equal(byId.get("billing-cycle-auto")?.utilization, 75.9);
-      assert.equal(byId.get("billing-cycle-api")?.utilization, 100);
+      assert.equal(byId.get("billing-cycle")?.utilization, 0.79988);
+      assert.equal(byId.get("billing-cycle-auto")?.utilization, 0.759);
+      assert.equal(byId.get("billing-cycle-api")?.utilization, 1);
       for (const reading of res.readings) {
         assert.equal(reading.resets_at_ms, 1797437793000);
       }
