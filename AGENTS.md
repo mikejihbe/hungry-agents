@@ -55,7 +55,7 @@ This is software that anyone can install. Never build around one person's setup.
 
 ## Keep the code small
 
-A cleanup in December 2026 removed a third of `src` and half of `test` with every
+A cleanup in December 2026 removed a third of `src` and 40% of `test` with every
 feature intact. These are the habits that had let it grow.
 
 - **One home per fact.** What differs between harnesses is a row in a table keyed
