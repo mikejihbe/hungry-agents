@@ -220,6 +220,19 @@ hungry-agents which claude --tier high
 hungry-agents probe --debug
 ```
 
+## Shared MCP servers
+
+`claude mcp add` and its equivalents write to one harness and one account. Add a server here instead and every session on claude, agy, grok and opencode gets it at launch:
+
+```bash
+hungry-agents mcp add linear --url https://mcp.linear.app/mcp
+hungry-agents mcp list
+hungry-agents mcp status   # what each account gets, and what hides what
+hungry-agents mcp remove linear
+```
+
+Servers are kept in `mcp.json` in the hungry-agents config directory, readable only by you. Restart running sessions to pick up a change. A remote server that uses OAuth may ask you to sign in once per account. The shims remind you of this after a native `mcp add`, if they come first on your `PATH`.
+
 ## Inspect state or uninstall
 
 Configuration and runtime state live in plain files you can inspect with `cat` or `jq`:

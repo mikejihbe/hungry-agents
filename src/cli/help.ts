@@ -40,6 +40,9 @@ CLI Policy & Window Configuration:
   account model <account> --tier <max|high|medium|low> [--model <id>] [--effort <lvl>]
                           [--role primary|overflow] [--turn-cost <pct>] [--windows a,b] [--rm]
 
+MCP Servers (shared by every harness):
+  mcp add <name> (--url <url> | -- <command...>) | mcp list | mcp status | mcp remove <name>
+
 Telemetry, Scheduling & Debugging:
   status | list [--json] [--cached] [--color|--no-color]
                                          Live probe by default (--cached: stored meters only); utilization & leases

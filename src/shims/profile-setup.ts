@@ -32,7 +32,17 @@ import { AccountSpec, LeaseRecord, ModelTierSpec } from "../types.js";
 import {
   buildAgySessionSettings,
   ensureAgyProfileIntegration,
+  resolveAgyMcpConfigPath,
 } from "./agy-hooks.js";
+import {
+  agyManagedPath,
+  launchMcp,
+  openCodeConfigContent,
+  SharedMcpServers,
+  syncAgyMcp,
+  syncGrokMcp,
+  writeClaudeMcpConfig,
+} from "../mcp/shared.js";
 
 const OPENCODE_SUBCOMMANDS = new Set([
   "upgrade", "update", "uninstall", "acp", "api", "debug", "auth", "mcp",
@@ -270,6 +280,14 @@ export function prepareSessionLaunchConfig(params: {
 
   let userArgv = [...params.userArgv];
 
+  // A broken shared file must not stop a session from starting.
+  let sharedMcp: SharedMcpServers | null = null;
+  try {
+    sharedMcp = launchMcp(params.paths, env);
+  } catch (err) {
+    process.stderr.write(`[hungry-agents] ${(err as Error).message}\n`);
+  }
+
   // An imported transcript lives outside the worktree; let claude read that one file.
   const importFile = env.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE?.trim();
   const importReadRule = importFile ? `,Read(/${importFile})` : "";
@@ -277,6 +295,9 @@ export function prepareSessionLaunchConfig(params: {
   if (cli === "claude") {
     env.CLAUDE_CONFIG_DIR = params.account.env.CLAUDE_CONFIG_DIR ?? profileDir;
     injectedArgs.push("--plugin-dir", artifacts.claudePluginDir);
+    const mcpFile = sharedMcp && writeClaudeMcpConfig(sharedMcp, env.CLAUDE_CONFIG_DIR!);
+    // One token: `--mcp-config <files...>` would swallow a following prompt.
+    if (mcpFile) injectedArgs.push(`--mcp-config=${mcpFile}`);
     if (!argvHasFlag(userArgv, ["--allowedTools", "--allowed-tools"])) {
       // Use `--allowedTools=...` single-token syntax so Commander variadic `<tools...>` never consumes positional `[prompt]`.
       injectedArgs.push(
@@ -308,6 +329,7 @@ export function prepareSessionLaunchConfig(params: {
       params.account.env.GROK_AUTH_PATH ?? join(grokHome, "auth.json");
     mkdirSync(grokHome, { recursive: true, mode: 0o700 });
     ensureGrokProfileHooks(grokHome, bundles);
+    if (sharedMcp) syncGrokMcp(sharedMcp, grokHome);
     env.CLAUDE_CONFIG_DIR =
       params.account.env.CLAUDE_CONFIG_DIR ?? artifacts.grokCompatConfigDir;
     if (!argvHasFlag(userArgv, ["--leader-socket"])) {
@@ -347,6 +369,9 @@ export function prepareSessionLaunchConfig(params: {
     if (rules) injectedArgs.push(`--rules=${rules}`);
   } else if (cli === "agy") {
     ensureAgyProfileIntegration(env, bundles);
+    if (sharedMcp) {
+      syncAgyMcp(sharedMcp, resolveAgyMcpConfigPath(env), agyManagedPath(params.paths));
+    }
     if (!argvHasFlag(userArgv, ["--settings"])) {
       injectedArgs.push("--settings", buildAgySessionSettings(env));
     }
@@ -397,6 +422,10 @@ export function prepareSessionLaunchConfig(params: {
       !argvHasFlag(userArgv, ["--model", "-m"])
     ) {
       userArgv = ["run", "--model", params.modelSpec.model, ...userArgv.slice(1)];
+    }
+    if (sharedMcp) {
+      const content = openCodeConfigContent(sharedMcp, env.OPENCODE_CONFIG_CONTENT);
+      if (content) env.OPENCODE_CONFIG_CONTENT = content;
     }
     env.HUNGRY_AGENTS_NODE = process.execPath;
     env.HUNGRY_AGENTS_OPENCODE_MODE = userArgv[0] === "run" ? "run" : "tui";
