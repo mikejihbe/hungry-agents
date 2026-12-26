@@ -1,3 +1,4 @@
+import { hasFreshHandoff, hasReported } from "../session/rotation.js";
 import { loadConfig } from "../config/schema.js";
 import { HungryPaths, resolveHungryPaths } from "../paths.js";
 import { drainAgentsForHook } from "../orchestration/hook-drain.js";
@@ -17,6 +18,28 @@ export interface ManagedHookPipelineInput {
   store?: FsStateStore;
   paths?: HungryPaths;
   harness?: string;
+}
+
+/**
+ * An agent that stops on a draining account without a handoff would sit at an
+ * idle prompt until its quota ran out. Sends it back once to write one.
+ */
+function handoffNudge(
+  store: FsStateStore,
+  leaseId: string,
+  paths: HungryPaths,
+): string | null {
+  const lease = store.getLease(leaseId);
+  if (!lease || lease.state !== "DRAINING" || lease.handoff_nudged) return null;
+  if (hasFreshHandoff(lease, store.handoffFilePath(leaseId))) return null;
+  if (hasReported(paths, leaseId)) return null;
+  store.updateLease(leaseId, (l) => {
+    l.handoff_nudged = true;
+  });
+  const child = lease.parent_lease_id
+    ? "If your assigned task is finished, post the result to your parent instead (post_to_parent); you need no handoff. Otherwise: "
+    : "";
+  return `[hungry-agents] ${lease.account_id} is close to its quota limit. ${child}Before you stop, record a handoff with checkpoint_handoff (or \`hungry-agents handoff --summary "…"\`), covering what is done and what is left, then end your turn. The session moves to another account by itself.`;
 }
 
 /**
@@ -64,6 +87,11 @@ function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
 
   if (normalized.event === "StopFailure") {
     return verdict;
+  }
+
+  if (normalized.event === "Stop" && normalized.stopContinued !== true) {
+    const nudge = handoffNudge(store, params.leaseId, paths);
+    if (nudge) return { ...verdict, continueWith: nudge };
   }
 
   // agy and grok take Stop output only as a reason to keep going.

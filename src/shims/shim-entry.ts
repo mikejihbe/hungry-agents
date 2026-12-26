@@ -16,6 +16,7 @@ import {
   heldAccounts,
   isQuotaSpent,
   isRotationDue,
+  pickRequestedMove,
   leaveAccount,
   moveLease,
   notifyParent,
@@ -356,10 +357,11 @@ async function runShim(): Promise<void> {
       let killTimer: NodeJS.Timeout | undefined;
       const watch = setInterval(() => {
         const current = store.getLease(lease.lease_id);
-        if (stopped || !current || !isRotationDue(current, Date.now())) return;
+        const handoffFile = store.handoffFilePath(lease.lease_id);
+        if (stopped || !current || !isRotationDue(current, Date.now(), handoffFile)) return;
         // A headless run ends by itself when its turn does; only unstick it.
         if (headless && current.turn_ended_at_ms) return;
-        if (hasReported(paths, lease.lease_id)) return;
+        if (!current.move_requested && hasReported(paths, lease.lease_id)) return;
         stopped = true;
         running.kill("SIGTERM");
         killTimer = setTimeout(() => running.kill("SIGKILL"), KILL_AFTER_MS);
@@ -395,8 +397,8 @@ async function runShim(): Promise<void> {
     const latest = store.getLease(lease.lease_id) ?? lease;
     const move =
       !stoppedBySignal &&
-      (stopped || isQuotaSpent(latest)) &&
-      !hasReported(paths, lease.lease_id);
+      (stopped || isQuotaSpent(latest) || (task.headless && latest.move_requested)) &&
+      (latest.move_requested === true || !hasReported(paths, lease.lease_id));
     ensureFallbackHandoffOnExit(store, latest);
 
     const finish = (exitCode: number): never => {
@@ -412,14 +414,18 @@ async function runShim(): Promise<void> {
 
     const transcript = exportTranscript(config, paths, latest);
     const handoffPath = store.handoffFilePath(lease.lease_id);
-    const prompt = rotationPrompt(task, handoffPath, transcript);
+    const prompt = rotationPrompt(task, handoffPath, transcript, isQuotaSpent(latest));
     const left = leaveAccount(store, lease.lease_id) ?? latest;
-    log(`"${left.account_id}" is out of quota; moving this session to another account.`);
+    log(`Handing off from "${left.account_id}"; moving this session to another account.`);
 
     let found: ReturnType<typeof resolveUpstreamBinary> = null;
-    const { candidate } = await waitForAccount({
+    const route = () => routeWorkForTier(config, store, paths, { tier, emitScope: false });
+    const requested = latest.move_requested === true && !isQuotaSpent(latest);
+    const candidate = requested
+      ? pickRequestedMove((await route()).candidates, left, heldAccounts(left))
+      : (await waitForAccount({
       config,
-      route: () => routeWorkForTier(config, store, paths, { tier, emitScope: false }),
+      route,
       pick: (eligible) => eligible.find((c) => c.cli === left.cli),
       heldUntil: heldAccounts(left),
       log,
@@ -429,7 +435,7 @@ async function runShim(): Promise<void> {
           lease.lease_id,
           `Out of quota and waiting; next check at ${new Date(recovery.atMs).toISOString()}. Not finished and not hung.`,
         ),
-    });
+    })).candidate;
     if (candidate) {
       found = resolveUpstreamBinary(HARNESS_BINARY_NAMES[candidate.cli], paths.shimsDir);
     }
@@ -443,7 +449,7 @@ async function runShim(): Promise<void> {
     chosenAccount = config.accounts.find((a) => a.id === candidate!.account_id)!;
     chosenModelSpec = candidate!.model_spec;
     moveLease(store, lease.lease_id, candidate!, config.defaults.wrap_up_grace_calls);
-    notifyParent(paths, lease.lease_id, `Moved to ${chosenAccount.id} after running out of quota.`);
+    notifyParent(paths, lease.lease_id, `Moved to ${chosenAccount.id}.`);
     binary = found!;
     argv = rotatedArgs(task, candidate!.cli, prompt);
     if (transcript) cleanEnvBase.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE = transcript;

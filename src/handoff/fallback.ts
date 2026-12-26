@@ -25,8 +25,10 @@ export function writeExplicitHandoff(params: {
   store: FsStateStore;
   lease: LeaseRecord;
   summaryMarkdown: string;
+  /** Move the session when this turn ends, even below the drain watermark. */
+  move?: boolean;
   nowMs?: number;
-}): { handoffPath: string } {
+}): { handoffPath: string; next: string } {
   const now = params.nowMs ?? Date.now();
   const handoffPath = params.store.handoffFilePath(params.lease.lease_id);
   mkdirSync(dirname(handoffPath), { recursive: true });
@@ -64,8 +66,17 @@ ${gitStatus && gitStatus.length > 0 ? gitStatus : "(clean working tree)"}
   params.store.updateLease(params.lease.lease_id, (l) => {
     l.handoff_path = handoffPath;
     l.heartbeat_at_ms = now;
+    if (params.move) l.move_requested = true;
   });
-  return { handoffPath };
+  const restart = "Do not ask the user to restart anything.";
+  return {
+    handoffPath,
+    next: params.move
+      ? `End your turn now; hungry-agents starts a new session, on another account if one is free. ${restart}`
+      : ["ACTIVE", "EXITED"].includes(params.lease.state)
+        ? "Saved. This account is not near its limit, so the session stays. Ask to move if you want a new session anyway."
+        : `End your turn now; hungry-agents moves this session to another account, unless it is a child that has already reported. ${restart}`,
+  };
 }
 
 /**

@@ -69,6 +69,7 @@ export function renderHookOutcome(
       allow: verdict.allow,
       reason: verdict.reason,
       notice: verdict.systemNotice,
+      continueWith: verdict.continueWith,
     });
   }
 
@@ -88,6 +89,9 @@ export function renderHookOutcome(
           additionalContext: verdict.systemNotice,
         },
       });
+    }
+    if (input.event === "Stop" && verdict.continueWith) {
+      return jsonOutcome({ decision: "block", reason: verdict.continueWith });
     }
     // Claude reads injected text only from hookSpecificOutput. On Stop it would
     // also force another turn, so nothing is sent there.

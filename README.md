@@ -87,6 +87,8 @@ Every launch runs through three checks:
   - **85% to 90% (`DRAINING`):** A hook warns the agent to finish its current atomic edit, commit or stash, write its handoff note, and stop.
   - **At 90% (`WRAPPING_UP`, 4 calls max):** Source edits, builds, test runners, and subagents are blocked. Only `git status/diff/log/add/restore/stash/commit` and writing the session's dedicated handoff file (`~/.local/state/hungry-agents/handoffs/<lease-id>.md`) are permitted, preventing uncommitted litter while capping final token burn below `100%`.
 
+A session does not have to reach the fuse to move. Once draining, recording a handoff (`checkpoint_handoff`, `hungry-agents handoff --summary "…"`, or writing the file) moves it when the turn ends, and an agent that stops without one is sent back once to write it. A child that has posted its result is left alone until its parent sends it more work. Telling the agent "rotate to a new session" does it too: it runs `hungry-agents handoff --move` (or `move` on the tool), which works on any managed session at any time, taking another account if one is free.
+
 When a session reaches the fuse, the wrapper around it saves a handoff, stops the harness and starts an eligible account on any harness in the same terminal. The session keeps its lease id, so its parent and children still reach it. If no account has quota, it sleeps and says when it will check again (`no quota available, checking again in 5h12m at 10:56PM PDT when claude:personal regains quota`). `resume-session`, `resume` and `dispatch` wait the same way.
 
 ## Scheduling tags (work vs personal)

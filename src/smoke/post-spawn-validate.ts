@@ -471,3 +471,56 @@ export async function validatePostSpawn(
 
   return checks;
 }
+export type HandoffCase = "unfinished" | "finished";
+
+export function buildHandoffSpawnPrompt(
+  harness: HarnessId,
+  scenario: HandoffCase,
+): string {
+  const marker = smokeMarker(harness);
+  return scenario === "unfinished"
+    ? `SMOKE handoff ${harness}. This is step 1 of a 2-step task; step 2 has not been given to you yet, so do not report a result. Print exactly ${marker} and end your turn. Follow any hungry-agents note you are then given.`
+    : `SMOKE handoff ${harness}. Your whole task: report completion via MCP post_to_parent (kind="result", outcome="succeeded", body="${marker}") or shell: hungry-agents agents post --kind result --outcome succeeded --body "${marker}". Then finish.`;
+}
+
+/**
+ * A draining child that stops with work left must be sent back to hand off; one
+ * that has reported its result must be left alone.
+ */
+export async function validateHandoff(
+  paths: HungryPaths,
+  harness: HarnessId,
+  scenario: HandoffCase,
+  childLeaseId: string,
+  timeoutMs = 180_000,
+  pollMs = 2_500,
+): Promise<SmokeCheck> {
+  const store = new FsStateStore(paths);
+  const deadline = Date.now() + timeoutMs;
+  while (store.getLease(childLeaseId)?.state !== "EXITED" && Date.now() < deadline) {
+    await delay(pollMs);
+  }
+  const lease = store.getLease(childLeaseId);
+  const exited = lease?.state === "EXITED";
+  const file = store.handoffFilePath(childLeaseId);
+  // The shim writes its own file on exit; only the agent's counts.
+  const wrote =
+    existsSync(file) &&
+    !readFileSync(file, "utf8").startsWith("# Automatic Quota Fuse Handoff");
+  const agents = openAgentsStore(paths);
+  const reported = agents.hasResultForChild(childLeaseId);
+  agents.close();
+  const nudged = lease?.handoff_nudged === true;
+  const ok =
+    exited && (scenario === "unfinished" ? nudged && wrote : reported && !nudged);
+  return {
+    id: `matrix:${harness}:hooks_only:handoff_${scenario}`,
+    harness,
+    backend: "hooks_only",
+    severity: ok ? "pass" : "fail",
+    detail: `exited=${exited} sent_back=${nudged} handoff_written=${wrote} result_posted=${reported}`,
+    hint: ok
+      ? undefined
+      : "Check that the harness ran our Stop hook and continued the turn when asked.",
+  };
+}

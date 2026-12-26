@@ -17,3 +17,6 @@ export function canaryNote(
   const seed = env[CANARY_ENV]?.trim();
   return seed ? `[hungry-agents] Smoke canary: ${canaryCode(seed, channel)}` : null;
 }
+
+/** Set by the smoke matrix to have a child's lease treated as draining. */
+export const SMOKE_DRAIN_ENV = "HUNGRY_AGENTS_SMOKE_DRAIN";

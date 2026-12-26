@@ -45,7 +45,7 @@ export const MCP_TOOLS = [
   {
     name: "checkpoint_handoff",
     description:
-      "Write this session's dedicated per-lease handoff file with a structured summary of completed work, open diffs, and next steps before stopping due to quota limits.",
+      "Hand this session off: save a summary of completed work, open diffs and next steps. Once your turn ends, a session near its quota limit moves to another account on its own. Call this rather than telling the user you have to stop. When the user asks to rotate, move or switch to a new session or account, call it with move=true and end your turn.",
     inputSchema: {
       type: "object",
       properties: {
@@ -53,6 +53,11 @@ export const MCP_TOOLS = [
           type: "string",
           description:
             "Concise markdown summary covering goal, completed changes, test status, and exact next step for the incoming agent.",
+        },
+        move: {
+          type: "boolean",
+          description:
+            "Start a new session when this turn ends, even if this account is not near its limit.",
         },
       },
       required: ["summary_markdown"],
@@ -198,11 +203,13 @@ export async function handleMcpToolCall(
       store,
       lease,
       summaryMarkdown: summary,
+      move: args.move === true,
     });
     return {
       ok: true,
       lease_id: lease.lease_id,
       handoff_path: res.handoffPath,
+      next: res.next,
     };
   }
 
