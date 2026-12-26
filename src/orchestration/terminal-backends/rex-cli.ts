@@ -1,5 +1,7 @@
-import { existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import { HungryPaths } from "../../paths.js";
 import { resolveUpstreamBinary } from "../../shims/resolve-binary.js";
 
@@ -202,17 +204,26 @@ export function listRexSessionBlocks(
   }
 }
 
-export function buildRexEnvFlags(env: NodeJS.ProcessEnv): string[] {
-  const flags: string[] = [];
+/** The part of our environment a child in a new block needs. */
+export function rexChildEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined || value === "") continue;
     const allowed =
       REX_PASSTHROUGH_ENV_KEYS.has(key) ||
       REX_PASSTHROUGH_ENV_PREFIXES.some((p) => key.startsWith(p));
-    if (!allowed) continue;
-    flags.push("--env", `${key}=${value}`);
+    if (allowed) out[key] = value;
   }
-  return flags;
+  return out;
+}
+
+/** Writes the child's environment where only this user can read it, for `rex-launch`. */
+export function writeRexEnvFile(paths: HungryPaths, env: NodeJS.ProcessEnv): string {
+  const dir = join(paths.stateDir, "rex-env");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, `${randomUUID()}.json`);
+  writeFileSync(file, JSON.stringify(rexChildEnv(env)), { mode: 0o600, flag: "wx" });
+  return file;
 }
 
 export function rexSessionTarget(env: NodeJS.ProcessEnv): string | undefined {
