@@ -1,13 +1,15 @@
 import { HungryPaths, resolveHungryPaths } from "../../paths.js";
 import {
-  buildRexEnvFlags,
   execRex,
   listRexSessionBlocks,
   parseRexCreationJson,
   rexServerReachable,
   rexServerTarget,
   rexSessionTarget,
+  writeRexEnvFile,
 } from "./rex-cli.js";
+import { rmSync } from "node:fs";
+import { resolveDistBundlePaths } from "../../shims/harness-artifacts.js";
 import {
   TerminalBackend,
   TerminalNudgeInput,
@@ -169,6 +171,8 @@ export function spawnChildInRex(
     candidates.find((id) => Boolean(id) && liveWindowIds.has(id)) ?? null;
   const anchorWindowId = matchedCandidate ?? parentWindowId;
 
+  const envFile = writeRexEnvFile(paths, input.env);
+  const { nodeExecPath, rexLaunchMjs } = resolveDistBundlePaths();
   const rexArgs = [
     ...server,
     "run",
@@ -181,14 +185,17 @@ export function spawnChildInRex(
     ...(session ? ["-s", session] : []),
     "--label",
     label,
-    ...buildRexEnvFlags(input.env),
     "--",
+    nodeExecPath,
+    rexLaunchMjs,
+    envFile,
     ...input.argv,
   ];
 
   const res = execRex(paths, rexArgs, { env: input.env });
   const creation = parseRexCreationJson(res.stdout);
   if (res.status !== 0 || !creation) {
+    rmSync(envFile, { force: true });
     const msg =
       res.stderr.trim() ||
       res.stdout.trim() ||
