@@ -68,12 +68,14 @@ ${gitStatus && gitStatus.length > 0 ? gitStatus : "(clean working tree)"}
     l.heartbeat_at_ms = now;
     if (params.move) l.move_requested = true;
   });
-  const moving = params.move || !["ACTIVE", "EXITED"].includes(params.lease.state);
+  const restart = "Do not ask the user to restart anything.";
   return {
     handoffPath,
-    next: moving
-      ? "End your turn now; hungry-agents moves this session to another account. Do not ask the user to restart anything."
-      : "Saved. This account is not near its limit, so the session stays. Ask to move if you want another account anyway.",
+    next: params.move
+      ? `End your turn now; hungry-agents starts a new session, on another account if one is free. ${restart}`
+      : ["ACTIVE", "EXITED"].includes(params.lease.state)
+        ? "Saved. This account is not near its limit, so the session stays. Ask to move if you want a new session anyway."
+        : `End your turn now; hungry-agents moves this session to another account, unless it is a child that has already reported. ${restart}`,
   };
 }
 

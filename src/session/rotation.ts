@@ -51,11 +51,11 @@ export function isRotationDue(
   return spent && nowMs - lease.heartbeat_at_ms >= IDLE_MS;
 }
 
-/** A child that has reported its result has nothing left to carry over. */
+/** A child that has reported, and been given nothing since, has nothing to carry over. */
 export function hasReported(paths: HungryPaths, leaseId: string): boolean {
   const agents = openAgentsStore(paths);
   try {
-    return agents.hasResultForChild(leaseId);
+    return agents.hasCurrentResult(leaseId);
   } finally {
     agents.close();
   }
@@ -153,7 +153,7 @@ export function rotationPrompt(
   const parts = [
     spent
       ? "Continue this task. The session ran out of quota on its previous account and has been moved to this one."
-      : "Continue this task. The session handed off before its previous account reached the limit and has been moved to this one. If the handoff says nothing is left to do, say so and wait.",
+      : "Continue this task. The session handed off before its account reached the limit, and this is the new session. Any request to rotate or move has been carried out: do not move again unless asked anew. If the handoff says nothing is left to do, say so and wait.",
   ];
   const original = task.args[task.promptAt];
   if (original) parts.push(`## Original task\n\n${original}`);
@@ -190,6 +190,31 @@ export function exportTranscript(
   } catch {
     return null;
   }
+}
+
+/**
+ * Where a move the agent asked for goes: another free account if there is one,
+ * otherwise a new session on the same one. It never waits, since the account
+ * it is on still works.
+ */
+export function pickRequestedMove(
+  candidates: CandidateEvaluation[],
+  current: LeaseRecord,
+  held: Map<string, number>,
+  nowMs: number = Date.now(),
+): CandidateEvaluation | null {
+  const others = candidates.filter(
+    (c) =>
+      c.eligible &&
+      c.account_id !== current.account_id &&
+      (held.get(c.account_id) ?? 0) <= nowMs,
+  );
+  return (
+    others.find((c) => c.cli === current.cli) ??
+    others[0] ??
+    candidates.find((c) => c.account_id === current.account_id) ??
+    null
+  );
 }
 
 export function heldAccounts(lease: LeaseRecord): Map<string, number> {

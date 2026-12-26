@@ -9,7 +9,7 @@ import { openAgentsStore } from "../src/orchestration/db.js";
 import { runManagedHookPipeline } from "../src/hooks/managed-pipeline.js";
 import { createEmptyConfig } from "../src/config/schema.js";
 import { buildDefaultAccountSpec } from "../src/config/mutate.js";
-import { isRotationDue } from "../src/session/rotation.js";
+import { hasReported, isRotationDue, pickRequestedMove } from "../src/session/rotation.js";
 import { resolveHungryPaths } from "../src/paths.js";
 import { FsStateStore } from "../src/state/fs-store.js";
 import { LeaseRecord } from "../src/types.js";
@@ -57,7 +57,7 @@ describe("proactive handoff", () => {
     assert.match(kept.next, /session stays/);
     assert.equal(due(), false);
     const moved = writeExplicitHandoff({ store, lease, summaryMarkdown: "x", move: true });
-    assert.match(moved.next, /moves this session/);
+    assert.match(moved.next, /new session/);
     assert.equal(due(), true);
   });
 
@@ -131,3 +131,56 @@ for (const harness of Object.keys(KEEP_GOING) as HookHarness[]) {
     });
   });
 }
+
+describe("a child given more work", () => {
+  it("counts as unfinished again", () => {
+    const paths = resolveHungryPaths({ HUNGRY_AGENTS_STATE_DIR: join(tmp, "state") }, process.platform, tmp);
+    const agents = openAgentsStore(paths);
+    agents.upsertSpawn({
+      spawn_id: "s1",
+      root_lease_id: "parent",
+      parent_lease_id: "parent",
+      child_lease_id: lease.lease_id,
+      spawn_seq: 1,
+      terminal_backend: "hooks_only",
+      backend_handle_json: null,
+      tail_log_path: null,
+    } as never);
+    const send = (from: string, to: string, kind: "result" | "context", at: number) =>
+      agents.insertMessage({
+        root_lease_id: "parent",
+        from_lease_id: from,
+        to_lease_id: to,
+        kind,
+        deliver: "hook",
+        body: "x",
+        created_at_ms: at,
+      });
+    send(lease.lease_id, "parent", "result", 1000);
+    assert.equal(hasReported(paths, lease.lease_id), true);
+    send("grandchild", lease.lease_id, "result", 2000);
+    assert.equal(hasReported(paths, lease.lease_id), true);
+    send("parent", lease.lease_id, "context", 3000);
+    assert.equal(hasReported(paths, lease.lease_id), false);
+    send(lease.lease_id, "parent", "result", 4000);
+    assert.equal(hasReported(paths, lease.lease_id), true);
+    agents.close();
+  });
+});
+
+describe("pickRequestedMove", () => {
+  const candidate = (account_id: string, eligible: boolean) =>
+    ({ account_id, cli: "claude", eligible }) as never;
+  const current = { account_id: "claude:a", cli: "claude" } as never;
+  const pick = (list: never[], held = new Map<string, number>()) =>
+    pickRequestedMove(list, current, held)?.account_id;
+
+  it("takes another free account, else stays on this one", () => {
+    assert.equal(pick([candidate("claude:a", true), candidate("claude:b", true)]), "claude:b");
+    assert.equal(pick([candidate("claude:a", false), candidate("claude:b", false)]), "claude:a");
+    assert.equal(
+      pick([candidate("claude:a", true), candidate("claude:b", true)], new Map([["claude:b", Date.now() + 60_000]])),
+      "claude:a",
+    );
+  });
+});

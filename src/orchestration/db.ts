@@ -234,6 +234,20 @@ export class AgentsStore {
     return row !== undefined;
   }
 
+  /** A result stands until the parent sends the child something newer. */
+  hasCurrentResult(childLeaseId: string): boolean {
+    const result = this.getLatestResultForChild(childLeaseId);
+    if (!result) return false;
+    const newer = this.db
+      .prepare(
+        `SELECT 1 FROM messages m JOIN spawns s
+           ON s.child_lease_id = m.to_lease_id AND s.parent_lease_id = m.from_lease_id
+         WHERE m.to_lease_id = ? AND m.created_at_ms > ? LIMIT 1`,
+      )
+      .get(childLeaseId, result.created_at_ms);
+    return newer === undefined;
+  }
+
   getLatestResultForChild(childLeaseId: string): MessageRow | null {
     const row = this.db
       .prepare(

@@ -296,7 +296,8 @@ const PAGES: Record<string, Page> = {
     usage: ["handoff --summary <markdown> [--move]"],
     options: [
       "--summary <markdown>   What is done, what is left and the exact next step",
-      "--move                 Move when this turn ends, even below the drain watermark",
+      "--move                 Start a new session when this turn ends, on another account",
+      "                       if one is free, even below the drain watermark",
       "Run inside a managed session. A session near its limit moves without --move.",
     ],
     examples: [
