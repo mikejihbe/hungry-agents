@@ -157,7 +157,6 @@ function sessionStartHookCheck(account: AccountSpec, paths: HungryPaths, leaseId
     handoffFilePath: store.handoffFilePath(leaseId),
     userArgv: [],
     paths,
-    bundles,
   });
   try {
     const stdout = execFileSync(

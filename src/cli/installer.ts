@@ -256,7 +256,7 @@ export function runInstall(paths: HungryPaths = resolveHungryPaths(), opts: Inst
   const { platform = process.platform, homeDir: home = homedir(), clis = [...HARNESS_IDS] } = opts;
   writeEmptyConfigIfMissing(paths, false);
   new FsStateStore(paths);
-  ensureHarnessPluginArtifacts(paths);
+  ensureHarnessPluginArtifacts(paths, { install: true });
   writeShimWrappers(paths, clis, platform);
   const manifest: InstallManifest = {
     installed_at: new Date().toISOString(),

@@ -23,7 +23,7 @@ import type { AccountSpec, HarnessId, LeaseRecord, ModelTierSpec } from "../type
 import { buildAgySessionSettings, ensureAgyProfileIntegration, resolveAgyMcpConfigPath } from "./agy-hooks.js";
 import {
   claudeFormatHooks,
-  type DistBundlePaths,
+  currentRunner,
   harnessArtifactPaths,
   readJsonObject,
   resolveDistBundlePaths,
@@ -73,15 +73,10 @@ function linkOpenCodePlugin(stubPath: string, pluginPath: string): void {
  * The unified Grok Build CLI (2.x) discovers Claude-format `hooks.json`
  * files under `$GROK_HOME/hooks/` but no longer honors `CLAUDE_CONFIG_DIR`,
  * so the per-launch hook injection the legacy 1.x CLI used is dead there.
- * Regenerated on every session launch: the hook commands embed the node
- * executable and bundle paths, which move between installs.
  */
-export function ensureGrokProfileHooks(
-  grokHome: string,
-  bundles: DistBundlePaths = resolveDistBundlePaths(),
-): string {
+export function ensureGrokProfileHooks(grokHome: string, dataDir: string): string {
   const hooksFile = join(grokHome, "hooks", "hungry-agents.json");
-  writeJsonFile(hooksFile, { hooks: claudeFormatHooks(bundles, "grok") });
+  writeJsonFile(hooksFile, { hooks: claudeFormatHooks(currentRunner(dataDir), "grok") });
   return hooksFile;
 }
 
@@ -143,7 +138,6 @@ interface Launch {
   leaseId: string;
   profileDir: string;
   paths: HungryPaths;
-  bundles: DistBundlePaths;
   sharedMcp: SharedMcpServers | null;
   /** What we were started with, before any account settings. */
   baseEnv: NodeJS.ProcessEnv;
@@ -240,7 +234,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     mkdirSync(grokHome, { recursive: true, mode: 0o700 });
     const source = userConfigSource(launch, "GROK_HOME", ".grok");
     if (source) shareGrokUserConfig(userHome(launch), source, grokHome);
-    ensureGrokProfileHooks(grokHome, launch.bundles);
+    ensureGrokProfileHooks(grokHome, paths.dataDir);
     if (launch.sharedMcp) syncGrokMcp(launch.sharedMcp, grokHome);
     injectDefault(launch, "--leader-socket", join(launch.profileDir, "leader.sock"));
     injectDefault(launch, "--model", modelSpec.model, "-m");
@@ -258,7 +252,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
 
   agy(launch) {
     const { modelSpec, env, sharedMcp } = launch;
-    ensureAgyProfileIntegration(env, launch.bundles);
+    ensureAgyProfileIntegration(env);
     if (sharedMcp) syncAgyMcp(sharedMcp, resolveAgyMcpConfigPath(env), agyManagedPath(launch.paths));
     injectDefault(launch, "--settings", buildAgySessionSettings(env));
     injectDefault(launch, "--model", modelSpec.model);
@@ -305,7 +299,6 @@ export function prepareSessionLaunchConfig(params: {
   handoffFilePath: string;
   userArgv: string[];
   paths: HungryPaths;
-  bundles?: DistBundlePaths;
   baseEnv?: NodeJS.ProcessEnv;
 }): { env: NodeJS.ProcessEnv; finalArgv: string[] } {
   const { account, modelSpec, lease, paths, baseEnv = process.env } = params;
@@ -326,6 +319,7 @@ export function prepareSessionLaunchConfig(params: {
     HUNGRY_AGENTS_ACCOUNT_ID: account.id,
     HUNGRY_AGENTS_TIER: lease.tier,
     HUNGRY_AGENTS_HANDOFF_FILE: params.handoffFilePath,
+    HUNGRY_AGENTS_DIST: resolveDistBundlePaths().distDir,
     HUNGRY_AGENTS_ROOT_LEASE_ID: resolveRootLeaseId(new FsStateStore(paths), lease.lease_id) ?? lease.lease_id,
     HUNGRY_AGENTS_AGENTS_DB: agentsDbPath(paths),
     ...(lease.parent_lease_id ? { HUNGRY_AGENTS_PARENT_LEASE_ID: lease.parent_lease_id } : {}),
@@ -345,7 +339,6 @@ export function prepareSessionLaunchConfig(params: {
     leaseId: lease.lease_id,
     profileDir,
     paths,
-    bundles: params.bundles ?? resolveDistBundlePaths(),
     sharedMcp,
     baseEnv,
     bypass: permissionFlag(account, paths, baseEnv, [...account.extra_args, ...params.userArgv]),

@@ -112,12 +112,17 @@ function adoptOpenCodeEndpoint(account: AccountSpec, values: LoginValues): void 
 }
 
 /** Points the account at credentials of its own, where the harness allows it. */
-function isolateProfile(account: AccountSpec, profileDir: string, name?: string): CursorIsolationPlan | null {
+function isolateProfile(
+  account: AccountSpec,
+  profileDir: string,
+  paths: HungryPaths,
+  name?: string,
+): CursorIsolationPlan | null {
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   if (account.cli === "grok") {
     const grokHome = join(profileDir, "grok");
     mkdirSync(grokHome, { recursive: true, mode: 0o700 });
-    ensureGrokProfileHooks(grokHome);
+    ensureGrokProfileHooks(grokHome, paths.dataDir);
     Object.assign(account.env, { GROK_HOME: grokHome, GROK_AUTH_PATH: join(grokHome, "auth.json") });
   }
   if (account.cli === "opencode") {
@@ -232,7 +237,7 @@ async function login(invocation: Invocation<typeof LOGIN_OPTIONS>): Promise<void
   if (account.cli === "opencode") adoptOpenCodeEndpoint(account, values);
 
   const profileDir = account.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(account.id));
-  const isolation = isolateProfile(account, profileDir, target.name);
+  const isolation = isolateProfile(account, profileDir, paths, target.name);
   const signedIn = !values["register-only"] && account.cli !== "opencode";
   if (signedIn) await signIn(account, profileDir, paths, isolation);
 

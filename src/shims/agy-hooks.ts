@@ -2,13 +2,13 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
 import {
-  type DistBundlePaths,
+  currentRunner,
   hookCommand,
   hungryMcpServer,
   readJsonObject,
-  resolveDistBundlePaths,
   writeJsonFile,
 } from "./harness-artifacts.js";
+import { userDataDir } from "./runner.js";
 
 export const HUNGRY_AGY_HOOK_SET_ID = "hungry-agents-fuse";
 
@@ -29,11 +29,9 @@ export function resolveAgyMcpConfigPath(env: NodeJS.ProcessEnv = process.env): s
 }
 
 /** Adds our hook set and MCP server to agy's config, next to whatever the user has there. */
-export function ensureAgyProfileIntegration(
-  env: NodeJS.ProcessEnv,
-  bundles: DistBundlePaths = resolveDistBundlePaths(),
-): { hooksFile: string; mcpFile: string } {
-  const hook = (event: string) => hookCommand(bundles, "agy", event);
+export function ensureAgyProfileIntegration(env: NodeJS.ProcessEnv): { hooksFile: string; mcpFile: string } {
+  const runner = currentRunner(userDataDir(env));
+  const hook = (event: string) => hookCommand(runner, "agy", event);
   const hooksFile = resolveAgyHooksJsonPath(env);
   writeJsonFile(hooksFile, {
     ...readJsonObject(hooksFile),
@@ -50,7 +48,7 @@ export function ensureAgyProfileIntegration(
 
   const mcpFile = resolveAgyMcpConfigPath(env);
   const mcpConfig = readJsonObject(mcpFile);
-  const mcpServers = { ...(mcpConfig.mcpServers as object | undefined), "hungry-agents": hungryMcpServer(bundles) };
+  const mcpServers = { ...(mcpConfig.mcpServers as object | undefined), "hungry-agents": hungryMcpServer(runner) };
   writeJsonFile(mcpFile, { ...mcpConfig, mcpServers });
   return { hooksFile, mcpFile };
 }

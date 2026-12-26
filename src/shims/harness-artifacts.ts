@@ -2,15 +2,16 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HungryPaths } from "../paths.js";
+import { ensureRunner, type Runner } from "./runner.js";
 
 export interface DistBundlePaths {
   nodeExecPath: string;
+  distDir: string;
   cliMjs: string;
   shimMjs: string;
   hookMjs: string;
   mcpMjs: string;
   rexLaunchMjs: string;
-  opencodePluginMjs: string;
 }
 
 export function resolveDistBundlePaths(): DistBundlePaths {
@@ -19,12 +20,12 @@ export function resolveDistBundlePaths(): DistBundlePaths {
   const distDir = [here, resolve(here, "..", "dist")].find((dir) => existsSync(join(dir, "shim.mjs"))) ?? here;
   return {
     nodeExecPath: process.execPath,
+    distDir,
     cliMjs: join(distDir, "cli.mjs"),
     shimMjs: join(distDir, "shim.mjs"),
     hookMjs: join(distDir, "hook.mjs"),
     mcpMjs: join(distDir, "mcp.mjs"),
     rexLaunchMjs: join(distDir, "rex-launch.mjs"),
-    opencodePluginMjs: join(distDir, "opencode-plugin.mjs"),
   };
 }
 
@@ -42,19 +43,24 @@ export function readJsonObject(file: string): Record<string, unknown> {
   }
 }
 
+/** The script that harness settings name instead of this build; see `runner.ts`. */
+export function currentRunner(dataDir: string, options?: { install?: boolean }): Runner {
+  return ensureRunner(dataDir, resolveDistBundlePaths().distDir, options);
+}
+
 export function hookCommand(
-  bundles: DistBundlePaths,
+  { file }: Runner,
   harness: "claude" | "grok" | "agy",
   event: string,
   timeout = 5,
 ): { type: "command"; command: string; timeout: number } {
-  const command = `"${bundles.nodeExecPath}" "${bundles.hookMjs}" --harness ${harness} --event ${event}`;
+  const command = `"${process.execPath}" "${file}" hook --harness ${harness} --event ${event}`;
   return { type: "command", command, timeout };
 }
 
 /** Our hooks in the `hooks.json` format that Claude Code and Grok share. */
-export function claudeFormatHooks(bundles: DistBundlePaths, harness: "claude" | "grok", timeout?: number) {
-  const hook = (event: string) => hookCommand(bundles, harness, event, timeout);
+export function claudeFormatHooks(runner: Runner, harness: "claude" | "grok", timeout?: number) {
+  const hook = (event: string) => hookCommand(runner, harness, event, timeout);
   return {
     PreToolUse: [{ matcher: ".*", hooks: [hook("PreToolUse")] }],
     PostToolUse: [{ matcher: ".*", hooks: [hook("PostToolUse")] }],
@@ -63,8 +69,8 @@ export function claudeFormatHooks(bundles: DistBundlePaths, harness: "claude" | 
   };
 }
 
-export function hungryMcpServer(bundles: DistBundlePaths): { command: string; args: string[] } {
-  return { command: bundles.nodeExecPath, args: [bundles.mcpMjs] };
+export function hungryMcpServer({ file }: Runner): { command: string; args: string[] } {
+  return { command: process.execPath, args: [file, "mcp"] };
 }
 
 /** Where `install` puts the files that sessions load. */
@@ -79,8 +85,9 @@ export function harnessArtifactPaths(paths: HungryPaths) {
 
 export function ensureHarnessPluginArtifacts(
   paths: HungryPaths,
-  bundles: DistBundlePaths = resolveDistBundlePaths(),
+  options: { install?: boolean } = {},
 ): ReturnType<typeof harnessArtifactPaths> {
+  const runner = currentRunner(paths.dataDir, options);
   const artifacts = harnessArtifactPaths(paths);
   writeJsonFile(join(artifacts.claudePluginDir, ".claude-plugin", "plugin.json"), {
     name: "hungry-agents",
@@ -88,20 +95,20 @@ export function ensureHarnessPluginArtifacts(
     description: "Quota-paced 85% drain warning, 90% wrap-up fuse, and budget MCP tools",
   });
   // Stays running while the session is idle, so a child's result can start a turn.
-  const mailWatch = { ...hookCommand(bundles, "claude", "MailWatch", 86_400), asyncRewake: true };
+  const mailWatch = { ...hookCommand(runner, "claude", "MailWatch", 86_400), asyncRewake: true };
   writeJsonFile(join(artifacts.claudePluginDir, "hooks", "hooks.json"), {
     hooks: {
-      ...claudeFormatHooks(bundles, "claude"),
-      Stop: [{ hooks: [hookCommand(bundles, "claude", "Stop"), mailWatch] }],
-      SessionStart: [{ hooks: [hookCommand(bundles, "claude", "SessionStart"), mailWatch] }],
+      ...claudeFormatHooks(runner, "claude"),
+      Stop: [{ hooks: [hookCommand(runner, "claude", "Stop"), mailWatch] }],
+      SessionStart: [{ hooks: [hookCommand(runner, "claude", "SessionStart"), mailWatch] }],
     },
   });
   writeJsonFile(join(artifacts.claudePluginDir, ".mcp.json"), {
-    mcpServers: { "hungry-agents": hungryMcpServer(bundles) },
+    mcpServers: { "hungry-agents": hungryMcpServer(runner) },
   });
 
   writeJsonFile(join(artifacts.grokCompatConfigDir, "settings.json"), {
-    hooks: claudeFormatHooks(bundles, "grok", 4),
+    hooks: claudeFormatHooks(runner, "grok", 4),
   });
 
   // agy hooks live in ~/.gemini/config/hooks.json (see agy-hooks.ts), not here.
@@ -111,7 +118,15 @@ export function ensureHarnessPluginArtifacts(
   mkdirSync(dirname(artifacts.opencodePluginStub), { recursive: true });
   writeFileSync(
     artifacts.opencodePluginStub,
-    `export { default } from ${JSON.stringify(bundles.opencodePluginMjs)};\n`,
+    `import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const own = process.env.HUNGRY_AGENTS_DIST;
+const name = "opencode-plugin.mjs";
+const plugin = join(own && existsSync(join(own, name)) ? own : ${JSON.stringify(runner.installed)}, name);
+export default (await import(pathToFileURL(plugin).href)).default;
+`,
     "utf8",
   );
   return artifacts;

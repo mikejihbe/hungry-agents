@@ -191,7 +191,7 @@ describe("Harness over-quota detection & quota state updates across claude, grok
     for (const file of [
       join(made.claudePluginDir, "hooks", "hooks.json"),
       join(made.grokCompatConfigDir, "settings.json"),
-      ensureGrokProfileHooks(join(tmp, "grok-home")),
+      ensureGrokProfileHooks(join(tmp, "grok-home"), paths.dataDir),
     ]) {
       assert.ok(JSON.parse(readFileSync(file, "utf8")).hooks?.StopFailure, `${file} must declare StopFailure hook`);
     }

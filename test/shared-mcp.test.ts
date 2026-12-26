@@ -117,7 +117,7 @@ test("remote servers go through the proxy, with a sign-in kept per scope", () =>
   const content = JSON.parse(launch(s, "opencode").env.OPENCODE_CONFIG_CONTENT!);
   assert.deepEqual(Object.keys(content.mcp.servers), ["linear"]);
   const linear = content.mcp.servers.linear;
-  assert.deepEqual(linear.command.slice(2), ["serve", "https://a.invalid"]);
+  assert.deepEqual(linear.command.slice(2), ["mcp-proxy", "serve", "https://a.invalid"]);
   assert.equal(linear.environment.HUNGRY_AGENTS_MCP_AUTH_DIR, join(s.paths.stateDir, "mcp-auth"));
 });
 
