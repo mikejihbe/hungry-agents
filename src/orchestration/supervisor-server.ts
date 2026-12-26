@@ -1,8 +1,10 @@
 import { mkdirSync } from "node:fs";
 import { createServer, Server } from "node:net";
+import { dirname } from "node:path";
 import { HungryPaths } from "../paths.js";
 import { supervisorStateDir } from "./supervisor.js";
 import {
+  ensurePrivateSocketDir,
   removeSupervisorSocket,
   SupervisorRequest,
   SupervisorResponse,
@@ -20,11 +22,12 @@ export function startSupervisorIpcServer(
   rootLeaseId: string,
 ): SupervisorServerHandle {
   mkdirSync(supervisorStateDir(paths, rootLeaseId), { recursive: true });
+  const sockPath = supervisorSocketPath(paths, rootLeaseId);
+  ensurePrivateSocketDir(dirname(sockPath));
   removeSupervisorSocket(paths, rootLeaseId);
   const registry = new PtyRegistry(paths, rootLeaseId);
   registry.startLeasePolling();
 
-  const sockPath = supervisorSocketPath(paths, rootLeaseId);
   const server: Server = createServer((conn) => {
     let buf = "";
     conn.on("data", (chunk) => {

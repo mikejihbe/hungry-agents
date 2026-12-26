@@ -125,15 +125,16 @@ interface DashboardUsageResponse {
   displayMessage?: string;
 }
 
+/** `percentUsed` is 0..100, as the dashboard reports it. */
 function windowReading(
   windowId: string,
-  utilization: number,
+  percentUsed: number,
   resetsAtMs: number,
 ): CollectedWindowReading {
   return {
     window_id: windowId,
     status: "ok",
-    utilization,
+    utilization: percentUsed / 100,
     resets_at_ms: resetsAtMs,
     error_msg: null,
   };
