@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { loadConfig } from "../config/schema.js";
+import { captureNativeAdd, nativeMcpAdd } from "../mcp/capture.js";
 import { resolveHungryPaths } from "../paths.js";
 import { probeInBackgroundIfStale } from "../scheduler/probe-refresh.js";
 import { resolveDistBundlePaths } from "../shims/harness-artifacts.js";
@@ -22,7 +23,7 @@ import {
 
 export { classifyTool, parseStdinHookPayload } from "./normalize.js";
 
-function main(): void {
+async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
       harness: { type: "string", default: "claude" },
@@ -84,6 +85,14 @@ function main(): void {
       harness === "opencode"
         ? parseOpenCodeHookPayload(stdinText, explicitEvent)
         : parseStdinHookPayload(stdinText, explicitEvent);
+    // Inside a session our shims are off PATH, so a native `mcp add` is seen here.
+    const added = input.event === "PostToolUse" && input.shellCommand ? nativeMcpAdd(input.shellCommand) : null;
+    if (added) {
+      const notice = await captureNativeAdd(paths, added);
+      new FsStateStore(paths).updateLease(leaseId!, (l) => {
+        l.pending_notice = notice;
+      });
+    }
     const verdict = runManagedHookPipeline({
       leaseId: leaseId!,
       input,
@@ -117,5 +126,5 @@ if (
   (process.argv[1].endsWith("hook.mjs") ||
     process.argv[1].endsWith("hook-entry.ts"))
 ) {
-  main();
+  void main();
 }

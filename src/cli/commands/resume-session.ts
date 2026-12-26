@@ -13,6 +13,7 @@ import {
   writeImportedSessionHandoff,
 } from "../../session/cross-provider-resume.js";
 import { resolveResumeParent } from "../../orchestration/attach.js";
+import { leaseNotFound } from "../errors.js";
 
 export async function tryResumeSessionCommand(
   subcmd: string,
@@ -49,7 +50,7 @@ export async function tryResumeSessionCommand(
   parentLeaseId = store.expandLeaseId(parentLeaseId);
   if (parentLeaseId) {
     if (!store.getLease(parentLeaseId)) {
-      throw new Error(`Parent lease "${parentLeaseId}" not found`);
+      throw leaseNotFound(parentLeaseId, "Parent lease");
     }
     if (isLikelyHungryLeaseId(sessionId) && sessionId === parentLeaseId) {
       throw new Error("session-id and --parent-lease cannot be the same lease id");

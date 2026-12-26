@@ -3,7 +3,6 @@ import { loadConfig } from "../../config/schema.js";
 import { HungryPaths } from "../../paths.js";
 import { runDispatch } from "../dispatch.js";
 import { parseCliFlag, parseTierFlag } from "../flags.js";
-import { DISPATCH_HELP, argvWantsHelp } from "../subcommand-help.js";
 
 export async function runDispatchOrchestrationCommand(
   paths: HungryPaths,
@@ -12,10 +11,6 @@ export async function runDispatchOrchestrationCommand(
   const dashDashIdx = rawArgv.indexOf("--");
   const ownArgs =
     dashDashIdx === -1 ? rawArgv.slice(1) : rawArgv.slice(1, dashDashIdx);
-  if (argvWantsHelp(ownArgs)) {
-    process.stdout.write(DISPATCH_HELP);
-    return;
-  }
   const passthrough =
     dashDashIdx === -1 ? [] : rawArgv.slice(dashDashIdx + 1);
 

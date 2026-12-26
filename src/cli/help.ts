@@ -14,10 +14,10 @@ Account Onboarding & Lifecycle (Zero Manual Config Editing):
         (opencode auto-detects your local opencode.json endpoint; a named cursor
         login signs into an isolated per-account credential store, while an
         unnamed cursor login shares the machine-wide cursor-agent sign-in.)
-  logout <account> [--purge]             Remove an account from config (and delete auth dir with --purge)
+  logout <account> [--purge] [--dry-run] Remove an account from config (and delete auth dir with --purge)
   install [--no-modify-path] [--daemon] [--clis a,b]
                                          Install PATH shims, hooks, skill, and optional poller
-  uninstall [--purge-state] [--purge-profiles]
+  uninstall [--purge-state] [--purge-profiles] [--dry-run]
                                          Cleanly remove shims, RC PATH block, and hooks
 
 CLI Policy & Window Configuration:
@@ -41,12 +41,13 @@ CLI Policy & Window Configuration:
                           [--role primary|overflow] [--turn-cost <pct>] [--windows a,b] [--rm]
 
 MCP Servers (shared by every harness):
-  mcp add <name> (--url <url> | -- <command...>) | mcp list | mcp status | mcp remove <name>
+  mcp add <name> (--url <url> | -- <command...>) | mcp list | mcp status | mcp login <name> | mcp remove <name>
 
 Telemetry, Scheduling & Debugging:
   status | list [--json] [--cached] [--color|--no-color]
                                          Live probe by default (--cached: stored meters only); utilization & leases
-  probe [<account>] [--debug] [--json]   Poll live quotas (auto-discovers new windows)
+  probe [<account>] [--force] [--debug] [--json]
+                                         Poll live quotas (auto-discovers new windows)
   set-quota <account> <win-id> <pct> [--resets-in <5h|7d|...>]
                                          Manually record a quota reading (0..100%)
   explain [--tier <t>] [--cli <c>] [--json]
@@ -81,6 +82,8 @@ Telemetry, Scheduling & Debugging:
                                          All-harness + terminal-backend smoke (offline by default)
   doctor [--json] [--smoke] [--live] …   Health checks; --smoke runs full harness smoke suite
   daemon [--once]                        Run periodic background probe loop
+
+Run "hungry-agents <command> --help" for its options and examples.
 `;
 
 export function formatHours(hours: number): string {

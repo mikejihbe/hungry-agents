@@ -19,6 +19,8 @@ import {
   runShimSessionSync,
 } from "../session/routed-launcher.js";
 
+import { leaseNotFound } from "./errors.js";
+
 export type { DispatchOptions } from "./dispatch-types.js";
 import type { DispatchOptions } from "./dispatch-types.js";
 
@@ -52,7 +54,7 @@ export async function runDispatch(
       throw new Error("dispatch cannot combine resumeLeaseId with parentLeaseId");
     }
     if (!store.getLease(opts.parentLeaseId)) {
-      throw new Error(`Parent lease "${opts.parentLeaseId}" not found`);
+      throw leaseNotFound(opts.parentLeaseId, "Parent lease");
     }
   }
   const tier = opts.tier ?? config.defaults.default_tier;

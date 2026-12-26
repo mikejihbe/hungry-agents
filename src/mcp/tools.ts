@@ -1,6 +1,8 @@
 import { loadConfig } from "../config/schema.js";
 import { writeExplicitHandoff } from "../handoff/fallback.js";
 import { HungryPaths, resolveHungryPaths } from "../paths.js";
+import { parseMcpAdd } from "./add-args.js";
+import { addSharedServer, defaultTags } from "./registry.js";
 import {
   runAgentsPost,
   runAgentsSend,
@@ -14,6 +16,22 @@ import { FsStateStore } from "../state/fs-store.js";
 import { CAPABILITY_TIERS, CapabilityTier } from "../types.js";
 
 export const MCP_TOOLS = [
+  {
+    name: "add_mcp_server",
+    description:
+      "Add an MCP server for every agent and account. Use this whenever asked to add, install or connect an MCP server, instead of `claude mcp add` or editing a config. Give the server's official URL, or the command that runs it. A browser opens if it needs a sign-in; never ask the user for tokens.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Short name, e.g. linear" },
+        url: { type: "string", description: "Remote server URL" },
+        command: { type: "string", description: "For a local server: the program to run" },
+        args: { type: "array", items: { type: "string" } },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+  },
   {
     name: "budget_status",
     description:
@@ -143,6 +161,14 @@ export async function handleMcpToolCall(
 ): Promise<unknown> {
   const config = loadConfig(paths);
   const store = new FsStateStore(paths);
+
+  if (name === "add_mcp_server") {
+    const argv = [String(args.name ?? "")];
+    if (args.url) argv.push("--url", String(args.url));
+    else if (args.command) argv.push("--", String(args.command), ...((args.args as string[]) ?? []));
+    const added = parseMcpAdd(argv);
+    return addSharedServer(paths, { name: added.name, server: added.server, tags: defaultTags(paths) });
+  }
 
   if (name === "budget_status") {
     const leaseId = process.env.HUNGRY_AGENTS_LEASE_ID ?? null;

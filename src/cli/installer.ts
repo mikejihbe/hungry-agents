@@ -346,6 +346,8 @@ export function runInstall(
 export interface UninstallOptions {
   purgeState?: boolean;
   purgeProfiles?: boolean;
+  /** Report what would be removed without touching anything. */
+  dryRun?: boolean;
   homeDir?: string;
   platform?: NodeJS.Platform;
 }
@@ -357,6 +359,10 @@ export function runUninstall(
   const home = opts.homeDir ?? homedir();
   const removed: string[] = [];
   const preserved: string[] = [];
+  /** Every change goes through here, so a dry run cannot make one. */
+  const act = (change: () => void) => {
+    if (!opts.dryRun) change();
+  };
 
   let manifest: InstallManifest | null = null;
   if (existsSync(paths.installManifestFile)) {
@@ -373,15 +379,17 @@ export function runUninstall(
     manifest?.launchd_plist ??
     join(home, "Library", "LaunchAgents", "dev.hungry-agents.poller.plist");
   if (existsSync(plistPath)) {
-    try {
-      const uid = process.getuid ? process.getuid() : 501;
-      execFileSync("launchctl", ["bootout", `gui/${uid}`, plistPath], {
-        stdio: "ignore",
-      });
-    } catch {
-      // ignore
-    }
-    rmSync(plistPath, { force: true });
+    act(() => {
+      try {
+        const uid = process.getuid ? process.getuid() : 501;
+        execFileSync("launchctl", ["bootout", `gui/${uid}`, plistPath], {
+          stdio: "ignore",
+        });
+      } catch {
+        // ignore
+      }
+      rmSync(plistPath, { force: true });
+    });
     removed.push(plistPath);
   }
 
@@ -390,16 +398,18 @@ export function runUninstall(
     "hungry-agents-poller.service",
   );
   if (existsSync(systemdService)) {
-    try {
-      execFileSync(
-        "systemctl",
-        ["--user", "disable", "--now", "hungry-agents-poller.service"],
-        { stdio: "ignore" },
-      );
-    } catch {
-      // ignore
-    }
-    rmSync(systemdService, { force: true });
+    act(() => {
+      try {
+        execFileSync(
+          "systemctl",
+          ["--user", "disable", "--now", "hungry-agents-poller.service"],
+          { stdio: "ignore" },
+        );
+      } catch {
+        // ignore
+      }
+      rmSync(systemdService, { force: true });
+    });
     removed.push(systemdService);
   }
 
@@ -414,20 +424,20 @@ export function runUninstall(
     const next = removeFencedBlock(prev);
     if (next !== prev) {
       if (rc.endsWith("hungry-agents.fish") && next.trim() === "") {
-        rmSync(rc, { force: true });
+        act(() => rmSync(rc, { force: true }));
       } else {
-        writeFileSync(rc, next, "utf8");
+        act(() => writeFileSync(rc, next, "utf8"));
       }
       removed.push(`PATH block in ${rc}`);
     }
   }
 
   if (existsSync(paths.shimsDir)) {
-    rmSync(paths.shimsDir, { recursive: true, force: true });
+    act(() => rmSync(paths.shimsDir, { recursive: true, force: true }));
     removed.push(paths.shimsDir);
   }
   if (existsSync(paths.pluginsDir)) {
-    rmSync(paths.pluginsDir, { recursive: true, force: true });
+    act(() => rmSync(paths.pluginsDir, { recursive: true, force: true }));
     removed.push(paths.pluginsDir);
   }
 
@@ -439,7 +449,7 @@ export function runUninstall(
         : join(home, ".agents", "skills", skillName);
     try {
       if (lstatSync(skillLink).isSymbolicLink()) {
-        unlinkSync(skillLink);
+        act(() => unlinkSync(skillLink));
         removed.push(skillLink);
       }
     } catch {
@@ -448,19 +458,19 @@ export function runUninstall(
   }
 
   if (existsSync(paths.installManifestFile)) {
-    rmSync(paths.installManifestFile, { force: true });
+    act(() => rmSync(paths.installManifestFile, { force: true }));
     removed.push(paths.installManifestFile);
   }
 
   if (opts.purgeState && existsSync(paths.stateDir)) {
-    rmSync(paths.stateDir, { recursive: true, force: true });
+    act(() => rmSync(paths.stateDir, { recursive: true, force: true }));
     removed.push(paths.stateDir);
   } else if (existsSync(paths.stateDir)) {
     preserved.push(paths.stateDir);
   }
 
   if (opts.purgeProfiles && existsSync(paths.profilesDir)) {
-    rmSync(paths.profilesDir, { recursive: true, force: true });
+    act(() => rmSync(paths.profilesDir, { recursive: true, force: true }));
     removed.push(paths.profilesDir);
   } else if (existsSync(paths.profilesDir)) {
     preserved.push(paths.profilesDir);

@@ -1,3 +1,4 @@
+import { parseTagList } from "../project/scope.js";
 import type { SharedMcpServer } from "./shared.js";
 
 export interface McpAddArgs {
@@ -5,6 +6,8 @@ export interface McpAddArgs {
   server: SharedMcpServer;
   force: boolean;
   dryRun: boolean;
+  /** Set by --tags; `none` means every agent. */
+  tags?: string[];
 }
 
 export const MCP_ADD_EXAMPLES = `  hungry-agents mcp add linear --url https://mcp.linear.app/mcp
@@ -26,6 +29,7 @@ export function parseMcpAdd(argv: string[]): McpAddArgs {
   let transport: string | undefined;
   let force = false;
   let dryRun = false;
+  let tags: string[] | undefined;
 
   const fail = (why: string): never => {
     throw new Error(`${why}\nExamples:\n${MCP_ADD_EXAMPLES}`);
@@ -37,6 +41,10 @@ export function parseMcpAdd(argv: string[]): McpAddArgs {
     if (flag === "--force") force = true;
     else if (flag === "--dry-run") dryRun = true;
     else if (flag === "--url") url = value();
+    else if (flag === "--tags") {
+      const raw = value();
+      tags = raw === "none" ? [] : parseTagList(raw).sort();
+    }
     else if (flag === "--transport" || flag === "-t") transport = value();
     else if (flag === "--header" || flag === "-H") {
       const raw = value();
@@ -69,7 +77,7 @@ export function parseMcpAdd(argv: string[]): McpAddArgs {
     : { command: command[0]!, ...(command.length > 1 ? { args: command.slice(1) } : {}) };
   if (url && Object.keys(headers).length) server.headers = headers;
   if (!url && Object.keys(env).length) server.env = env;
-  return { name, server, force, dryRun };
+  return { name, server, force, dryRun, ...(tags ? { tags } : {}) };
 }
 
 function splitOnce(text: string, sep: string): [string, string | undefined] {

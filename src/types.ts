@@ -226,6 +226,8 @@ export interface LeaseRecord {
   turn_ended_at_ms?: number;
   /** Set while the session is moving or waiting for quota, holding no account. */
   between_accounts?: boolean;
+  /** Something to tell the agent at the next event that can carry text. */
+  pending_notice?: string;
   /** Accounts this session has moved off. */
   left_accounts?: Array<{ account_id: string; at_ms: number }>;
 }

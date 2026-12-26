@@ -10,6 +10,7 @@ import { parse as parseToml } from "smol-toml";
 import { HungryPaths, toSafeFileSlug } from "../paths.js";
 import { resolveAgyMcpConfigPath } from "../shims/agy-hooks.js";
 import type { AccountSpec, HarnessId } from "../types.js";
+import { serversFor, sharedEntries } from "./registry.js";
 import { agyManagedPath, GROK_BEGIN, GROK_END, loadSharedMcp } from "./shared.js";
 
 export interface NativeServer {
@@ -119,17 +120,18 @@ export function mcpStatus(
       return {
         account: account.id,
         cli: account.cli,
-        shared: Object.entries(shared).map(([name, server]) => {
+        shared: Object.entries(serversFor(shared, account.tags)).map(([name, server]) => {
           if (account.cli === "cursor") return { name, state: "unsupported" as const };
           const same = native.find((n) => n.name === name);
           if (same) {
-            const wins = account.cli === "agy" || account.cli === "grok";
+            // agy sets aside its own entry for the same URL, so ours still gets through.
+            const wins = account.cli === "grok" || (account.cli === "agy" && same.url !== server.url);
             return { name, state: wins ? ("shadowed" as const) : ("overrides" as const), other: same };
           }
           const twin = server.url ? native.find((n) => n.url === server.url) : undefined;
           return twin ? { name, state: "duplicate" as const, other: twin } : { name, state: "shared" as const };
         }),
-        own: native.filter((n) => !(n.name in shared)),
+        own: native.filter((n) => !(n.name in serversFor(shared, account.tags))),
       };
     });
 }
@@ -160,7 +162,7 @@ export function mcpWarnings(
   const shared = loadSharedMcp(paths);
   const claude = status.filter((r) => r.cli === "claude");
   for (const server of list(read(userFile).mcpServers, userFile)) {
-    if (server.name in shared) continue;
+    if (sharedEntries(shared).some((e) => e.name === server.name)) continue;
     const missing = claude.filter((r) => !r.own.some((o) => o.name === server.name)).map((r) => r.account);
     if (missing.length) {
       out.push(

@@ -1,3 +1,4 @@
+import { PREAPPROVED_TOOLS } from "../src/mcp/preapproved.js";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -118,7 +119,7 @@ test("agy session settings add our rules and keep the user's", () => {
 
   assert.deepEqual(JSON.parse(buildAgySessionSettings({ HOME: tmp })), {
     permissions: {
-      allow: ["command(git)", "mcp(hungry-agents/*)", "command(hungry-agents)"],
+      allow: ["command(git)", ...PREAPPROVED_TOOLS.map((t) => `mcp(hungry-agents/${t})`), "command(hungry-agents)"],
       deny: ["command(sudo)"],
     },
   });

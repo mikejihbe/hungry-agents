@@ -4,7 +4,6 @@ import { loadConfig } from "../../config/schema.js";
 import { HungryPaths } from "../../paths.js";
 import { runSpawn } from "../../orchestration/spawn.js";
 import { parseCliFlag, parseTierFlag } from "../flags.js";
-import { SPAWN_HELP, argvWantsHelp } from "../subcommand-help.js";
 
 export async function runSpawnCommand(
   paths: HungryPaths,
@@ -13,10 +12,6 @@ export async function runSpawnCommand(
   const dashDashIdx = rawArgv.indexOf("--");
   const ownArgs =
     dashDashIdx === -1 ? rawArgv.slice(1) : rawArgv.slice(1, dashDashIdx);
-  if (argvWantsHelp(ownArgs)) {
-    process.stdout.write(SPAWN_HELP);
-    return;
-  }
   const passthrough =
     dashDashIdx === -1 ? [] : rawArgv.slice(dashDashIdx + 1);
 
