@@ -36,7 +36,10 @@ function handoffNudge(
   store.updateLease(leaseId, (l) => {
     l.handoff_nudged = true;
   });
-  return `[hungry-agents] ${lease.account_id} is close to its quota limit. Before you stop, record a handoff with checkpoint_handoff (or \`hungry-agents handoff --summary "…"\`), covering what is done and what is left, then end your turn. The session moves to another account by itself.`;
+  const child = lease.parent_lease_id
+    ? "If your assigned task is finished, post the result to your parent instead (post_to_parent); you need no handoff. Otherwise: "
+    : "";
+  return `[hungry-agents] ${lease.account_id} is close to its quota limit. ${child}Before you stop, record a handoff with checkpoint_handoff (or \`hungry-agents handoff --summary "…"\`), covering what is done and what is left, then end your turn. The session moves to another account by itself.`;
 }
 
 /**

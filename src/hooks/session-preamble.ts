@@ -21,7 +21,7 @@ export function buildHungryAgentsSessionPreamble(
   return [
     "[hungry-agents] Quota-managed session active.",
     `Lease ${leaseId} · account ${accountLabel} · tier ${lease.tier} · ${terminalHint}`,
-    "Running low on quota is not a reason to stop and wait: record a handoff (MCP `checkpoint_handoff`, or `hungry-agents handoff --summary \"…\"`) and end your turn, and the session moves to another account. To move before the limit, pass `move` (`--move`).",
+    "Running low on quota is not a reason to stop and wait: record a handoff (MCP `checkpoint_handoff`, or `hungry-agents handoff --summary \"…\"`) and end your turn, and the session moves to another account. To move before the limit, pass `move` (`--move`). A child that has finished its task and posted the result needs no handoff.",
     "Delegate subtasks via MCP `spawn_child` or `hungry-agents spawn --tier <low|medium|high|max> --prompt \"…\" --detach`.",
     "After you accept a child's result, close it with MCP `close_child` or `hungry-agents agents close --child <lease>`.",
     "Do not use the host in-process subagent/Task tools for quota-routed children.",

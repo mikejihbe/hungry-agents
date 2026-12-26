@@ -1,3 +1,4 @@
+import { SMOKE_DRAIN_ENV } from "../hooks/canary.js";
 import { accountMaxOverageUsd } from "../overage/account.js";
 import {
   attributeOverageTurn,
@@ -169,8 +170,10 @@ export function evaluateHookEvent(
     thresholds = computeOverageDollarThresholds(attributed, overageCapUsd);
   }
 
+  // Lets the live smoke matrix test handoff without spending a real quota.
+  const forceDrain = process.env[SMOKE_DRAIN_ENV] === "1" && lease.state === "ACTIVE";
   const transition = resolveLeaseStateTransition(
-    lease.state,
+    forceDrain ? "DRAINING" : lease.state,
     lease.grace_remaining,
     thresholds,
   );

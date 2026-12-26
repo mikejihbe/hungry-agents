@@ -1,3 +1,4 @@
+import { SMOKE_DRAIN_ENV } from "../hooks/canary.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -34,7 +35,7 @@ import { FsStateStore } from "../state/fs-store.js";
 import { HookHarness } from "../hooks/adapters.js";
 import {
   buildMatrixSpawnPrompt,
-  validatePostSpawn,
+  buildHandoffSpawnPrompt, validateHandoff, validatePostSpawn,
 } from "./post-spawn-validate.js";
 import { ChildIntrospectionBundle } from "./child-introspect.js";
 import { SmokeCheck, SmokeReport, SmokeRunOptions } from "./types.js";
@@ -509,6 +510,11 @@ async function liveSpawnChecks(
             }
             if (mcp && res.ok) push(out, await mcp.check(harness, backend));
           }
+          if (opts.validateSpawn && backend === "hooks_only" && harness !== "cursor") {
+            for (const c of await handoffChecks(paths, harness, parentLeaseId, tier, opts)) {
+              push(out, c);
+            }
+          }
         } catch (err) {
           push(out, {
             id: `live_spawn:${harness}:${backend}`,
@@ -531,6 +537,48 @@ async function liveSpawnChecks(
   } finally {
     if (prevLease === undefined) delete process.env.HUNGRY_AGENTS_LEASE_ID;
     else process.env.HUNGRY_AGENTS_LEASE_ID = prevLease;
+  }
+  return out;
+}
+
+/** Runs one unfinished and one finished child with their leases draining. */
+async function handoffChecks(
+  paths: HungryPaths,
+  harness: HarnessId,
+  parentLeaseId: string,
+  tier: string,
+  opts: { spawnTimeoutMs?: number; spawnPollMs?: number },
+): Promise<SmokeCheck[]> {
+  const out: SmokeCheck[] = [];
+  const previous = process.env[SMOKE_DRAIN_ENV];
+  process.env[SMOKE_DRAIN_ENV] = "1";
+  try {
+    for (const scenario of ["unfinished", "finished"] as const) {
+      const res = await runSpawn(
+        {
+          tier: tier as "medium",
+          cli: harness,
+          prompt: buildHandoffSpawnPrompt(harness, scenario),
+          parent_lease_id: parentLeaseId,
+          terminal_backend: "hooks_only",
+          detach: true,
+        },
+        paths,
+      );
+      out.push(
+        await validateHandoff(
+          paths,
+          harness,
+          scenario,
+          res.child_lease_id ?? "",
+          opts.spawnTimeoutMs,
+          opts.spawnPollMs,
+        ),
+      );
+    }
+  } finally {
+    if (previous === undefined) delete process.env[SMOKE_DRAIN_ENV];
+    else process.env[SMOKE_DRAIN_ENV] = previous;
   }
   return out;
 }

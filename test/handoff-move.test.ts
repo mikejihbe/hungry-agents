@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { writeExplicitHandoff } from "../src/handoff/fallback.js";
-import { renderHookOutcome } from "../src/hooks/adapters.js";
+import { HookHarness, renderHookOutcome } from "../src/hooks/adapters.js";
+import { openAgentsStore } from "../src/orchestration/db.js";
 import { runManagedHookPipeline } from "../src/hooks/managed-pipeline.js";
 import { createEmptyConfig } from "../src/config/schema.js";
 import { buildDefaultAccountSpec } from "../src/config/mutate.js";
@@ -73,27 +74,60 @@ describe("proactive handoff", () => {
     );
     assert.deepEqual(JSON.parse(out.stdout), { decision: "block", reason: "hand off" });
   });
-
-  it("sends an agent stopping while draining back once to hand off", () => {
-    const paths = resolveHungryPaths(
-      { HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"), HUNGRY_AGENTS_DATA_DIR: join(tmp, "data") },
-      process.platform,
-      tmp,
-    );
-    const config = createEmptyConfig();
-    const account = buildDefaultAccountSpec({ cli: "claude", name: "a", defaults: config.defaults, paths });
-    config.accounts.push(account);
-    set({ state: "DRAINING" });
-    const stop = () =>
-      runManagedHookPipeline({
-        harness: "claude",
-        leaseId: lease.lease_id,
-        input: { event: "Stop", category: "other", cwd: tmp } as never,
-        paths,
-        config,
-        store,
-      }).continueWith;
-    assert.match(stop()!, /record a handoff/);
-    assert.equal(stop(), undefined);
-  });
 });
+
+/** What each harness's Stop reply must say to keep the agent going. */
+const KEEP_GOING: Record<HookHarness, string> = {
+  claude: "block",
+  grok: "block",
+  agy: "continue",
+  opencode: "",
+};
+
+for (const harness of Object.keys(KEEP_GOING) as HookHarness[]) {
+  describe(`handoff at Stop: ${harness}`, () => {
+    const stop = () => {
+      const paths = resolveHungryPaths(
+        { HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"), HUNGRY_AGENTS_DATA_DIR: join(tmp, "data") },
+        process.platform,
+        tmp,
+      );
+      const config = createEmptyConfig();
+      const account = buildDefaultAccountSpec({ cli: harness, name: "a", defaults: config.defaults, paths });
+      config.accounts.push(account);
+      set({ account_id: account.id, cli: harness });
+      const input = { event: "Stop", category: "other", cwd: tmp } as never;
+      const verdict = runManagedHookPipeline({ harness, leaseId: lease.lease_id, input, paths, config, store });
+      return { paths, verdict, out: renderHookOutcome(harness, input, verdict).stdout };
+    };
+
+    it("sends a draining agent back once", () => {
+      set({ state: "DRAINING" });
+      const reply = JSON.parse(stop().out);
+      assert.match(reply.reason ?? reply.continueWith, /record a handoff/);
+      if (KEEP_GOING[harness]) assert.equal(reply.decision, KEEP_GOING[harness]);
+      assert.equal(stop().verdict.continueWith, undefined);
+    });
+
+    it("leaves a child that has reported its result alone", () => {
+      set({ state: "DRAINING", parent_lease_id: "parent" });
+      const paths = resolveHungryPaths({ HUNGRY_AGENTS_STATE_DIR: join(tmp, "state") }, process.platform, tmp);
+      const agents = openAgentsStore(paths);
+      agents.insertMessage({
+        root_lease_id: "parent",
+        from_lease_id: lease.lease_id,
+        to_lease_id: "parent",
+        kind: "result",
+        deliver: "hook",
+        body: "done",
+      });
+      agents.close();
+      assert.doesNotMatch(stop().verdict.continueWith ?? "", /record a handoff/);
+    });
+
+    it("tells an unfinished child it may report instead", () => {
+      set({ state: "DRAINING", parent_lease_id: "parent" });
+      assert.match(stop().verdict.continueWith!, /post the result to your parent/);
+    });
+  });
+}
