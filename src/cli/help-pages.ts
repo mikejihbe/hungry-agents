@@ -259,8 +259,12 @@ const PAGES: Record<string, Page> = {
   },
   probe: {
     summary: "Query live quotas now",
-    usage: ["probe [<account>] [--debug] [--json]"],
-    options: ["--debug                         Include raw provider responses", JSON_OPT],
+    usage: ["probe [<account>] [--force] [--debug] [--json]"],
+    options: [
+      "--force                         Query even while cooling down after an HTTP 429",
+      "--debug                         Include raw provider responses",
+      JSON_OPT,
+    ],
     examples: ["probe", "probe claude:work --debug"],
   },
   "set-quota": {
