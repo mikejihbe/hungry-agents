@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
@@ -8,159 +6,57 @@ import {
   runInteractiveLogin,
   snapshotClaudeProfileCredentials,
 } from "../src/cli/interactive-login.js";
+import { tempDir, writeJson } from "./helpers.js";
 
-function sh(script: string): { bin: string; args: string[] } {
-  return { bin: "/bin/sh", args: ["-c", script] };
-}
+const login = (script: string, signedIn?: boolean) =>
+  runInteractiveLogin({
+    bin: "/bin/sh",
+    args: ["-c", script],
+    env: process.env,
+    ...(signedIn === undefined ? {} : { detectSuccess: async () => signedIn, pollIntervalMs: 50, detectTimeoutMs: 5000 }),
+  });
 
 describe("runInteractiveLogin", () => {
-  it("closes a child that stays interactive once auth is detected", async () => {
-    const { bin, args } = sh("exec sleep 60");
-    const started = Date.now();
-    const result = await runInteractiveLogin({
-      bin,
-      args,
-      env: process.env,
-      detectSuccess: async () => true,
-      pollIntervalMs: 50,
-      detectTimeoutMs: 5000,
-    });
-    assert.equal(result.success, true);
-    assert.equal(result.authDetected, true);
-    assert.ok(
-      Date.now() - started < 10_000,
-      "runner should terminate the interactive child instead of waiting",
-    );
+  it("closes a child that stays interactive once auth is detected", { timeout: 10_000 }, async () => {
+    const res = await login("exec sleep 60", true);
+    assert.deepEqual([res.success, res.authDetected], [true, true]);
   });
 
-  it("treats a clean exit as success without consulting detectSuccess", async () => {
-    const { bin, args } = sh("exit 0");
-    const result = await runInteractiveLogin({
-      bin,
-      args,
-      env: process.env,
-      detectSuccess: async () => false,
-      pollIntervalMs: 50,
-      detectTimeoutMs: 5000,
+  for (const [name, script, signedIn, success, exitCode] of [
+    ["treats a clean exit as success without consulting detectSuccess", "exit 0", false, true, 0],
+    ["reports success when auth was detected but the child exited non-zero", "exit 3", true, true, 3],
+    ["propagates failure when the child exits non-zero without detected auth", "exit 7", false, false, 7],
+    ["waits for a plain child exit when no detector is provided", "exit 0", undefined, true, 0],
+  ] as const) {
+    it(name, async () => {
+      const res = await login(script, signedIn);
+      assert.deepEqual([res.success, res.exitCode, Boolean(res.authDetected)], [success, exitCode, signedIn ?? false]);
     });
-    assert.equal(result.success, true);
-    assert.equal(result.exitCode, 0);
-    assert.equal(result.authDetected, false);
-  });
-
-  it("reports success when auth was detected but the child exited non-zero", async () => {
-    const { bin, args } = sh("exit 3");
-    const result = await runInteractiveLogin({
-      bin,
-      args,
-      env: process.env,
-      detectSuccess: async () => true,
-      pollIntervalMs: 50,
-      detectTimeoutMs: 5000,
-    });
-    assert.equal(result.success, true);
-    assert.equal(result.authDetected, true);
-    assert.equal(result.exitCode, 3);
-  });
-
-  it("propagates failure when the child exits non-zero without detected auth", async () => {
-    const { bin, args } = sh("exit 7");
-    const result = await runInteractiveLogin({
-      bin,
-      args,
-      env: process.env,
-      detectSuccess: async () => false,
-      pollIntervalMs: 50,
-      detectTimeoutMs: 5000,
-    });
-    assert.equal(result.success, false);
-    assert.equal(result.exitCode, 7);
-    assert.equal(result.authDetected, false);
-  });
-
-  it("waits for a plain child exit when no detector is provided", async () => {
-    const { bin, args } = sh("exit 0");
-    const result = await runInteractiveLogin({
-      bin,
-      args,
-      env: process.env,
-    });
-    assert.equal(result.success, true);
-    assert.equal(result.exitCode, 0);
-  });
+  }
 });
 
 describe("claude profile credential snapshots", () => {
-  it("reads a profile .credentials.json and ignores other profiles", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "ha-creds-"));
-    try {
-      const profileDir = join(tmp, "profile");
-      const otherDir = join(tmp, "other");
-      mkdirSync(profileDir, { recursive: true });
-      mkdirSync(otherDir, { recursive: true });
-      // Linux platform keeps the snapshot off the macOS Keychain path.
-      assert.equal(
-        await snapshotClaudeProfileCredentials(profileDir, "linux"),
-        null,
-      );
-      writeFileSync(
-        join(profileDir, ".credentials.json"),
-        JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat-test" } }),
-      );
-      const snap = await snapshotClaudeProfileCredentials(profileDir, "linux");
-      assert.ok(snap && snap.includes("sk-ant-oat-test"));
-      assert.equal(
-        await snapshotClaudeProfileCredentials(otherDir, "linux"),
-        null,
-      );
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
+  // Naming linux keeps these off the macOS Keychain.
+  const signIn = (profile: string, accessToken: string) =>
+    writeJson(join(profile, ".credentials.json"), { claudeAiOauth: { accessToken } });
+  const snapshot = (profile: string) => snapshotClaudeProfileCredentials(profile, "linux");
+
+  it("reads a profile's .credentials.json and ignores other profiles", async () => {
+    const tmp = tempDir();
+    signIn(join(tmp, "profile"), "sk-ant-oat-test");
+    assert.match((await snapshot(join(tmp, "profile"))) ?? "", /sk-ant-oat-test/);
+    assert.equal(await snapshot(join(tmp, "other")), null);
   });
 
   it("detects credential changes since a snapshot", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "ha-creds-changed-"));
-    try {
-      const profileDir = join(tmp, "profile");
-      const before = await claudeProfileCredentialsChanged(
-        null,
-        profileDir,
-        "linux",
-      );
-      assert.equal(before, false);
-      mkdirSync(profileDir, { recursive: true });
-      writeFileSync(
-        join(profileDir, ".credentials.json"),
-        JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat-new" } }),
-      );
-      const beforeSnap = await snapshotClaudeProfileCredentials(
-        profileDir,
-        "linux",
-      );
-      assert.ok(beforeSnap);
-      // Unchanged credentials => not a new login.
-      assert.equal(
-        await claudeProfileCredentialsChanged(beforeSnap, profileDir, "linux"),
-        false,
-      );
-      // Re-auth with a fresh token => changed.
-      writeFileSync(
-        join(profileDir, ".credentials.json"),
-        JSON.stringify({
-          claudeAiOauth: { accessToken: "sk-ant-oat-refreshed" },
-        }),
-      );
-      assert.equal(
-        await claudeProfileCredentialsChanged(beforeSnap, profileDir, "linux"),
-        true,
-      );
-      // Fresh profile (no prior snapshot) => appearance counts as changed.
-      assert.equal(
-        await claudeProfileCredentialsChanged(null, profileDir, "linux"),
-        true,
-      );
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
+    const profile = join(tempDir(), "profile");
+    const changedSince = (before: string | null) => claudeProfileCredentialsChanged(before, profile, "linux");
+    assert.equal(await changedSince(null), false);
+    signIn(profile, "sk-ant-oat-new");
+    assert.equal(await changedSince(null), true);
+    const before = await snapshot(profile);
+    assert.equal(await changedSince(before), false);
+    signIn(profile, "sk-ant-oat-refreshed");
+    assert.equal(await changedSince(before), true);
   });
 });

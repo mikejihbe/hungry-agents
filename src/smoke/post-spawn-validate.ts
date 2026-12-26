@@ -14,7 +14,7 @@ import { buildChildIntrospectionBundle } from "./child-introspect.js";
 import { harnessVersion, observe, recordObservation } from "./observations.js";
 import { checksAbout, type SmokeCheck } from "./types.js";
 
-export function smokeMarker(harness: HarnessId): string {
+function smokeMarker(harness: HarnessId): string {
   return `SMOKED-${harness}`;
 }
 

@@ -1,29 +1,23 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runDoctor } from "../src/cli/doctor.js";
 import { removeFencedBlock, runInstall, runUninstall, upsertFencedBlock } from "../src/cli/installer.js";
-import { resolveHungryPaths } from "../src/paths.js";
+import { sandbox, tempDir, withEnv } from "./helpers.js";
 
 /** A home whose startup files put their own `claude` in front, as installers tell people to. */
-function sandbox() {
-  const root = mkdtempSync(join(tmpdir(), "ha-path-"));
-  const home = join(root, "home");
+function setup() {
+  const { paths } = sandbox();
+  const home = tempDir();
   const bin = join(home, ".local", "bin");
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "claude"), "#!/bin/sh\n");
-  chmodSync(join(bin, "claude"), 0o755);
-  const prepend = `export PATH="${bin}:$PATH"\n`;
-  for (const rc of [".zprofile", ".zshrc", ".bashrc", ".bash_profile"]) writeFileSync(join(home, rc), prepend);
-  const paths = resolveHungryPaths({
-    HUNGRY_AGENTS_CONFIG_DIR: join(root, "config"),
-    HUNGRY_AGENTS_DATA_DIR: join(root, "data"),
-    HUNGRY_AGENTS_STATE_DIR: join(root, "state"),
-  });
-  return { root, home, bin, paths };
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+  for (const rc of [".zprofile", ".zshrc", ".bashrc", ".bash_profile"]) {
+    writeFileSync(join(home, rc), `export PATH="${bin}:$PATH"\n`);
+  }
+  return { home, bin, paths };
 }
 
 const resolve = (shell: string, flags: string, home: string): string =>
@@ -35,7 +29,7 @@ const resolve = (shell: string, flags: string, home: string): string =>
 
 for (const [shell, modes] of [["/bin/zsh", ["-c", "-lc", "-ic", "-lic"]], ["/bin/bash", ["-lc", "-ic"]]] as const) {
   test(`${shell} finds the shim first although startup files prepend`, { skip: !existsSync(shell) }, () => {
-    const s = sandbox();
+    const s = setup();
     runInstall(s.paths, { homeDir: s.home, platform: "darwin" });
     for (const flags of modes) {
       const [found, path] = resolve(shell, flags, s.home).split("\n");
@@ -46,7 +40,7 @@ for (const [shell, modes] of [["/bin/zsh", ["-c", "-lc", "-ic", "-lic"]], ["/bin
 }
 
 test("reinstall moves the block to the end; uninstall leaves the other lines apart", () => {
-  const s = sandbox();
+  const s = setup();
   const rc = join(s.home, ".zshrc");
   runInstall(s.paths, { homeDir: s.home, platform: "darwin" });
   writeFileSync(rc, `${readFileSync(rc, "utf8")}export LATER=1\n`);
@@ -63,20 +57,13 @@ test("reinstall moves the block to the end; uninstall leaves the other lines apa
   assert.ok(!existsSync(join(s.home, ".profile")), "a file bash would newly read was created");
 });
 
-test("doctor warns when a command skips its shim", () => {
-  const s = sandbox();
+test("doctor warns when a command skips its shim", async () => {
+  const s = setup();
   runInstall(s.paths, { homeDir: s.home, platform: "darwin", modifyPath: false });
-  const before = process.env.PATH;
-  const check = (path: string) => {
-    process.env.PATH = path;
-    return runDoctor(s.paths).checks.find((c) => c.name === "shims_on_path")!;
-  };
-  try {
-    const behind = check(`${s.bin}:${s.paths.shimsDir}`);
-    assert.equal(behind.status, "warn");
-    assert.match(behind.detail, /claude \(.*\.local\/bin\/claude\)/);
-    assert.equal(check(`${s.paths.shimsDir}:${s.bin}`).status, "pass");
-  } finally {
-    process.env.PATH = before;
-  }
+  const check = (PATH: string) =>
+    withEnv({ PATH }, () => runDoctor(s.paths).checks.find((c) => c.name === "shims_on_path")!);
+  const behind = await check(`${s.bin}:${s.paths.shimsDir}`);
+  assert.equal(behind.status, "warn");
+  assert.match(behind.detail, /claude \(.*\.local\/bin\/claude\)/);
+  assert.equal((await check(`${s.paths.shimsDir}:${s.bin}`)).status, "pass");
 });

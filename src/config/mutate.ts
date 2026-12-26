@@ -17,7 +17,7 @@ import {
  * Normalizes `(cli, rawName)` into `<cli>:<name>` (e.g. `("claude", "work")` -> `"claude:work"`,
  * `("agy", undefined)` -> `"agy:default"`, `("claude", "claude:work")` -> `"claude:work"`).
  */
-export function normalizeAccountId(cli: HarnessId, rawName?: string): string {
+function normalizeAccountId(cli: HarnessId, rawName?: string): string {
   const trimmed = (rawName ?? "").trim();
   if (!trimmed) {
     return `${cli}:default`;
@@ -164,7 +164,7 @@ const HARNESS_DEFAULTS: Record<Exclude<HarnessId, "opencode">, HarnessDefaults> 
   },
 };
 
-export function buildDefaultModelsForCli(
+function buildDefaultModelsForCli(
   cli: HarnessId,
   customModelId?: string,
 ): Partial<Record<CapabilityTier, ModelTierSpec>> {

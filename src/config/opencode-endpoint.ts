@@ -21,7 +21,7 @@ interface OpenCodeUserConfig {
 }
 
 /** Candidate user-level opencode config paths, in priority order. */
-export function openCodeConfigCandidates(
+function openCodeConfigCandidates(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): string[] {

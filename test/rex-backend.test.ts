@@ -1,13 +1,7 @@
 import assert from "node:assert/strict";
-import {
-  chmodSync,
-  copyFileSync,
-  mkdtempSync,
-  mkdirSync,
-  readFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { deliverNudgeForSpawn, resolveSpawnTerminalBackend } from "../src/orchestration/terminal-backends/registry.js";
 import {
@@ -15,155 +9,63 @@ import {
   parseRexCreationJson,
   resolveRexBinary,
   rexServerReachable,
+  writeRexEnvFile,
 } from "../src/orchestration/terminal-backends/rex-cli.js";
-import {
-  rexBackend,
-  spawnChildInRex,
-} from "../src/orchestration/terminal-backends/rex.js";
-import { resolveHungryPaths } from "../src/paths.js";
-import { SpawnRow } from "../src/orchestration/types.js";
+import { rexBackend, spawnChildInRex } from "../src/orchestration/terminal-backends/rex.js";
+import type { SpawnRow } from "../src/orchestration/types.js";
+import { resolveDistBundlePaths } from "../src/shims/harness-artifacts.js";
+import { sandbox, tempDir, withEnv } from "./helpers.js";
 
-const fakeRex = join(process.cwd(), "test", "fixtures", "fake-rex.mjs");
+const fakeRex = resolve("test/fixtures/fake-rex.mjs");
+const useFakeRex = { HUNGRY_AGENTS_REX_BIN: fakeRex };
+const insideRex = { REX_BLOCK: "block:01a10d99", REX_SERVER: "/nonexistent/rex.sock" };
 
-function makePaths(tmp: string) {
-  return resolveHungryPaths({
-    HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
-    HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "config"),
-    HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
-  });
-}
-
-function envWithFakeRex(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return {
-    ...process.env,
-    HUNGRY_AGENTS_REX_BIN: fakeRex,
-    ...extra,
-  };
-}
-
-test("isInsideRexTerminal reads Rex block context env", () => {
+test("the backend is Rex inside a Rex terminal, unless told otherwise or its server is gone", () => {
   assert.equal(isInsideRexTerminal({}), false);
-  assert.equal(
-    isInsideRexTerminal({
-      REX_BLOCK: "block:01a10d99",
-      REX_SERVER: "/path/socket",
-    }),
-    true,
-  );
+  assert.equal(isInsideRexTerminal(insideRex), true);
+  const { paths } = sandbox();
+  const noServer = { ...insideRex, HUNGRY_AGENTS_REX_BIN: "/nonexistent/rex" };
+  assert.throws(() => resolveSpawnTerminalBackend(paths, undefined, noServer), /rex ls.*failed/i);
+  assert.equal(resolveSpawnTerminalBackend(paths, "hooks_only", noServer), "hooks_only");
 });
 
-test("resolveSpawnTerminalBackend errors when Rex env set but server unreachable", () => {
-  const tmp = mkdtempSync(join(tmpdir(), "ha-rex-fail-"));
-  const paths = makePaths(tmp);
-  assert.throws(
-    () =>
-      resolveSpawnTerminalBackend(paths, undefined, {
-        REX_BLOCK: "block:x",
-        REX_SERVER: "/nonexistent/rex.sock",
-        HUNGRY_AGENTS_REX_BIN: "/nonexistent/rex",
-      }),
-    /rex ls.*failed/i,
-  );
-});
-
-test("resolveSpawnTerminalBackend prefers explicit flag", () => {
-  const tmp = mkdtempSync(join(tmpdir(), "ha-rex-res-"));
-  const paths = makePaths(tmp);
-  assert.equal(
-    resolveSpawnTerminalBackend(paths, "hooks_only", {
-      REX_BLOCK: "block:x",
-      REX_SERVER: "sock",
-    }),
-    "hooks_only",
-  );
-});
-
-test("parseRexCreationJson accepts block_id shape", () => {
-  const parsed = parseRexCreationJson(
-    JSON.stringify({ block_id: "block:abc", session_id: "session:xyz" }),
-  );
-  assert.equal(parsed?.block_id, "block:abc");
-  assert.equal(parsed?.session_id, "session:xyz");
-});
-
-test("parseRexCreationJson accepts rex run block_ids array", () => {
-  const parsed = parseRexCreationJson(
-    JSON.stringify({
-      window_id: "window:01a",
-      block_ids: ["block:01b"],
-      revision: 51,
-    }),
-  );
-  assert.equal(parsed?.block_id, "block:01b");
-  assert.equal(parsed?.window_id, "window:01a");
-});
-
-test("resolveRexBinary finds rex on PATH when env is passed correctly", () => {
-  chmodSync(fakeRex, 0o755);
-  const tmp = mkdtempSync(join(tmpdir(), "ha-rex-bin-"));
-  const paths = makePaths(tmp);
-  const binDir = join(tmp, "bin");
-  mkdirSync(binDir, { recursive: true });
-  const fakeInPath = join(binDir, "rex");
-  copyFileSync(fakeRex, fakeInPath);
-  chmodSync(fakeInPath, 0o755);
-  const resolved = resolveRexBinary(paths, { PATH: binDir });
-  assert.equal(resolved, fakeInPath);
-});
-
-test("rex backend reaches fake rex and delivers nudge", async () => {
-  chmodSync(fakeRex, 0o755);
-  const tmp = mkdtempSync(join(tmpdir(), "ha-rex-"));
-  const paths = makePaths(tmp);
-  const env = envWithFakeRex();
-  assert.equal(rexServerReachable(paths, env), true);
-
-  const spawn: SpawnRow = {
-    spawn_id: "s1",
-    root_lease_id: "root",
-    parent_lease_id: "parent",
-    child_lease_id: "child",
-    spawn_seq: 1,
-    terminal_backend: "rex",
-    backend_handle_json: JSON.stringify({ block_id: "block:fake-rex-child" }),
-    tail_log_path: null,
-    created_at_ms: Date.now(),
-    ended_at_ms: null,
-    activity_state: null,
-    activity_at_ms: null,
-  };
-
-  const prevBin = process.env.HUNGRY_AGENTS_REX_BIN;
-  process.env.HUNGRY_AGENTS_REX_BIN = fakeRex;
-  try {
-    assert.equal(rexBackend.available(paths), true);
-    const nudge = await deliverNudgeForSpawn(paths, spawn, {
-      body: "continue",
-      submit: true,
-    });
-    assert.equal(nudge.delivered, true);
-
-    const tail = rexBackend.readTail!(paths, { block_id: "block:fake-rex-child" }, 5);
-    assert.ok(tail?.includes("line2"));
-  } finally {
-    if (prevBin === undefined) delete process.env.HUNGRY_AGENTS_REX_BIN;
-    else process.env.HUNGRY_AGENTS_REX_BIN = prevBin;
+test("parseRexCreationJson accepts each shape Rex has answered with", () => {
+  for (const [answer, expected] of [
+    [{ block_id: "block:a", session_id: "session:x" }, { block_id: "block:a", session_id: "session:x", window_id: undefined }],
+    [{ window_id: "window:a", block_ids: ["block:b"], revision: 51 }, { block_id: "block:b", session_id: undefined, window_id: "window:a" }],
+    [{ block: { id: "block:c" }, window: { id: "window:c" } }, { block_id: "block:c", session_id: undefined, window_id: "window:c" }],
+    [{ id: "session:only" }, null],
+  ] as const) {
+    assert.deepEqual(parseRexCreationJson(JSON.stringify(answer)), expected);
   }
+  assert.equal(parseRexCreationJson(""), null);
 });
 
-test("spawnChildInRex returns rex block handle, focuses by default, renames window, and orders after parent", () => {
-  chmodSync(fakeRex, 0o755);
-  const tmp = mkdtempSync(join(tmpdir(), "ha-rex-sp-"));
-  const paths = makePaths(tmp);
-  const leaseOut = join(tmp, "lease-out.txt");
-  const logFile = join(tmp, "rex-calls.jsonl");
+test("resolveRexBinary finds rex on the PATH it is given", () => {
+  const bin = tempDir();
+  copyFileSync(fakeRex, join(bin, "rex"));
+  chmodSync(join(bin, "rex"), 0o755);
+  assert.equal(resolveRexBinary(sandbox().paths, { PATH: bin }), join(bin, "rex"));
+});
+
+test("rex backend delivers nudges and reads the tail", async () => {
+  const { paths } = sandbox();
+  const handle = { block_id: "block:fake-rex-child" };
+  const spawned = { terminal_backend: "rex", child_lease_id: "child", backend_handle_json: JSON.stringify(handle) } as SpawnRow;
+  await withEnv(useFakeRex, async () => {
+    assert.equal(rexServerReachable(paths), true);
+    assert.equal(rexBackend.available(paths), true);
+    assert.equal((await deliverNudgeForSpawn(paths, spawned, { body: "continue", submit: true })).delivered, true);
+    assert.match(rexBackend.readTail!(paths, handle, 5) ?? "", /line2/);
+  });
+});
+
+test("spawnChildInRex focuses by default, names the window and places it after its parent's", () => {
+  const { paths, tmp, env } = sandbox();
+  const log = join(tmp, "rex-calls.jsonl");
   const handle = spawnChildInRex(paths, {
     argv: [process.execPath, "-e", "process.exit(0)"],
-    env: envWithFakeRex({
-      HUNGRY_AGENTS_LEASE_OUT_FILE: leaseOut,
-      REX_BLOCK: "block:parent",
-      FAKE_REX_LOG: logFile,
-    }),
+    env: { ...env, ...useFakeRex, REX_BLOCK: "block:parent", FAKE_REX_LOG: log },
     cwd: tmp,
     label: "ha-test",
     windowLabel: "↳ #1 claude (claude:work)",
@@ -171,32 +73,24 @@ test("spawnChildInRex returns rex block handle, focuses by default, renames wind
   assert.equal(handle.block_id, "block:fake-rex-child");
   assert.equal(handle.window_id, "window:fake-rex-child");
 
-  const calls = readFileSync(logFile, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line) as string[]);
+  const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
+  const call = (...words: string[]) => calls.find((c) => words.every((w) => c.includes(w))) ?? assert.fail(`no rex ${words.join(" ")}`);
+  assert.ok(call("run").includes("--focus=true"));
+  assert.ok(!call("run").includes("--keep-open"));
+  assert.ok(call("window", "rename").includes("↳ #1 claude (claude:work)"));
+  assert.ok(call("window", "move", "--after").includes("window:parent"));
+});
 
-  const runCall = calls.find((c) => c.includes("run"));
-  assert.ok(runCall, "expected rex run call");
-  assert.ok(runCall.includes("--focus=true"), "expected --focus=true by default");
-  assert.ok(
-    !runCall.includes("--keep-open"),
-    "interactive Rex spawn should not set --keep-open",
-  );
-
-  const renameCall = calls.find(
-    (c) => c.includes("window") && c.includes("rename"),
-  );
-  assert.ok(
-    renameCall?.includes("↳ #1 claude (claude:work)"),
-    "expected rex window rename with hierarchical label",
-  );
-
-  const moveCall = calls.find(
-    (c) => c.includes("window") && c.includes("move"),
-  );
-  assert.ok(
-    moveCall?.includes("--after") && moveCall.includes("window:parent"),
-    "expected rex window move --after window:parent",
-  );
+test("rex-launch gives the command our environment and deletes the file", () => {
+  const file = writeRexEnvFile(sandbox().paths, { ANTHROPIC_API_KEY: "a b\n'c'", UNRELATED: "no" });
+  if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
+  const script =
+    "process.stdout.write(JSON.stringify([process.env.ANTHROPIC_API_KEY, process.env.UNRELATED ?? null])); process.exit(3)";
+  const run = spawnSync(process.execPath, [resolveDistBundlePaths().rexLaunchMjs, file, process.execPath, "-e", script], {
+    encoding: "utf8",
+    env: {},
+  });
+  assert.deepEqual(JSON.parse(run.stdout), ["a b\n'c'", null]);
+  assert.equal(run.status, 3);
+  assert.equal(existsSync(file), false);
 });

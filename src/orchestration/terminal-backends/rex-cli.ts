@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { HungryPaths } from "../../paths.js";
+import type { HungryPaths } from "../../paths.js";
 import { resolveUpstreamBinary } from "../../shims/resolve-binary.js";
 
 export function resolveRexBinary(
@@ -14,47 +14,19 @@ export function resolveRexBinary(
   return resolveUpstreamBinary("rex", paths.shimsDir, env);
 }
 
-export interface RexExecResult {
-  stdout: string;
-  stderr: string;
-  status: number;
-}
-
 export function execRex(
   paths: HungryPaths,
   args: string[],
-  opts?: {
-    env?: NodeJS.ProcessEnv;
-    input?: string;
-    maxBuffer?: number;
-  },
-): RexExecResult {
-  const binary = resolveRexBinary(paths, opts?.env);
-  if (!binary) {
-    return { stdout: "", stderr: "rex binary not found", status: 127 };
-  }
-  try {
-    const stdout = execFileSync(binary, args, {
-      env: opts?.env ?? process.env,
-      encoding: "utf8",
-      input: opts?.input,
-      maxBuffer: opts?.maxBuffer ?? 4 * 1024 * 1024,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    return { stdout: String(stdout), stderr: "", status: 0 };
-  } catch (err) {
-    const e = err as {
-      status?: number;
-      stdout?: string | Buffer;
-      stderr?: string | Buffer;
-      message?: string;
-    };
-    return {
-      stdout: e.stdout ? String(e.stdout) : "",
-      stderr: e.stderr ? String(e.stderr) : (e.message ?? ""),
-      status: typeof e.status === "number" ? e.status : 1,
-    };
-  }
+  { env = process.env }: { env?: NodeJS.ProcessEnv } = {},
+): { stdout: string; stderr: string; status: number } {
+  const binary = resolveRexBinary(paths, env);
+  if (!binary) return { stdout: "", stderr: "rex binary not found", status: 127 };
+  const res = spawnSync(binary, args, { env, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+  return {
+    stdout: res.stdout ?? "",
+    stderr: res.stderr || (res.error?.message ?? ""),
+    status: res.status ?? 1,
+  };
 }
 
 /**
@@ -71,69 +43,38 @@ export function isInsideRexTerminal(
 }
 
 /** `rex ls -q` — quick reachability probe. */
-export function rexServerReachable(
-  paths: HungryPaths,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  if (!resolveRexBinary(paths, env)) return false;
-  const res = execRex(paths, ["ls", "-q"], { env });
-  return res.status === 0;
+export function rexServerReachable(paths: HungryPaths, env: NodeJS.ProcessEnv = process.env): boolean {
+  return execRex(paths, ["ls", "-q"], { env }).status === 0;
 }
 
-export interface RexCreationResult {
-  block_id: string;
-  session_id?: string;
-  window_id?: string;
-  raw: Record<string, unknown>;
+/** The first of these that is an id, given as text or as `{ id }`. */
+function firstId(...candidates: unknown[]): string | undefined {
+  for (const candidate of candidates) {
+    const id = typeof candidate === "object" ? (candidate as { id?: unknown } | null)?.id : candidate;
+    if (typeof id === "string" && id.trim()) return id.trim();
+  }
+  return undefined;
 }
 
-export function parseRexCreationJson(stdout: string): RexCreationResult | null {
-  const trimmed = stdout.trim();
-  if (!trimmed) return null;
+/** Rex versions name the same ids differently, so take any of the shapes seen. */
+export function parseRexCreationJson(
+  stdout: string,
+): { block_id: string; session_id?: string; window_id?: string } | null {
+  let raw: Record<string, unknown>;
   try {
-    const raw = JSON.parse(trimmed) as Record<string, unknown>;
-    const blockIds = raw.block_ids;
-    const firstBlockId = Array.isArray(blockIds) ? blockIds[0] : undefined;
-    const blockFromArray =
-      typeof firstBlockId === "string" && firstBlockId.trim()
-        ? firstBlockId.trim()
-        : null;
-    const block: string | null =
-      blockFromArray ||
-      (typeof raw.block_id === "string" ? raw.block_id : null) ||
-      (typeof raw.block === "string" ? raw.block : null) ||
-      (raw.block &&
-      typeof raw.block === "object" &&
-      typeof (raw.block as { id?: string }).id === "string"
-        ? (raw.block as { id: string }).id
-        : null) ||
-      (typeof raw.id === "string" && raw.id.startsWith("block:")
-        ? raw.id
-        : null) ||
-      null;
-    if (!block) return null;
-    const session_id =
-      typeof raw.session_id === "string"
-        ? raw.session_id
-        : typeof raw.session === "string"
-          ? raw.session
-          : raw.session &&
-              typeof raw.session === "object" &&
-              typeof (raw.session as { id?: string }).id === "string"
-            ? (raw.session as { id: string }).id
-            : undefined;
-    const window_id =
-      typeof raw.window_id === "string"
-        ? raw.window_id
-        : raw.window &&
-            typeof raw.window === "object" &&
-            typeof (raw.window as { id?: string }).id === "string"
-          ? (raw.window as { id: string }).id
-          : undefined;
-    return { block_id: block, session_id, window_id, raw };
+    raw = JSON.parse(stdout) as Record<string, unknown>;
   } catch {
     return null;
   }
+  const blockIds = Array.isArray(raw.block_ids) ? raw.block_ids : [];
+  const ownId = String(raw.id).startsWith("block:") ? raw.id : undefined;
+  const block_id = firstId(blockIds[0], raw.block_id, raw.block, ownId);
+  if (!block_id) return null;
+  return {
+    block_id,
+    session_id: firstId(raw.session_id, raw.session),
+    window_id: firstId(raw.window_id, raw.window),
+  };
 }
 
 const REX_PASSTHROUGH_ENV_PREFIXES = [
@@ -162,50 +103,27 @@ const REX_PASSTHROUGH_ENV_KEYS = new Set([
   "SSH_AUTH_SOCK",
 ]);
 
-export interface RexBlockSummary {
-  block_id: string;
-  window_id?: string;
-  label?: string;
-}
-
 /** Lightweight block->window listing in the target/current session (`rex block ls --json`). */
 export function listRexSessionBlocks(
   paths: HungryPaths,
   env: NodeJS.ProcessEnv = process.env,
-): RexBlockSummary[] {
-  const server = rexServerTarget(env);
+): Array<{ block_id: string; window_id?: string }> {
   const session = rexSessionTarget(env);
-  const res = execRex(
-    paths,
-    [...server, "block", "ls", ...(session ? ["-s", session] : []), "--json"],
-    { env },
-  );
-  if (res.status !== 0 || !res.stdout.trim()) return [];
+  const args = [...rexServerTarget(env), "block", "ls", ...(session ? ["-s", session] : []), "--json"];
   try {
-    const parsed = JSON.parse(res.stdout) as { blocks?: unknown[] };
-    if (!Array.isArray(parsed.blocks)) return [];
-    const out: RexBlockSummary[] = [];
-    for (const item of parsed.blocks) {
-      if (!item || typeof item !== "object") continue;
-      const b = item as Record<string, unknown>;
-      if (typeof b.block_id !== "string" || !b.block_id.trim()) continue;
-      out.push({
-        block_id: b.block_id.trim(),
-        window_id:
-          typeof b.window_id === "string" && b.window_id.trim()
-            ? b.window_id.trim()
-            : undefined,
-        label: typeof b.label === "string" ? b.label : undefined,
-      });
-    }
-    return out;
+    const { blocks } = JSON.parse(execRex(paths, args, { env }).stdout) as { blocks?: unknown };
+    if (!Array.isArray(blocks)) return [];
+    return blocks.flatMap((block) => {
+      const block_id = firstId(block?.block_id);
+      return block_id ? [{ block_id, window_id: firstId(block.window_id) }] : [];
+    });
   } catch {
     return [];
   }
 }
 
 /** The part of our environment a child in a new block needs. */
-export function rexChildEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+function rexChildEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined || value === "") continue;
@@ -227,17 +145,10 @@ export function writeRexEnvFile(paths: HungryPaths, env: NodeJS.ProcessEnv): str
 }
 
 export function rexSessionTarget(env: NodeJS.ProcessEnv): string | undefined {
-  const s =
-    env.HUNGRY_AGENTS_REX_SESSION?.trim() ||
-    env.REX_SESSION?.trim() ||
-    undefined;
-  return s || undefined;
+  return env.HUNGRY_AGENTS_REX_SESSION?.trim() || env.REX_SESSION?.trim() || undefined;
 }
 
 export function rexServerTarget(env: NodeJS.ProcessEnv): string[] {
-  const server =
-    env.HUNGRY_AGENTS_REX_SERVER?.trim() ||
-    env.REX_SERVER?.trim() ||
-    undefined;
+  const server = env.HUNGRY_AGENTS_REX_SERVER?.trim() || env.REX_SERVER?.trim();
   return server ? ["-S", server] : [];
 }

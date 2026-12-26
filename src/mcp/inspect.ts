@@ -13,7 +13,7 @@ import type { AccountSpec, HarnessId } from "../types.js";
 import { serversFor, sharedEntries } from "./registry.js";
 import { agyManagedPath, loadSharedMcp, withoutGrokBlock } from "./shared.js";
 
-export interface NativeServer {
+interface NativeServer {
   name: string;
   url?: string;
   source: string;

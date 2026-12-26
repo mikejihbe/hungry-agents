@@ -34,8 +34,9 @@ our hooks.
 
 Agents run this CLI as much as people do.
 
-- Every command and subcommand has a page in `src/cli/help-pages.ts`, with
-  examples. `--help` prints it and changes nothing.
+- Every command and subcommand is one `command({…})` entry in
+  `src/cli/commands/`, which holds its options, help and examples. `--help`
+  prints that and changes nothing.
 - An error says what to run or choose next, such as listing the accounts when
   one is not found.
 - A command that deletes something takes `--dry-run`.
@@ -51,3 +52,31 @@ This is software that anyone can install. Never build around one person's setup.
 - Prefer what a harness documents (a flag, an env var, an import) to relying on
   its file layout, and check it against the real CLI.
 - A user's own files are read, never rewritten.
+
+## Keep the code small
+
+A cleanup in December 2026 removed a third of `src` and half of `test` with every
+feature intact. These are the habits that had let it grow.
+
+- **One home per fact.** What differs between harnesses is a row in a table keyed
+  by harness, such as `LAUNCH_SETUP` or `HARNESS_DEFAULTS`. Add a row there
+  rather than another `if (cli === …)`. Derive help text, key lists and
+  validation from the definition they describe.
+- **Search, then write.** Look for an existing helper before adding one. When a
+  second copy of something appears, move it to a shared place in the same change.
+- **Parameters need two callers.** Add an option, callback or type parameter when
+  two callers in `src` pass different values. The same goes for a new file or
+  interface with one use.
+- **Check at the edge, then trust the type.** Config files, harness payloads and
+  HTTP answers are checked where they are read. Code past that point takes the
+  type as true, with no second round of `typeof`, casts and fallbacks.
+- **Replacing includes deleting.** The change that adds the new path removes the
+  old one, with its exports, tests and docs. Every export has an importer.
+- **Tests start from `sandbox()`** in `test/helpers.ts`, which gives a throwaway
+  install, accounts, leases, quota readings and fake CLIs. The same behaviour
+  with other inputs is a row in a table. Keep a test if it can fail when every
+  other test passes.
+
+Before you finish, reread the diff and delete each part the feature works
+without. Shorter names and denser lines don't count: fewer ideas do. Give the net
+line change in `src` in the PR, and say what the lines buy if it is large.

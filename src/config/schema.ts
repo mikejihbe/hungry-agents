@@ -18,11 +18,11 @@ import {
   type WindowSpec,
 } from "../types.js";
 
-export class ConfigValidationError extends Error {
+class ConfigValidationError extends Error {
   override name = "ConfigValidationError";
 }
 
-export const DEFAULT_CONFIG_VALUES: DefaultsConfig = {
+const DEFAULT_CONFIG_VALUES: DefaultsConfig = {
   default_tier: "medium",
   warn_watermark: 0.85,
   fuse_watermark: 0.90,
@@ -39,7 +39,7 @@ export const DEFAULT_CONFIG_VALUES: DefaultsConfig = {
   tagged_projects_require_tagged_accounts: false,
 };
 
-export function expectFraction(
+function expectFraction(
   val: unknown,
   ctx: string,
   { allowZero = false, max = 1.0 }: { allowZero?: boolean; max?: number } = {},
@@ -302,7 +302,7 @@ function parseAccount(t: Table, paths: HungryPaths): AccountSpec {
   };
 }
 
-export function validateConfigObject(raw: unknown, paths: HungryPaths = resolveHungryPaths()): HungryConfig {
+function validateConfigObject(raw: unknown, paths: HungryPaths = resolveHungryPaths()): HungryConfig {
   const root = new Table(raw, "config", "");
   const version = root.get("version") ?? 1;
   if (version !== 1) throw new ConfigValidationError(`Unsupported config version: ${String(version)}`);

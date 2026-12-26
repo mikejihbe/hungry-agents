@@ -1,236 +1,73 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it } from "node:test";
-import { buildDefaultAccountSpec } from "../src/config/mutate.js";
-import { createEmptyConfig, saveConfig } from "../src/config/schema.js";
 import { writeExplicitHandoff } from "../src/handoff/fallback.js";
-import { resolveHungryPaths } from "../src/paths.js";
 import { evaluateHookEvent } from "../src/scheduler/fuse-engine.js";
 import { wrapUpShellObjection } from "../src/scheduler/fuse-policy.js";
-import { FsStateStore } from "../src/state/fs-store.js";
+import { sandbox } from "./helpers.js";
 
 describe("Three-Stage Fuse, Per-Lease Handoff Isolation, & Cross-Harness Hooks", () => {
   it("isolates concurrent handoffs per lease in the exact same worktree without git dirtiness", () => {
-    const tmp = mkdtempSync(join(tmpdir(), "ha-handoff-iso-"));
-    try {
-      const paths = resolveHungryPaths(
-        {
-          HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "cfg"),
-          HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
-          HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
-        },
-        "darwin",
-        tmp,
-      );
-      const store = new FsStateStore(paths);
-      const sharedWorktree = join(tmp, "shared-repo");
+    const { store, lease, tmp } = sandbox();
+    const repo = join(tmp, "shared-repo");
+    const [a, b] = ["claude:work", "grok:work"].map((id) => lease(id, { worktree_path: repo })) as [
+      ReturnType<typeof lease>,
+      ReturnType<typeof lease>,
+    ];
+    const files = [a, b].map(
+      (l) => writeExplicitHandoff({ store, lease: l, summaryMarkdown: `Progress from ${l.account_id}` }).handoffPath,
+    );
+    assert.notEqual(files[0], files[1]);
+    assert.match(readFileSync(files[0]!, "utf8"), /Progress from claude:work/);
+    assert.match(readFileSync(files[1]!, "utf8"), /Progress from grok:work/);
+    assert.ok(!existsSync(join(repo, ".hungry-agents")));
 
-      const leaseA = store.createLease({
-        account_id: "claude:work",
-        cli: "claude",
-        tier: "high",
-        pid: process.pid,
-        worktree_path: sharedWorktree,
-        grace_remaining: 4,
-      });
-      const leaseB = store.createLease({
-        account_id: "grok:work",
-        cli: "grok",
-        tier: "medium",
-        pid: process.pid,
-        worktree_path: sharedWorktree,
-        grace_remaining: 4,
-      });
-
-      const hA = writeExplicitHandoff({
-        store,
-        lease: leaseA,
-        summaryMarkdown: "Frontend task progress from Lease A",
-      });
-      const hB = writeExplicitHandoff({
-        store,
-        lease: leaseB,
-        summaryMarkdown: "Backend task progress from Lease B",
-      });
-
-      assert.notEqual(hA.handoffPath, hB.handoffPath);
-      assert.match(readFileSync(hA.handoffPath, "utf8"), /Frontend task progress/);
-      assert.match(readFileSync(hB.handoffPath, "utf8"), /Backend task progress/);
-      // Worktree itself has zero .hungry-agents files written inside it!
-      assert.equal(existsSync(join(sharedWorktree, ".hungry-agents")), false);
-
-      const unclaimed = store.listUnclaimedHandoffs(sharedWorktree);
-      assert.equal(unclaimed.length, 2);
-
-      // Claiming Lease A leaves Lease B unclaimed!
-      store.claimLeaseHandoff(leaseA.lease_id, "successor-lease-1");
-      const remaining = store.listUnclaimedHandoffs(sharedWorktree);
-      assert.equal(remaining.length, 1);
-      assert.equal(remaining[0]!.lease_id, leaseB.lease_id);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
+    assert.equal(store.listUnclaimedHandoffs(repo).length, 2);
+    store.claimLeaseHandoff(a.lease_id, "successor-lease-1");
+    assert.deepEqual(store.listUnclaimedHandoffs(repo).map((h) => h.lease_id), [b.lease_id]);
   });
 
-  it("validates git wrap-up shell allowlist and transitions ACTIVE -> DRAINING -> WRAPPING_UP -> FUSED", () => {
-    assert.equal(
-      wrapUpShellObjection("git add -A && git commit -m 'save'", false), null,
-    );
+  it("allows only saving work in a wrap-up shell", () => {
+    assert.equal(wrapUpShellObjection("git add -A && git commit -m 'save'", false), null);
     assert.notEqual(wrapUpShellObjection("npm test", false), null);
     assert.notEqual(wrapUpShellObjection("git push", false), null);
+  });
 
-    const tmp = mkdtempSync(join(tmpdir(), "ha-fuse-state-"));
-    try {
-      const paths = resolveHungryPaths(
-        {
-          HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "cfg"),
-          HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
-          HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
-        },
-        "darwin",
-        tmp,
+  it("blocks tools past the fuse, counts down grace, and tells each harness in its own way", () => {
+    const s = sandbox();
+    s.account("claude:work", { included_only: true });
+    s.save();
+    const lease = s.lease("claude:work", { grace_remaining: 2 });
+    s.quota("claude:work", { "5h": [0.905, 3], "7d": [0.2, 80] });
+    const before = (tool: object) =>
+      evaluateHookEvent(
+        s.config,
+        s.store,
+        { event: "PreToolUse", leaseId: lease.lease_id, cwd: s.tmp, ...tool },
+        s.paths,
       );
-      const cfg = createEmptyConfig();
-      const acct = buildDefaultAccountSpec({
-        cli: "claude",
-        name: "work",
-        includedOnly: true,
-        defaults: cfg.defaults,
-        paths,
-      });
-      cfg.accounts.push(acct);
-      saveConfig(cfg, paths);
 
-      const store = new FsStateStore(paths);
-      const now = Date.now();
-      const lease = store.createLease({
-        account_id: "claude:work",
-        cli: "claude",
-        tier: "medium",
-        pid: process.pid,
-        worktree_path: tmp,
-        grace_remaining: 2,
-        now_ms: now,
-      });
+    // A blocked command costs no grace; writing the handoff does.
+    const blocked = before({ toolName: "Bash", category: "shell", shellCommand: "pytest" });
+    assert.deepEqual([blocked.allow, blocked.graceRemaining], [false, 2]);
+    const handoff = before({ toolName: "Write", category: "write", targetPath: s.store.handoffFilePath(lease.lease_id) });
+    assert.deepEqual([handoff.allow, handoff.graceRemaining], [true, 1]);
 
-      store.recordAccountQuotes("claude:work", [
-        {
-          account_id: "claude:work",
-          window_id: "5h",
-          probed_at_ms: now,
-          utilization: 0.905,
-          resets_at_ms: now + 3 * 3600_000,
-          status: "ok",
-          latency_ms: 5,
-        },
-        {
-          account_id: "claude:work",
-          window_id: "7d",
-          probed_at_ms: now,
-          utilization: 0.20,
-          resets_at_ms: now + 80 * 3600_000,
-          status: "ok",
-          latency_ms: 5,
-        },
-      ]);
-
-      // Blocked command does not decrement grace_remaining
-      const blocked = evaluateHookEvent(
-        cfg,
-        store,
-        {
-          event: "PreToolUse",
-          leaseId: lease.lease_id,
-          cwd: tmp,
-          toolName: "Bash",
-          category: "shell",
-          shellCommand: "pytest",
-        },
-        paths,
-        now + 50,
-      );
-      assert.equal(blocked.allow, false);
-      assert.equal(blocked.graceRemaining, 2);
-
-      // Dedicated per-lease handoff write is allowed and decrements grace to 1
-      const handoffWrite = evaluateHookEvent(
-        cfg,
-        store,
-        {
-          event: "PreToolUse",
-          leaseId: lease.lease_id,
-          cwd: tmp,
-          toolName: "Write",
-          category: "write",
-          targetPath: store.handoffFilePath(lease.lease_id),
-        },
-        paths,
-        now + 100,
-      );
-      assert.equal(handoffWrite.allow, true);
-      assert.equal(handoffWrite.graceRemaining, 1);
-
-      // Verify subprocess hook dialects for claude (exit 2), grok (stdout deny), and agy (stdout deny)
-      const hookMjs = resolve("dist/hook.mjs");
-      const env = {
-        ...process.env,
-        HUNGRY_AGENTS_CONFIG_DIR: paths.configDir,
-        HUNGRY_AGENTS_DATA_DIR: paths.dataDir,
-        HUNGRY_AGENTS_STATE_DIR: paths.stateDir,
-        HUNGRY_AGENTS_LEASE_ID: lease.lease_id,
-      };
-
-      const claudeRun = spawnSync(
-        process.execPath,
-        [hookMjs, "--harness", "claude", "--event", "PreToolUse"],
-        {
-          input: JSON.stringify({
-            hook_event_name: "PreToolUse",
-            tool_name: "Bash",
-            tool_input: { command: "pytest" },
-          }),
-          encoding: "utf8",
-          env,
-        },
-      );
-      assert.equal(claudeRun.status, 2);
-      assert.match(claudeRun.stderr, /Blocked:/);
-
-      const grokRun = spawnSync(
-        process.execPath,
-        [hookMjs, "--harness", "grok", "--event", "PreToolUse"],
-        {
-          input: JSON.stringify({
-            hookEventName: "PreToolUse",
-            toolName: "Bash",
-            toolInput: { command: "pytest" },
-          }),
-          encoding: "utf8",
-          env,
-        },
-      );
-      assert.equal(grokRun.status, 0);
-      assert.equal(JSON.parse(grokRun.stdout.trim()).decision, "deny");
-
-      const agyRun = spawnSync(
-        process.execPath,
-        [hookMjs, "--harness", "agy", "--event", "PreToolUse"],
-        {
-          input: JSON.stringify({
-            hookEventName: "PreToolUse",
-            toolCall: { name: "run_command", args: { CommandLine: "pytest" } },
-          }),
-          encoding: "utf8",
-          env,
-        },
-      );
-      assert.equal(agyRun.status, 0);
-      assert.equal(JSON.parse(agyRun.stdout.trim()).decision, "deny");
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
+    const claude = s.hook("claude", "PreToolUse", lease.lease_id, {
+      hook_event_name: "PreToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "pytest" },
+    });
+    assert.equal(claude.status, 2);
+    assert.match(claude.stderr, /Blocked:/);
+    for (const [harness, payload] of [
+      ["grok", { hookEventName: "PreToolUse", toolName: "Bash", toolInput: { command: "pytest" } }],
+      ["agy", { hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "pytest" } } }],
+    ] as const) {
+      const res = s.hook(harness, "PreToolUse", lease.lease_id, payload);
+      assert.equal(res.status, 0, harness);
+      assert.equal(JSON.parse(res.stdout).decision, "deny", harness);
     }
   });
 });
