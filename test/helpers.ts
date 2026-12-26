@@ -96,6 +96,7 @@ export function sandbox() {
 
   return {
     tmp,
+    dirs,
     env,
     paths,
     store,
