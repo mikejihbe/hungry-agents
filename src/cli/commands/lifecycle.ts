@@ -9,8 +9,8 @@ import {
   buildDefaultWindowSpec,
   parseDurationHours,
   parseFlexibleFraction,
-  resolveAccountLookup,
 } from "../../config/mutate.js";
+import { requireAccount } from "../errors.js";
 import { loadConfig, saveConfig, writeEmptyConfigIfMissing } from "../../config/schema.js";
 import { detectOpenCodeEndpoint, OpenCodeEndpoint } from "../../config/opencode-endpoint.js";
 import { normalizePathForComparison, resolveHungryPaths, toSafeFileSlug, HungryPaths } from "../../paths.js";
@@ -111,26 +111,29 @@ if (subcmd === "uninstall") {
     options: {
       "purge-state": { type: "boolean", default: false },
       "purge-profiles": { type: "boolean", default: false },
+      "dry-run": { type: "boolean", default: false },
       json: { type: "boolean", default: false },
     },
   });
+  const dryRun = Boolean(values["dry-run"]);
   const res = runUninstall(paths, {
     purgeState: Boolean(values["purge-state"]),
     purgeProfiles: Boolean(values["purge-profiles"]),
+    dryRun,
   });
   if (values.json) {
     process.stdout.write(JSON.stringify(res, null, 2) + "\n");
     return true;
   }
-  process.stdout.write(`Uninstalled hungry-agents.\n`);
+  process.stdout.write(dryRun ? `Dry run: nothing was changed.\n` : `Uninstalled hungry-agents.\n`);
   if (res.removed.length > 0) {
     process.stdout.write(
-      `Removed:\n${res.removed.map((r) => `  - ${r}`).join("\n")}\n`,
+      `${dryRun ? "Would remove" : "Removed"}:\n${res.removed.map((r) => `  - ${r}`).join("\n")}\n`,
     );
   }
   if (res.preserved.length > 0) {
     process.stdout.write(
-      `Preserved (use --purge-state / --purge-profiles to delete):\n${res.preserved.map((p) => `  - ${p}`).join("\n")}\n`,
+      `${dryRun ? "Would preserve" : "Preserved"} (use --purge-state / --purge-profiles to delete):\n${res.preserved.map((p) => `  - ${p}`).join("\n")}\n`,
     );
   }
   return true;
@@ -141,6 +144,7 @@ if (subcmd === "logout" || subcmd === "rm" || subcmd === "remove") {
     args: rawArgv.slice(1),
     options: {
       purge: { type: "boolean", default: false },
+      "dry-run": { type: "boolean", default: false },
     },
     allowPositionals: true,
   });
@@ -149,9 +153,18 @@ if (subcmd === "logout" || subcmd === "rm" || subcmd === "remove") {
     throw new Error(`Usage: hungry-agents logout <account-id> [--purge]`);
   }
   const config = loadConfig(paths);
-  const target = resolveAccountLookup(config.accounts, query);
-  if (!target) {
-    throw new Error(`Account "${query}" not found`);
+  const target = requireAccount(config.accounts, query);
+  if (values["dry-run"]) {
+    const profile = values.purge && target.profile_dir && existsSync(target.profile_dir);
+    process.stdout.write(
+      `Dry run: nothing was changed.\nWould remove "${target.id}" from config and its stored quota readings.\n` +
+        (profile
+          ? `Would delete profile directory ${target.profile_dir}.\n`
+          : values.purge
+            ? `There is no profile directory to delete.\n`
+            : `Would keep the sign-in at ${target.profile_dir} (pass --purge to delete it).\n`),
+    );
+    return true;
   }
   config.accounts = config.accounts.filter((a) => a.id !== target.id);
   saveConfig(config, paths);

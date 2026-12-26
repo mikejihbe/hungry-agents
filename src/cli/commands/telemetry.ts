@@ -3,8 +3,8 @@ import { probeAndRecordAccounts } from "../../collectors/index.js";
 import {
   parseDurationHours,
   parseFlexibleFraction,
-  resolveAccountLookup,
 } from "../../config/mutate.js";
+import { leaseNotFound, requireAccount } from "../errors.js";
 import { loadConfig } from "../../config/schema.js";
 import { HungryPaths } from "../../paths.js";
 import { evaluateAccountWindows, selectAccount } from "../../scheduler/engine.js";
@@ -36,11 +36,7 @@ if (subcmd === "probe") {
   const config = loadConfig(paths);
   let filterId: string | undefined;
   if (positionals[0]) {
-    const matched = resolveAccountLookup(config.accounts, positionals[0]);
-    if (!matched) {
-      throw new Error(`Account "${positionals[0]}" not found`);
-    }
-    filterId = matched.id;
+    filterId = requireAccount(config.accounts, positionals[0]).id;
   }
 
   const store = new FsStateStore(paths);
@@ -111,8 +107,7 @@ if (subcmd === "set-quota") {
     );
   }
   const config = loadConfig(paths);
-  const account = resolveAccountLookup(config.accounts, acctQuery);
-  if (!account) throw new Error(`Account "${acctQuery}" not found`);
+  const account = requireAccount(config.accounts, acctQuery);
   const winSpec = account.windows.find((w) => w.id === windowId);
   if (!winSpec) {
     throw new Error(
@@ -373,7 +368,7 @@ if (subcmd === "resume") {
     const match = store
       .listAllLeases()
       .find((l) => l.lease_id === leaseId || l.lease_id.startsWith(leaseId!));
-    if (!match) throw new Error(`Lease "${leaseId}" not found`);
+    if (!match) throw leaseNotFound(leaseId);
     leaseId = match.lease_id;
   }
 

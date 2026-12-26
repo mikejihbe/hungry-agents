@@ -6,34 +6,6 @@ import { addSharedServer, authDirFor, defaultTags, scopeLabel, sharedEntries } f
 import { loadSharedMcp, saveSharedMcp, SharedMcpServer, sharedMcpPath } from "../../mcp/shared.js";
 import { parseTagList } from "../../project/scope.js";
 import { HungryPaths } from "../../paths.js";
-import { argvWantsHelp } from "../subcommand-help.js";
-
-const HELP = `hungry-agents mcp — MCP servers shared by every agent harness
-
-Usage:
-  hungry-agents mcp add <name> (--url <url> | -- <command...>) [--tags <t>] [--force] [--dry-run]
-  hungry-agents mcp list [--json]
-  hungry-agents mcp status [--json]     What each signed-in account actually gets
-  hungry-agents mcp login <name> [--tags <t>]
-  hungry-agents mcp remove <name> [--tags <t>] [--dry-run]
-
-Sessions started through hungry-agents on claude, agy, grok and opencode get
-these servers. Sessions already running pick them up when restarted. You sign in
-to a remote server once; a browser opens for it. You can also just ask an agent:
-"add the Linear MCP".
-
-Options for add:
-  --url <url>              Remote server
-  --transport <http|sse>   Default http
-  --header "Name: value"   Header for a remote server (repeatable)
-  --env KEY=value          Environment for a command server (repeatable)
-  --tags <a,b|none>        Which accounts see it (default: by project tags)
-  --force                  Replace a server that has the same name
-  --dry-run                Show what would change
-
-Examples:
-${MCP_ADD_EXAMPLES}
-`;
 
 const target = (s: SharedMcpServer): string => s.url ?? [s.command, ...(s.args ?? [])].join(" ");
 
@@ -45,11 +17,6 @@ export async function tryMcpCommand(
   if (subcmd !== "mcp") return false;
   const verb = rawArgv[1];
   const args = rawArgv.slice(2);
-  const dashDash = args.indexOf("--");
-  if (!verb || verb === "help" || argvWantsHelp([verb, ...args.slice(0, dashDash === -1 ? args.length : dashDash)])) {
-    process.stdout.write(HELP);
-    return true;
-  }
   const say = (line: string): boolean => process.stdout.write(`${line}\n`);
   const servers = loadSharedMcp(paths);
 
