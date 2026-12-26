@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { test } from "node:test";
 import { runInstall, runUninstall } from "../src/cli/installer.js";
-import { sandbox } from "./helpers.js";
+import { sandbox, withEnv } from "./helpers.js";
 
 /**
  * Passes through when no account is set. As `claude:work` it edits a file and
@@ -94,4 +94,33 @@ test("a fresh install onboards accounts purely via CLI commands and rolls over f
   assert.ok(!existsSync(studio));
   runUninstall(s.paths, { homeDir: s.tmp });
   assert.equal(readFileSync(zshenv, "utf8"), 'export EDITOR="nvim"\n');
+});
+
+test("installs the service each system uses, and wrappers for both Windows shells", async () => {
+  const s = sandbox();
+  const calls = join(s.tmp, "calls");
+  for (const name of ["systemctl", "launchctl"]) s.fakeCli(name, `#!/bin/sh\necho "${name} $*" >> "${calls}"\n`);
+  const install = (platform: NodeJS.Platform) =>
+    // Only our stand-ins are on PATH, so no real service manager can be reached.
+    withEnv({ PATH: join(s.tmp, "bin") }, () =>
+      runInstall(s.paths, { homeDir: s.tmp, platform, modifyPath: false, linkSkill: false, installDaemon: true }),
+    );
+  const linux = await install("linux");
+  assert.match(readFileSync(join(linux.systemd_unit_dir!, "hungry-agents-poller.service"), "utf8"), /Restart=always/);
+  const mac = await install("darwin");
+  assert.match(readFileSync(mac.launchd_plist!, "utf8"), /<key>KeepAlive<\/key>\s*<true\/>/);
+  if (process.platform !== "win32") {
+    assert.match(readFileSync(calls, "utf8"), /systemctl --user enable --now[\s\S]*launchctl bootstrap/);
+  }
+  await install("win32");
+  for (const file of ["claude.cmd", "claude.ps1", "hungry-agents.cmd"]) assert.ok(existsSync(join(s.paths.shimsDir, file)), file);
+});
+
+test("uninstall leaves a skill folder the user made", async () => {
+  const s = sandbox();
+  const skills = ["hungry-agents", "orchestration"].map((name) => join(s.tmp, ".agents", "skills", name));
+  for (const dir of skills) mkdirSync(dir, { recursive: true });
+  runInstall(s.paths, { homeDir: s.tmp, platform: "linux", modifyPath: false, installDaemon: false });
+  await withEnv({ PATH: "" }, () => runUninstall(s.paths, { homeDir: s.tmp }));
+  for (const dir of skills) assert.ok(existsSync(dir), dir);
 });

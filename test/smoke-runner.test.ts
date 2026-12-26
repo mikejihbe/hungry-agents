@@ -2,18 +2,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ensureHarnessPluginArtifacts } from "../src/shims/harness-artifacts.js";
 import { runSmoke } from "../src/smoke/runner.js";
-import { sandbox } from "./helpers.js";
+import { sandbox, withEnv } from "./helpers.js";
 
 test("runSmoke offline includes all harnesses and pass config when setup", async () => {
   const s = sandbox();
   for (const cli of ["claude", "agy", "opencode"]) s.account(`${cli}:smoke`);
   s.save();
   ensureHarnessPluginArtifacts(s.paths);
-  const report = await runSmoke(s.paths, {
-    harnesses: ["claude", "agy", "opencode", "grok", "cursor"],
-    backends: ["hooks_only", "rex"],
-    live: false,
-  });
+  // The developer's own Rex must not be started.
+  const report = await withEnv({ HUNGRY_AGENTS_REX_BIN: "/nonexistent/rex" }, () =>
+    runSmoke(s.paths, {
+      harnesses: ["claude", "agy", "opencode", "grok", "cursor"],
+      backends: ["hooks_only", "rex"],
+      live: false,
+    }),
+  );
   assert.equal(report.mode, "offline");
   assert.equal(report.harnesses.length, 5);
   const ids = report.checks.map((c) => c.id);

@@ -8,17 +8,18 @@ import {
 } from "../src/cli/interactive-login.js";
 import { tempDir, writeJson } from "./helpers.js";
 
-const login = (script: string, signedIn?: boolean) =>
+/** Polls too rarely to interrupt a script that exits by itself, unless told otherwise. */
+const login = (script: string, signedIn?: boolean, pollIntervalMs = 2_000) =>
   runInteractiveLogin({
     bin: "/bin/sh",
     args: ["-c", script],
     env: process.env,
-    ...(signedIn === undefined ? {} : { detectSuccess: async () => signedIn, pollIntervalMs: 50, detectTimeoutMs: 5000 }),
+    ...(signedIn === undefined ? {} : { detectSuccess: async () => signedIn, pollIntervalMs, detectTimeoutMs: 5000 }),
   });
 
 describe("runInteractiveLogin", () => {
   it("closes a child that stays interactive once auth is detected", { timeout: 10_000 }, async () => {
-    const res = await login("exec sleep 60", true);
+    const res = await login("exec sleep 60", true, 50);
     assert.deepEqual([res.success, res.authDetected], [true, true]);
   });
 

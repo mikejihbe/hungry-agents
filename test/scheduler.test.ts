@@ -3,7 +3,8 @@ import { describe, it } from "node:test";
 import { parseAnthropicUsageBody } from "../src/collectors/claude.js";
 import type { CollectorRunResult } from "../src/collectors/types.js";
 import { applyAutoDiscoveryToAccount } from "../src/config/mutate.js";
-import { sandbox } from "./helpers.js";
+import { recordOverageTurnUsd } from "../src/overage/ledger.js";
+import { type Sandbox, sandbox } from "./helpers.js";
 
 const probed = (account_id: string, more: Partial<CollectorRunResult>): CollectorRunResult => ({
   account_id,
@@ -102,5 +103,27 @@ describe("Scheduler Engine (FsStateStore + Auto-Discovery + Cache TTL Stickiness
     s.quota("claude:work", { "5h": [0.15, 4], "7d": [0.1, 100] }, { now });
     assert.equal(s.pick({ tier: "medium", nowMs: now }).chosen?.account_id, "claude:work");
     assert.equal(s.pick({ tier: "low", nowMs: now }).chosen?.account_id, "opencode:studio");
+  });
+
+  it("passes over an account that is full, off, out of budget or unreachable", () => {
+    const rows: [string, (s: Sandbox) => void][] = [
+      ["at max_concurrency", (s) => (s.account("claude:a", { max_concurrency: 1 }), s.lease("claude:a"))],
+      ["disabled", (s) => s.account("claude:a", { enabled: false })],
+      ["server down", (s) => (s.account("opencode:a"), s.quota("opencode:a", { __health__: [0, null] }, { status: "unreachable" }))],
+      [
+        "paid budget spent",
+        (s) => {
+          s.account("claude:a", { max_overage_usd: 10 });
+          s.quota("claude:a", { "5h": [1, 2], "7d": [0.4, 80] });
+          recordOverageTurnUsd({ paths: s.paths, accountId: "claude:a", messageId: "m", usd: 10 });
+        },
+      ],
+    ];
+    for (const [name, arrange] of rows) {
+      const s = sandbox();
+      s.quota("claude:a", { "5h": [0.1, 2], "7d": [0.1, 80] });
+      arrange(s);
+      assert.equal(s.pick({ tier: "medium" }).chosen, null, name);
+    }
   });
 });

@@ -6,7 +6,7 @@ import { probeAndRecordAccounts } from "../src/collectors/index.js";
 import { computeRateLimitCooldownMs, parseRetryAfterMs } from "../src/collectors/rate-limit.js";
 import { evaluateHookEvent } from "../src/scheduler/fuse-engine.js";
 import { accountNeedsRoutingProbeRefresh, probeInBackgroundIfStale } from "../src/scheduler/probe-refresh.js";
-import { parseQuotaResetFromText } from "../src/scheduler/quota-signal.js";
+import { detectHarnessQuotaExhaustion, parseQuotaResetFromText } from "../src/scheduler/quota-signal.js";
 import { isRotationDue, moveLease } from "../src/session/rotation.js";
 import { ensureHarnessPluginArtifacts } from "../src/shims/harness-artifacts.js";
 import { ensureGrokProfileHooks } from "../src/shims/profile-setup.js";
@@ -183,6 +183,27 @@ describe("Harness over-quota detection & quota state updates across claude, grok
     ] as const) {
       assert.equal(parseQuotaResetFromText(text, T0), expected, text);
     }
+  });
+
+  it("reads grok and agy errors from the transcript, unless the session went on", () => {
+    const s = sandbox();
+    const account = s.account("agy:a");
+    const failed = { type: "error", error: { type: "api_error", message: "You have exhausted your quota" } };
+    const detect = (...rows: object[]) =>
+      detectHarnessQuotaExhaustion({
+        account,
+        activeWindowIds: account.windows.map((w) => w.id),
+        input: {
+          event: "Stop",
+          leaseId: null,
+          cwd: s.tmp,
+          category: "other",
+          transcriptPath: writeJsonLines(join(s.tmp, "t.jsonl"), rows),
+        },
+        nowMs: T0,
+      });
+    assert.ok(detect(failed));
+    assert.equal(detect(failed, { type: "PLANNER_RESPONSE" }), null);
   });
 
   it("registers StopFailure hooks for claude and grok plugin artifacts", () => {

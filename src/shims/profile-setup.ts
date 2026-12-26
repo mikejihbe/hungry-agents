@@ -59,6 +59,7 @@ export function withPrivateOpenCodeServer(argv: string[]): string[] {
 
 function linkOpenCodePlugin(stubPath: string, pluginPath: string): void {
   if (!existsSync(stubPath) || existsSync(pluginPath)) return;
+  rmSync(pluginPath, { force: true }); // a link whose target is gone
   try {
     symlinkSync(stubPath, pluginPath);
   } catch {

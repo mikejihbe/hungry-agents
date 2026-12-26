@@ -37,7 +37,7 @@ export function writeJsonFile(file: string, value: unknown): void {
 /** A JSON object from disk; empty when the file is missing or not readable as one. */
 export function readJsonObject(file: string): Record<string, unknown> {
   try {
-    return JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    return Object(JSON.parse(readFileSync(file, "utf8"))) as Record<string, unknown>;
   } catch {
     return {};
   }

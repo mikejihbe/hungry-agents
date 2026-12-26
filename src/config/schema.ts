@@ -353,9 +353,10 @@ export function loadConfig(paths: HungryPaths = resolveHungryPaths()): HungryCon
   return loadConfigFromTomlString(readFileSync(paths.configFile, "utf8"), paths);
 }
 
-/** TOML has no undefined, so drop those keys. */
+/** TOML has no undefined, so drop those keys. NaN stays, for validation to refuse. */
 function withoutUndefined(value: unknown): Record<string, unknown> {
-  return JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
+  const keepNaN = (_key: string, v: unknown) => (Number.isNaN(v) ? "NaN" : v);
+  return JSON.parse(JSON.stringify(value, keepNaN)) as Record<string, unknown>;
 }
 
 export function saveConfig(

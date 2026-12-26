@@ -61,7 +61,7 @@ function wrapUpCommandObjection(words: string[], allowNoVerify: boolean): string
   return null;
 }
 
-/** The words of each command in a `;`, `&&` or `||` chain, with quotes removed. */
+/** The words of each command in a `;`, `&&`, `||` or newline chain, with quotes removed. */
 function parseShellCommands(input: string): string[][] {
   const commands: string[][] = [[]];
   let word = "";
@@ -80,7 +80,7 @@ function parseShellCommands(input: string): string[][] {
       quote = ch;
     } else if (/[\s;&|]/.test(ch)) {
       endWord();
-      if (!/\s/.test(ch)) commands.push([]);
+      if (/[\n;&|]/.test(ch)) commands.push([]);
     } else {
       word += ch;
     }

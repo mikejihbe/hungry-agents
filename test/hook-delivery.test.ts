@@ -5,6 +5,7 @@ import { renderHookOutcome, renderNoLeaseOutcome } from "../src/hooks/adapters.j
 import { runManagedHookPipeline } from "../src/hooks/managed-pipeline.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import { drainAgentsForHook } from "../src/orchestration/hook-drain.js";
+import { parseStdinHookPayload } from "../src/hooks/normalize.js";
 import type { HookVerdict, NormalizedHookInput } from "../src/scheduler/fuse-types.js";
 import { mail, sandbox } from "./helpers.js";
 
@@ -28,28 +29,65 @@ test("claude and grok notices are nested under hookSpecificOutput", () => {
   }
 });
 
-function agySession() {
+test("an unmanaged grok session may use its tools", () => {
+  assert.deepEqual(JSON.parse(renderNoLeaseOutcome("grok", "PreToolUse").stdout), { decision: "allow" });
+});
+
+test("agy's PostInvocation is a finished tool", () => {
+  assert.equal(parseStdinHookPayload("{}", "PostInvocation", {}).event, "PostToolUse");
+});
+
+function session(harness: "claude" | "agy" | "grok" | "opencode") {
   const s = sandbox();
-  const account = s.account("agy:default");
+  const account = s.account(`${harness}:default`);
   s.save();
   const leaseId = s.lease(account.id).lease_id;
   const run = (event: NormalizedHookInput["event"]) =>
     runManagedHookPipeline({
       leaseId,
       input: { event, leaseId, cwd: s.tmp, category: "other" },
-      harness: "agy",
+      harness,
       config: s.config,
       store: s.store,
       paths: s.paths,
     }).systemNotice;
   return { ...s, account, leaseId, run };
 }
+const agySession = () => session("agy");
 
-test("agy is warned on PreInvocation once per quota state", () => {
-  const s = agySession();
-  s.quota(s.account.id, Object.fromEntries(s.account.windows.map((w) => [w.id, [0.88, 1]])));
-  assert.match(s.run("PreInvocation") ?? "", /draining/);
-  assert.equal(s.run("PreInvocation"), undefined);
+test("mail stays unread on an event that cannot show it", () => {
+  for (const [harness, event, state] of [
+    ["claude", "Stop", "ACTIVE"],
+    ["agy", "PostToolUse", "ACTIVE"],
+    // About to move, so its mail is for the next account.
+    ["agy", "Stop", "FUSED"],
+    ["grok", "Stop", "FUSED"],
+  ] as const) {
+    const s = session(harness);
+    s.store.updateLease(s.leaseId, (l) => (l.state = state));
+    const unread = withAgentsStore(s.paths, (agents) => {
+      agents.insertMessage(mail("child", s.leaseId, "Poem done", { kind: "result" }));
+      s.run(event);
+      return agents.countUnread(s.leaseId);
+    });
+    assert.equal(unread, 1, `${harness} ${event}`);
+  }
+});
+
+test("a pending notice is given once", () => {
+  const s = session("claude");
+  s.store.updateLease(s.leaseId, (l) => (l.pending_notice = "server added"));
+  assert.match(s.run("PostToolUse") ?? "", /server added/);
+  assert.doesNotMatch(s.run("PostToolUse") ?? "", /server added/);
+});
+
+test("agy and opencode are warned on PreInvocation once per quota state", () => {
+  for (const harness of ["agy", "opencode"] as const) {
+    const s = session(harness);
+    s.store.updateLease(s.leaseId, (l) => (l.state = "DRAINING"));
+    assert.match(s.run("PreInvocation") ?? "", /draining/, harness);
+    assert.equal(s.run("PreInvocation"), undefined, harness);
+  }
 });
 
 test("agy's SessionStart carries the lease preamble", () => {

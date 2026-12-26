@@ -1,21 +1,25 @@
 /** The command line and environment each harness starts with. */
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import { buildInteractiveArgs } from "../src/harness/argv.js";
+import { sharedMcpPath } from "../src/mcp/shared.js";
 import { childPrompt, childWindowLabel } from "../src/orchestration/spawn.js";
 import { buildShimLaunchEnv } from "../src/session/routed-launcher.js";
+import { ensureHarnessPluginArtifacts } from "../src/shims/harness-artifacts.js";
 import { prepareSessionLaunchConfig } from "../src/shims/profile-setup.js";
 import type { AccountSpec, ModelTierSpec } from "../src/types.js";
-import { sandbox } from "./helpers.js";
+import { type Sandbox, sandbox, writeJson } from "./helpers.js";
 
 function launch(
   accountId: string,
-  more: { account?: Partial<AccountSpec>; model?: Partial<ModelTierSpec>; argv?: string[]; env?: NodeJS.ProcessEnv } = {},
+  more: { account?: Partial<AccountSpec>; model?: Partial<ModelTierSpec>; argv?: string[]; env?: NodeJS.ProcessEnv; before?: (s: Sandbox, profile: string) => void } = {},
 ) {
   const s = sandbox();
   const account = s.account(accountId, more.account);
+  ensureHarnessPluginArtifacts(s.paths);
+  more.before?.(s, account.profile_dir!);
   const launched = prepareSessionLaunchConfig({
     account,
     modelSpec: { ...account.models.medium!, ...more.model },
@@ -71,6 +75,73 @@ describe("prepareSessionLaunchConfig", () => {
     assert.ok(existsSync(join(home, "hooks", "hungry-agents.json")));
     assert.deepEqual(finalArgv.slice(0, 4), ["--leader-socket", join(profile, "leader.sock"), "--model", "grok-4.7-high"]);
     assert.ok(finalArgv.includes("-p"));
+  });
+
+  it("gives each harness our hooks and pre-approves our commands", () => {
+    const claude = launch("claude:a", { env: { HUNGRY_AGENTS_IMPORT_CONTEXT_FILE: "/old/session.md" } });
+    const pluginDir = claude.finalArgv[claude.finalArgv.indexOf("--plugin-dir") + 1]!;
+    const { hooks } = JSON.parse(readFileSync(join(pluginDir, "hooks", "hooks.json"), "utf8"));
+    for (const event of ["SessionStart", "Stop"]) {
+      assert.ok(hooks[event][0].hooks.some((h: { asyncRewake?: boolean }) => h.asyncRewake), event);
+    }
+    const allowed = claude.finalArgv.find((a) => a.startsWith("--allowedTools="))!;
+    assert.match(allowed, /Bash\(hungry-agents \*\)/);
+    assert.match(allowed, /Read\(\/\/old\/session\.md\)/);
+
+    const grok = launch("grok:a").finalArgv;
+    assert.ok(grok.includes("--allow=Bash(hungry-agents *)"));
+    assert.ok(grok.some((a) => a.startsWith("--rules=") && a.includes("Quota-managed session active")));
+
+    assert.match(readFileSync(join(launch("opencode:a").profile, "plugins", "hungry-agents.js"), "utf8"), /opencode-plugin/);
+  });
+
+  it("lets the user's --model win over the tier's", () => {
+    for (const [cli, argv] of [
+      ["claude", ["--model", "mine", "hi"]],
+      ["claude", ["--model=mine", "hi"]],
+      ["agy", ["--model", "mine", "hi"]],
+      ["grok", ["-m", "mine", "hi"]],
+      ["opencode", ["run", "--model", "mine", "hi"]],
+    ] as const) {
+      const { finalArgv } = launch(`${cli}:a`, { model: { model: "tiers" }, argv: [...argv] });
+      assert.ok(!finalArgv.includes("tiers"), `${cli} ${argv.join(" ")}`);
+    }
+  });
+
+  it("starts despite files it cannot use, and leaves the user's own alone", () => {
+    const own = { theme: "mine" };
+    const kept = launch("opencode:a", {
+      model: { model: "omlx/m" },
+      before: (_, profile) => writeJson(join(profile, "opencode.json"), own),
+    });
+    assert.deepEqual(JSON.parse(readFileSync(join(kept.profile, "opencode.json"), "utf8")), own);
+    launch("opencode:a", { before: (_, profile) => writeJson(join(profile, "opencode.json"), null) });
+
+    const relinked = launch("opencode:a", {
+      before: (s, profile) => {
+        writeJson(join(profile, "plugins", "other.json"), {});
+        symlinkSync(join(s.tmp, "moved", "plugin.js"), join(profile, "plugins", "hungry-agents.js"));
+      },
+    });
+    assert.ok(existsSync(join(relinked.profile, "plugins", "hungry-agents.js")));
+
+    launch("claude:a", {
+      before: ({ paths }) => {
+        mkdirSync(paths.configDir, { recursive: true });
+        writeFileSync(sharedMcpPath(paths), "{ broken");
+      },
+    });
+  });
+
+  it("keeps claude's permission prompts as root, where it refuses to skip them", { skip: !process.getuid }, () => {
+    const skips = () => launch("claude:a").finalArgv.some((a) => a.startsWith("--dangerously"));
+    assert.equal(skips(), true);
+    const uid = mock.method(process as { getuid: () => number }, "getuid", () => 0);
+    try {
+      assert.equal(skips(), false);
+    } finally {
+      uid.mock.restore();
+    }
   });
 
   it("respects a pre-set GROK_HOME from the account env", () => {
