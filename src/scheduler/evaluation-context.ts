@@ -43,8 +43,8 @@ export class StoreEvaluationContext {
   ): number {
     let sum = 0;
     for (const lease of this.allLeases()) {
-      if (lease.account_id !== accountId) continue;
       for (const turn of lease.turns) {
+        if ((turn.account_id ?? lease.account_id) !== accountId) continue;
         if (turn.at_ms > probedAtMs && turn.window_ids.includes(windowId)) {
           sum += turn.delta_utilization;
         }

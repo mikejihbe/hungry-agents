@@ -12,7 +12,12 @@ import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
 import {
+  computeRateLimitCooldownMs,
+  DEFAULT_RATE_LIMIT_BACKOFF_MS,
+} from "../collectors/rate-limit.js";
+import {
   AccountQuotaFile,
+  AccountRateLimitState,
   CapabilityTier,
   HarnessId,
   LeaseRecord,
@@ -115,6 +120,114 @@ export class FsStateStore {
     return file?.windows[windowId] ?? null;
   }
 
+  getActiveAccountRateLimit(
+    accountId: string,
+    nowMs: number = Date.now(),
+  ): AccountRateLimitState | null {
+    const file = this.getAccountQuotaFile(accountId);
+    if (!file) return null;
+    if (file.rate_limit && file.rate_limit.retry_at_ms > nowMs) {
+      return file.rate_limit;
+    }
+    for (const q of Object.values(file.windows)) {
+      if (q.status !== "rate_limited") continue;
+      const retryAtMs = q.probed_at_ms + DEFAULT_RATE_LIMIT_BACKOFF_MS;
+      if (retryAtMs > nowMs) {
+        return {
+          limited_at_ms: q.probed_at_ms,
+          retry_at_ms: retryAtMs,
+          consecutive_429s: 1,
+          retry_after_source: "backoff",
+          error_msg: q.error_msg ?? null,
+        };
+      }
+    }
+    return null;
+  }
+
+  recordAccountRateLimit(
+    accountId: string,
+    params: {
+      now_ms?: number;
+      retry_after_ms?: number | null;
+      error_msg?: string | null;
+    } = {},
+  ): AccountRateLimitState {
+    const nowMs = params.now_ms ?? Date.now();
+    const existing = this.getAccountQuotaFile(accountId) ?? {
+      account_id: accountId,
+      updated_at_ms: 0,
+      windows: {},
+    };
+    const consecutive = (existing.rate_limit?.consecutive_429s ?? 0) + 1;
+    const { cooldownMs, source } = computeRateLimitCooldownMs(
+      params.retry_after_ms,
+      consecutive,
+    );
+    const rl: AccountRateLimitState = {
+      limited_at_ms: nowMs,
+      retry_at_ms: nowMs + cooldownMs,
+      consecutive_429s: consecutive,
+      retry_after_source: source,
+      error_msg: params.error_msg ?? existing.rate_limit?.error_msg ?? null,
+    };
+    existing.rate_limit = rl;
+    existing.updated_at_ms = Math.max(existing.updated_at_ms, nowMs);
+    atomicWriteJson(this.quotaFilePath(accountId), existing);
+    return rl;
+  }
+
+  recordHarnessQuotaExhaustion(params: {
+    account_id: string;
+    window_ids: string[];
+    resets_at_ms?: number | null;
+    fallback_hold_ms?: number;
+    error_msg?: string | null;
+    now_ms?: number;
+  }): AccountQuotaFile {
+    const nowMs = params.now_ms ?? Date.now();
+    const fallbackHoldMs = params.fallback_hold_ms ?? 30 * 60_000;
+    const existing = this.getAccountQuotaFile(params.account_id) ?? {
+      account_id: params.account_id,
+      updated_at_ms: 0,
+      windows: {},
+    };
+
+    let earliestResetMs = Number.POSITIVE_INFINITY;
+    for (const wid of params.window_ids) {
+      const prev = existing.windows[wid];
+      const resetsAtMs =
+        params.resets_at_ms && params.resets_at_ms > nowMs
+          ? params.resets_at_ms
+          : prev?.resets_at_ms && prev.resets_at_ms > nowMs
+            ? prev.resets_at_ms
+            : nowMs + fallbackHoldMs;
+      earliestResetMs = Math.min(earliestResetMs, resetsAtMs);
+      existing.windows[wid] = {
+        window_id: wid,
+        probed_at_ms: nowMs,
+        utilization: Math.max(1.0, prev?.utilization ?? 0),
+        resets_at_ms: resetsAtMs,
+        duration_hours_hint: prev?.duration_hours_hint,
+        raw_used: 100,
+        raw_limit: 100,
+        status: "ok",
+        latency_ms: 0,
+        error_msg: params.error_msg ?? null,
+      };
+    }
+
+    if (Number.isFinite(earliestResetMs)) {
+      existing.quota_exhausted_until_ms = Math.max(
+        existing.quota_exhausted_until_ms ?? 0,
+        earliestResetMs,
+      );
+    }
+    existing.updated_at_ms = Math.max(existing.updated_at_ms, nowMs);
+    atomicWriteJson(this.quotaFilePath(params.account_id), existing);
+    return existing;
+  }
+
   recordAccountQuotes(
     accountId: string,
     quotes: RecordWindowQuoteInput[],
@@ -127,9 +240,26 @@ export class FsStateStore {
     };
 
     let maxTs = existing.updated_at_ms;
+    let sawRateLimited = false;
+    let sawNonRateLimited = false;
+    let sawOk = false;
+    let rateLimitErrorMsg: string | null = null;
+
     for (const q of quotes) {
       maxTs = Math.max(maxTs, q.probed_at_ms);
       const prev = existing.windows[q.window_id];
+      if (q.status === "rate_limited") {
+        sawRateLimited = true;
+        rateLimitErrorMsg = q.error_msg ?? rateLimitErrorMsg;
+        // Never overwrite an existing window state on a rate-limited probe.
+        if (prev) {
+          continue;
+        }
+      } else {
+        sawNonRateLimited = true;
+        if (q.status === "ok") sawOk = true;
+      }
+
       existing.windows[q.window_id] = {
         window_id: q.window_id,
         probed_at_ms: q.probed_at_ms,
@@ -142,6 +272,23 @@ export class FsStateStore {
         status: q.status,
         latency_ms: q.latency_ms,
         error_msg: q.error_msg ?? null,
+      };
+    }
+
+    if (sawNonRateLimited) {
+      existing.rate_limit = null;
+      if (sawOk) {
+        existing.quota_exhausted_until_ms = null;
+      }
+    } else if (sawRateLimited) {
+      const consecutive = (existing.rate_limit?.consecutive_429s ?? 0) + 1;
+      const { cooldownMs, source } = computeRateLimitCooldownMs(null, consecutive);
+      existing.rate_limit = {
+        limited_at_ms: maxTs || Date.now(),
+        retry_at_ms: (maxTs || Date.now()) + cooldownMs,
+        consecutive_429s: consecutive,
+        retry_after_source: source,
+        error_msg: rateLimitErrorMsg ?? existing.rate_limit?.error_msg ?? null,
       };
     }
 

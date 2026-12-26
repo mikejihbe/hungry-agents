@@ -159,10 +159,22 @@ export interface StoredWindowQuote {
   error_msg?: string | null;
 }
 
+export interface AccountRateLimitState {
+  limited_at_ms: number;
+  retry_at_ms: number;
+  consecutive_429s: number;
+  retry_after_source: "header" | "backoff";
+  error_msg?: string | null;
+}
+
 export interface AccountQuotaFile {
   account_id: string;
   updated_at_ms: number;
   extra_usage_enabled?: boolean | null;
+  /** Active cooldown when the usage probe endpoint itself returned HTTP 429. */
+  rate_limit?: AccountRateLimitState | null;
+  /** Set when a running harness directly hit a provider over-quota failure. */
+  quota_exhausted_until_ms?: number | null;
   windows: Record<string, StoredWindowQuote>;
 }
 

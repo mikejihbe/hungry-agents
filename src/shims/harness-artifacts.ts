@@ -39,6 +39,7 @@ export function buildCrossPlatformHookCommand(
     | "PostToolUse"
     | "PreInvocation"
     | "Stop"
+    | "StopFailure"
     | "SessionStart"
     | "MailWatch",
 ): string {
@@ -133,6 +134,21 @@ export function ensureHarnessPluginArtifacts(
               ],
             },
           ],
+          StopFailure: [
+            {
+              hooks: [
+                {
+                  type: "command",
+                  command: buildCrossPlatformHookCommand(
+                    bundles,
+                    "claude",
+                    "StopFailure",
+                  ),
+                  timeout: 5,
+                },
+              ],
+            },
+          ],
           SessionStart: [
             {
               hooks: [
@@ -222,6 +238,21 @@ export function ensureHarnessPluginArtifacts(
                     bundles,
                     "grok",
                     "Stop",
+                  ),
+                  timeout: 4,
+                },
+              ],
+            },
+          ],
+          StopFailure: [
+            {
+              hooks: [
+                {
+                  type: "command",
+                  command: buildCrossPlatformHookCommand(
+                    bundles,
+                    "grok",
+                    "StopFailure",
                   ),
                   timeout: 4,
                 },

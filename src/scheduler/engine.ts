@@ -373,6 +373,12 @@ export function selectAccount(
         modelSpec.windows,
       );
       if (quotaView.probeFailClosed) continue;
+      if (
+        quotaView.quotaExhaustedUntilMs !== null &&
+        quotaView.quotaExhaustedUntilMs > nowMs
+      ) {
+        continue;
+      }
       if (!quotaView.inOverageSpendState) continue;
 
       const headroomUsd = cap - ledger.attributed_usd;

@@ -26,6 +26,7 @@ export interface StatusAccountRow {
   max_concurrency: number | null;
   local_health: ProbeStatus | null;
   local_health_error?: string | null;
+  rate_limit_note?: string | null;
   tiers: string[];
   windows: WindowEvaluation[];
 }
@@ -177,13 +178,13 @@ function windowProbeSeverity(w: WindowEvaluation): UiSeverity {
   ) {
     return "error";
   }
-  if (w.probe_status === "rate_limited") {
-    return "warn";
-  }
   if (w.probe_status === "missing") {
     return "muted";
   }
   if (!w.eligible) {
+    if (w.probe_status === "rate_limited" && w.disqualify_reason?.startsWith("probe rate-limited")) {
+      return "warn";
+    }
     return w.effective_utilization >= w.hard_limit ? "error" : "warn";
   }
   return "ok";
@@ -367,7 +368,8 @@ export function renderStatusReport(
   const maxUtilWidth = Math.max(
     6,
     ...allWindows.map((w) =>
-      w.probe_status === "ok" && w.optimistic_delta > 0.0005
+      (w.probe_status === "ok" || w.probe_status === "rate_limited") &&
+      w.optimistic_delta > 0.0005
         ? 6 + ` (+${pct(w.optimistic_delta)})`.length
         : 6,
     ),
@@ -420,12 +422,13 @@ export function renderStatusReport(
     }
 
     for (const w of r.windows) {
-      const probeOk = w.probe_status === "ok";
+      const hasEstimate =
+        w.probe_status === "ok" || w.probe_status === "rate_limited";
       const severity = windowProbeSeverity(w);
       const dot = windowDot(w, r.included_only, maxStalenessSec, s);
       const winName = !r.enabled
         ? s.dim(w.window_id)
-        : !probeOk && severity === "error"
+        : !hasEstimate && severity === "error"
           ? s.red(w.window_id)
           : w.window_id;
       const bar = renderQuotaBar({
@@ -433,14 +436,14 @@ export function renderStatusReport(
         optimisticDelta: w.optimistic_delta,
         corridorCeiling: w.corridor_ceiling,
         hardLimit: w.hard_limit,
-        probeOk,
+        probeOk: hasEstimate,
         probeSeverity: severity,
         eligible: w.eligible,
         width: barWidth,
         styler: s,
       });
 
-      const utilText = probeOk
+      const utilText = hasEstimate
         ? (() => {
             const base = pct(w.effective_utilization);
             if (w.effective_utilization >= w.hard_limit) return s.brightRed(base);
@@ -452,7 +455,7 @@ export function renderStatusReport(
           : s.dim("  —  ");
 
       const deltaSuffix =
-        probeOk && w.optimistic_delta > 0.0005
+        hasEstimate && w.optimistic_delta > 0.0005
           ? s.cyan(` (+${pct(w.optimistic_delta)})`)
           : "";
       const utilCell = padEndVisible(
@@ -528,6 +531,10 @@ export function renderStatusReport(
           ),
         );
       }
+    }
+
+    if (r.rate_limit_note) {
+      lines.push(renderCalloutLine(r.rate_limit_note, "muted", s));
     }
   }
 
