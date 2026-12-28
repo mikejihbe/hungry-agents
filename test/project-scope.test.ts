@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { normalizeOriginUrl } from "../src/project/origin.js";
-import { anyAccountTagged, scopeConflict, parseTagList } from "../src/project/scope.js";
-import type { ProjectScope } from "../src/project/resolve.js";
+import { anyAccountTagged, scopeConflict, parseTagList, type ProjectScope } from "../src/project/scope.js";
 import { sandbox } from "./helpers.js";
 
 describe("project scope", () => {

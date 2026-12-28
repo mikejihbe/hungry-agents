@@ -1,5 +1,6 @@
+import type { CollectorRunResult } from "../collectors/types.js";
+import type { ChildSessionStatus, MessageRow } from "../orchestration/types.js";
 import type { HarnessId } from "../types.js";
-import type { ChildIntrospectionBundle } from "./child-introspect.js";
 
 export type SmokeSeverity = "pass" | "warn" | "fail" | "skip";
 
@@ -55,6 +56,28 @@ export interface SmokeRunOptions {
   strict?: boolean;
   /** After validate-spawn, probe child account quota (agy usage, etc.). */
   childQuotaProbe?: boolean;
+}
+
+export type QuotaProbe = Pick<CollectorRunResult, "account_id" | "ok" | "status" | "error_msg" | "readings"> & {
+  debug_payload?: unknown;
+};
+
+/** Everything known about one finished child, for an agent to debug it from. */
+export interface ChildIntrospectionBundle {
+  harness: HarnessId;
+  backend: string;
+  child_lease_id: string;
+  parent_lease_id: string;
+  root_lease_id: string;
+  spawn_id: string | null;
+  rex_block_id: string | null;
+  child_status: ChildSessionStatus;
+  result_message: MessageRow | null;
+  recent_messages_from_child: MessageRow[];
+  parent_mail_preview: { unread_count: number; pending_for_hook: MessageRow[]; hook_context_block: string };
+  terminal_output: { source: string | null; chars: number; text: string };
+  quota_probe: QuotaProbe | null;
+  cli_hints: string[];
 }
 
 export interface SmokeReport {

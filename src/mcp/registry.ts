@@ -11,9 +11,9 @@ import { loadConfig } from "../config/schema.js";
 import type { HungryPaths } from "../paths.js";
 import { resolveProjectScope } from "../project/resolve.js";
 import { normalizeTagArray } from "../project/scope.js";
-import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
+import { currentRunner, resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import { SharedOAuth } from "./oauth.js";
-import { loadSharedMcp, saveSharedMcp, SharedMcpServer, SharedMcpServers } from "./shared.js";
+import { loadSharedMcp, readServers, saveSharedMcp, SharedMcpServer, SharedMcpServers } from "./shared.js";
 
 export interface SharedEntry {
   key: string;
@@ -43,6 +43,38 @@ export const scopeLabel = (tags: string[]): string =>
 /** Work and personal sign-ins are kept apart. */
 export const authDirFor = (paths: HungryPaths, tags: string[]): string =>
   join(paths.stateDir, "mcp-auth", tags.join("+"));
+
+/** Servers for one launch: the shared ones, plus the probe a smoke run adds. */
+export function launchMcp(
+  paths: HungryPaths,
+  env: NodeJS.ProcessEnv = process.env,
+  accountTags: string[] = [],
+): SharedMcpServers {
+  const extra = env[MCP_EXTRA_ENV];
+  const shared = loadSharedMcp(paths);
+  const mine = serversFor(shared, accountTags);
+  const scopes = new Map(sharedEntries(shared).map((e) => [e.server, e.tags]));
+  const runner = currentRunner(paths.dataDir);
+  return {
+    ...Object.fromEntries(
+      Object.entries(mine).map(([name, s]) => {
+        // Remote servers go through our proxy, so one sign-in serves every agent.
+        if (!s.url || s.headers || s.transport === "sse" || s.auth === "none") return [name, s];
+        return [
+          name,
+          {
+            command: process.execPath,
+            args: [runner.file, "mcp-proxy", "serve", s.url],
+            env: { HUNGRY_AGENTS_MCP_AUTH_DIR: authDirFor(paths, scopes.get(s) ?? []) },
+          } satisfies SharedMcpServer,
+        ];
+      }),
+    ),
+    ...(extra ? readServers(extra) : {}),
+  };
+}
+
+export const MCP_EXTRA_ENV = "HUNGRY_AGENTS_MCP_EXTRA";
 
 /**
  * A new server's tags: the adding account's inside a session, else the project's.
