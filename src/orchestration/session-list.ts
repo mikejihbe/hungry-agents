@@ -82,13 +82,18 @@ function terminalOf(sessionPid: number): string | null {
   return /^\?+$/.test(tty) ? "headless" : tty;
 }
 
+interface RexWindow {
+  label: string;
+  layers?: { blocks?: { block_id: string }[] }[];
+}
+
 /** block id → "<rex session> › window <position> <name>" */
 function rexLocations(
   paths: HungryPaths,
   env: NodeJS.ProcessEnv = process.env,
 ): Map<string, string> {
   const out = new Map<string, string>();
-  const json = (args: string[]): any => {
+  const json = (args: string[]): unknown => {
     // Looking at sessions must never start a Rex server.
     const res = execRex(
       paths,
@@ -102,10 +107,11 @@ function rexLocations(
       return null;
     }
   };
-  for (const session of json(["session", "ls"])?.sessions ?? []) {
+  const listed = json(["session", "ls"]) as { sessions?: { session_id: string; label: string }[] } | null;
+  for (const session of listed?.sessions ?? []) {
     const windows =
-      json(["window", "ls", "-s", session.session_id])?.windows ?? [];
-    windows.forEach((window: any, index: number) => {
+      (json(["window", "ls", "-s", session.session_id]) as { windows?: RexWindow[] } | null)?.windows ?? [];
+    windows.forEach((window, index) => {
       // Unnamed windows get a meaningless id-based label.
       const name = /^Window [0-9a-f]{8}$/.test(window.label)
         ? ""

@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
 
 export function gitOutput(
   cwd: string,
@@ -21,14 +20,4 @@ export function gitOutput(
 export function gitConfigGet(cwd: string, key: string): string | null {
   // gitOutput already trims, so a successful empty result is "" (falsy).
   return gitOutput(cwd, ["config", "--get", key]) || null;
-}
-
-function resolveGitCommonDir(cwd: string): string | null {
-  const raw = gitOutput(cwd, ["rev-parse", "--git-common-dir"]);
-  if (!raw) return null;
-  try {
-    return realpathSync(raw.startsWith("/") ? raw : `${cwd}/${raw}`);
-  } catch {
-    return raw;
-  }
 }

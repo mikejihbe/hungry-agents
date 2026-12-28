@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -13,7 +13,7 @@ async function fakeServer() {
   let issued = 0;
   let refreshes = 0;
   let live = "";
-  const server = createServer(async (req, res) => {
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
     let body = "";
     for await (const chunk of req) body += chunk;
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -50,7 +50,8 @@ async function fakeServer() {
       ? { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "f", version: "1" } }
       : { tools: [{ name: "t", inputSchema: { type: "object" } }] };
     return json(200, { jsonrpc: "2.0", id: msg.id, result });
-  });
+  };
+  const server = createServer((req, res) => void handle(req, res));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
   return { url, server, refreshes: () => refreshes };

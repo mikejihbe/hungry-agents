@@ -49,7 +49,7 @@ describe("cursor isolation", () => {
     writeFileSync(join(real, ".gitconfig"), "[user]\n");
     const plan = planCursorIsolation(join(tmp, "profile"), "darwin");
     mkdirSync(plan.homeDir!, { recursive: true });
-    for (const _run of ["first", "again"]) {
+    for (let run = 0; run < 2; run++) {
       ensureCursorIsolatedHome(plan, real, "darwin");
       for (const name of [".gitconfig", ".ssh"]) assert.equal(readlinkSync(join(plan.homeDir!, name)), join(real, name));
     }
