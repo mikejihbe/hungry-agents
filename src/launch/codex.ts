@@ -1,13 +1,12 @@
-/** What Codex CLI needs written into an account's `CODEX_HOME`, and its app-server. */
-import { spawn } from "node:child_process";
+/** What Codex CLI needs written into an account's `CODEX_HOME`. */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 import { stringify } from "smol-toml";
+import { withCodexAppServer } from "../harness/codex-app-server.js";
 import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
 import type { SharedMcpServer, SharedMcpServers } from "../mcp/shared.js";
-import type { AccountSpec, EffortLevel } from "../types.js";
+import type { EffortLevel } from "../types.js";
 import {
   claudeFormatHooks,
   currentRunner,
@@ -21,9 +20,6 @@ import { readUserToml } from "./user-config.js";
 
 /** The layer we add with `--profile`, so the user's `config.toml` is never rewritten. */
 export const CODEX_PROFILE = "hungry-agents";
-
-export const codexHome = (account: AccountSpec, profileDir: string): string =>
-  account.env["CODEX_HOME"] ?? join(profileDir, "codex");
 
 /** A Stop hook that waits for a child's result has to outlast the child. */
 const STOP_TIMEOUT_SEC = 86_400;
@@ -127,58 +123,6 @@ export function writeCodexProfile(params: {
   // Headers and env often hold tokens.
   writeFileSync(file, stringify(config), { mode: 0o600 });
   return file;
-}
-
-type Call = <T>(method: string, params: unknown) => Promise<T>;
-
-/** Runs a private `codex app-server` for as long as `use` needs it. */
-export async function withCodexAppServer<T>(
-  binary: string,
-  env: NodeJS.ProcessEnv,
-  timeoutMs: number,
-  use: (call: Call) => Promise<T>,
-): Promise<T> {
-  const child = spawn(binary, ["app-server"], { env, stdio: ["pipe", "pipe", "ignore"] });
-  const waiting = new Map<number, { resolve: (value: never) => void; reject: (err: Error) => void }>();
-  const failed = new Promise<never>((_, reject) => {
-    const timer = setTimeout(() => reject(new Error(`codex app-server timed out after ${timeoutMs}ms`)), timeoutMs);
-    child.on("error", reject);
-    child.stdin.on("error", reject);
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`codex app-server exited early with code ${code ?? "?"}`));
-    });
-  });
-  createInterface({ input: child.stdout }).on("line", (line) => {
-    let msg: { id?: number; result?: never; error?: { message?: string } };
-    try {
-      msg = JSON.parse(line) as typeof msg;
-    } catch {
-      return; // a log line
-    }
-    const request = waiting.get(msg.id ?? -1);
-    if (msg.error) request?.reject(new Error(msg.error.message ?? "codex app-server error"));
-    else request?.resolve(msg.result!);
-  });
-  let sent = 0;
-  const send = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
-  const call: Call = (method, params) =>
-    new Promise((resolve, reject) => {
-      waiting.set(++sent, { resolve, reject });
-      send({ id: sent, method, params });
-    });
-  try {
-    return await Promise.race([
-      failed,
-      (async () => {
-        await call("initialize", { clientInfo: { name: "hungry-agents", version: "0.4.0" } });
-        send({ method: "initialized" });
-        return use(call);
-      })(),
-    ]);
-  } finally {
-    child.kill("SIGTERM");
-  }
 }
 
 interface ListedHook {

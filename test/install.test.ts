@@ -6,7 +6,7 @@ import {
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { runInstall, runUninstall } from "../src/cli/installer.js";
-import { runDoctor } from "../src/cli/doctor.js";
+import { runDoctor } from "../src/smoke/doctor.js";
 import { saveSharedMcp } from "../src/mcp/shared.js";
 import { type Sandbox, sandbox, withEnv, writeJson } from "./helpers.js";
 

@@ -14,7 +14,7 @@ import { type HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.j
 import {
   computeRateLimitCooldownMs,
   DEFAULT_RATE_LIMIT_BACKOFF_MS,
-} from "../collectors/rate-limit.js";
+} from "./rate-limit.js";
 import type {
     AccountQuotaFile,
     AccountRateLimitState,

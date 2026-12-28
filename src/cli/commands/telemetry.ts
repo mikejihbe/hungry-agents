@@ -1,5 +1,5 @@
 import { probeAndRecordAccounts } from "../../collectors/index.js";
-import { formatRetryCountdown } from "../../collectors/rate-limit.js";
+import { formatRetryCountdown } from "../../state/rate-limit.js";
 import { parseDurationHours, parseFlexibleFraction } from "../../config/mutate.js";
 import { loadConfig } from "../../config/schema.js";
 import { accountMaxOverageUsd } from "../../overage/account.js";

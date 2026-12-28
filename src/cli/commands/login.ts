@@ -12,10 +12,10 @@ import {
 import { detectOpenCodeEndpoint, stripTrailingV1 } from "../../config/opencode-endpoint.js";
 import { saveConfig } from "../../config/schema.js";
 import { type HungryPaths, toSafeFileSlug } from "../../paths.js";
-import { codexHome } from "../../launch/codex.js";
+import { codexHome } from "../../harness/codex-app-server.js";
 import { type CursorIsolationPlan, ensureCursorIsolatedHome, planCursorIsolation } from "../../launch/cursor-isolation.js";
 import { ensureGrokProfileHooks, ensureOpenCodeProviderConfig } from "../../launch/profile-setup.js";
-import { findBinary } from "../../launch/find-binary.js";
+import { findBinary } from "../../harness/find-binary.js";
 import {
   type AccountSpec,
   CAPABILITY_TIERS,

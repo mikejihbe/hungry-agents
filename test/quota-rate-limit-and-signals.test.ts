@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, it, mock } from "node:test";
 import { probeAndRecordAccounts } from "../src/collectors/index.js";
-import { computeRateLimitCooldownMs, parseRetryAfterMs } from "../src/collectors/rate-limit.js";
+import { computeRateLimitCooldownMs, parseRetryAfterMs } from "../src/state/rate-limit.js";
 import { evaluateHookEvent } from "../src/scheduler/rollover-engine.js";
 import { accountNeedsRoutingProbeRefresh, probeInBackgroundIfStale } from "../src/scheduler/probe-refresh.js";
 import { detectHarnessQuotaExhaustion, parseQuotaResetFromText } from "../src/scheduler/quota-signal.js";

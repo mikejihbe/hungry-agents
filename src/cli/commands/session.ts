@@ -17,7 +17,7 @@ import {
   runSessionSync,
 } from "../../session/routed-launcher.js";
 import { prepareSessionLaunchConfig } from "../../launch/profile-setup.js";
-import { findBinary } from "../../launch/find-binary.js";
+import { findBinary } from "../../harness/find-binary.js";
 import { FsStateStore, newLease } from "../../state/fs-store.js";
 import {
   type CapabilityTier,

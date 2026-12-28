@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { findBinary } from "../../launch/find-binary.js";
+import { findBinary } from "../../harness/find-binary.js";
 import type { HungryPaths } from "../../paths.js";
 
 export function resolveRexBinary(env: NodeJS.ProcessEnv = process.env): string | null {

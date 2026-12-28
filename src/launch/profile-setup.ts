@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { stripTrailingV1 } from "../config/opencode-endpoint.js";
 import { loadConfig } from "../config/schema.js";
+import { codexHome } from "../harness/codex-app-server.js";
 import { permissionBypassFlag } from "../harness/permissions.js";
 import { buildHungryAgentsSessionPreamble } from "../hooks/session-preamble.js";
 import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
@@ -22,7 +23,7 @@ import { type HungryPaths, toSafeFileSlug } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { AccountSpec, EffortLevel, HarnessId, LeaseRecord, ModelTierSpec } from "../types.js";
 import { buildAgySessionSettings, ensureAgyProfileIntegration, resolveAgyMcpConfigPath } from "./agy-hooks.js";
-import { CODEX_PROFILE, codexHome, ensureCodexHooks, ensureCodexRules, writeCodexProfile } from "./codex.js";
+import { CODEX_PROFILE, ensureCodexHooks, ensureCodexRules, writeCodexProfile } from "./codex.js";
 import {
   claudeFormatHooks,
   currentRunner,

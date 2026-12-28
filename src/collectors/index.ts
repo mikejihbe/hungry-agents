@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
+import { applyAutoDiscoveryToAccount } from "./auto-discovery.js";
 import { probeStampPath } from "../scheduler/probe-stamp.js";
-import { applyAutoDiscoveryToAccount } from "../config/mutate.js";
 import { saveConfig } from "../config/schema.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
@@ -11,7 +11,7 @@ import { collectCodexQuota } from "./codex.js";
 import { collectCursorQuota } from "./cursor.js";
 import { collectGrokQuota } from "./grok.js";
 import { collectLocalHttpHealth } from "./local-http.js";
-import { formatRetryCountdown } from "./rate-limit.js";
+import { formatRetryCountdown } from "../state/rate-limit.js";
 import type { CollectedWindowReading, CollectorRunResult } from "./types.js";
 
 export async function probeSingleAccount(

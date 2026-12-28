@@ -78,3 +78,5 @@ export function resolveHungryPaths(
     daemonLogFile: join(stateDir, "poller.log"),
   };
 }
+
+export const oldShimsDir = (paths: HungryPaths) => join(paths.dataDir, "shims");

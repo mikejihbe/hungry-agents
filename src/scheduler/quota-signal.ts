@@ -1,4 +1,4 @@
-import { readJsonLinesTail } from "../session/jsonl.js";
+import { readJsonLinesTail } from "../jsonl.js";
 import type { AccountSpec, WindowSpec } from "../types.js";
 import type { NormalizedHookInput } from "./rollover-types.js";
 

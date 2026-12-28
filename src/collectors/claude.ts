@@ -3,7 +3,7 @@ import type { AccountSpec } from "../types.js";
 import { extractClaudeCredentials, readClaudeCredentialStore } from "./claude-credential-store.js";
 import { ensureClaudeOAuthFresh, oauthNeedsRefresh, resolveClaudeConfigDir } from "./claude-oauth-refresh.js";
 import { missingReading, parseTimestamp, ProbeFailure, runProbe } from "./probe.js";
-import { parseRetryAfterMs } from "./rate-limit.js";
+import { parseRetryAfterMs } from "../state/rate-limit.js";
 import type { CollectedWindowReading, CollectorRunResult, DiscoveredWindowMeta } from "./types.js";
 
 interface ClaudeToken {

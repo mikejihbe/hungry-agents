@@ -8,7 +8,7 @@ import {
 } from "../../orchestration/agents-cli.js";
 import { closeChild } from "../../orchestration/close.js";
 import { resolveRootLeaseId } from "../../orchestration/root-lease.js";
-import { buildSessionTree, formatSessionTree } from "../../orchestration/session-list.js";
+import { buildSessionTree } from "../../orchestration/session-list.js";
 import { runSpawn } from "../../orchestration/spawn.js";
 import { runSupervisorMain } from "../../orchestration/supervisor.js";
 import { listTerminalBackends } from "../../orchestration/terminal-backends/registry.js";
@@ -24,6 +24,7 @@ import {
   say,
   sayJson,
 } from "../command.js";
+import { formatSessionTree } from "../session-tree-view.js";
 import { supportsColor } from "../terminal.js";
 
 const SENDER_OPTIONS = {

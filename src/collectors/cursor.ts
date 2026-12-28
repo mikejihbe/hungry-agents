@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AccountSpec } from "../types.js";
 import { ProbeFailure, runProbe } from "./probe.js";
-import { type HeaderBag, parseRetryAfterMs } from "./rate-limit.js";
+import { type HeaderBag, parseRetryAfterMs } from "../state/rate-limit.js";
 import type { CollectorRunResult } from "./types.js";
 
 /**

@@ -18,7 +18,7 @@ import {
   say,
   sayJson,
 } from "../command.js";
-import { runDoctor } from "../doctor.js";
+import { runDoctor } from "../../smoke/doctor.js";
 import { runInstall, runUninstall } from "../installer.js";
 
 const SMOKE_OPTIONS = {

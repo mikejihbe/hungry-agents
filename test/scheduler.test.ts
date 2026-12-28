@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseAnthropicUsageBody } from "../src/collectors/claude.js";
 import type { CollectorRunResult } from "../src/collectors/types.js";
-import { applyAutoDiscoveryToAccount } from "../src/config/mutate.js";
+import { applyAutoDiscoveryToAccount } from "../src/collectors/auto-discovery.js";
 import { recordOverageTurnUsd } from "../src/overage/ledger.js";
 import { type Sandbox, sandbox } from "./helpers.js";
 

@@ -3,10 +3,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { expandTilde, type HungryPaths, toSafeFileSlug } from "../paths.js";
-import { codexHome } from "../launch/codex.js";
+import { codexHome } from "../harness/codex-app-server.js";
 import { harnessArtifactPaths } from "../launch/harness-artifacts.js";
 import { isModelPattern, modelPatternRegExp } from "../config/models.js";
-import { findBinary } from "../launch/find-binary.js";
+import { findBinary } from "../harness/find-binary.js";
 import {
   type AccountSpec,
   type CapabilityTier,
@@ -14,7 +14,7 @@ import {
   type HarnessId,
   type HungryConfig,
 } from "../types.js";
-import { parseJsonLines } from "./jsonl.js";
+import { parseJsonLines } from "../jsonl.js";
 
 export interface LocatedProviderSession {
   sessionId: string;

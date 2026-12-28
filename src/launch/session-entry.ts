@@ -39,7 +39,7 @@ import {
 } from "../types.js";
 import { trustCodexHooks } from "./codex.js";
 import { prepareSessionLaunchConfig } from "./profile-setup.js";
-import { findBinary } from "./find-binary.js";
+import { findBinary } from "../harness/find-binary.js";
 
 const WATCH_MS = 1_000;
 const KILL_AFTER_MS = 5_000;
