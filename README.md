@@ -1,6 +1,6 @@
 # Hungry Agents
 
-Run your coding agents across all the subscriptions you pay for. Hungry Agents picks the account whose quota expires first, and moves the session to another account before that one runs out.
+Optimally run your coding agents across all your paid subscriptions. Hungry Agents allocates work to the account whose quota expires first, and rolls sessions another provider when you run out of quota.
 
 It works with Claude Code (`claude`), Grok Build (`grok`), Antigravity (`agy`), OpenCode (`opencode`) and Cursor (`cursor-agent`).
 
