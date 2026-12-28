@@ -8,6 +8,7 @@ import { ensureFreshProbesForRouting } from "../../scheduler/probe-refresh.js";
 import {
   buildImportedSessionMarkdown,
   isLikelyHungryLeaseId,
+  type LocatedProviderSession,
   locateProviderSession,
   tierForModel,
   writeImportedSessionHandoff,
@@ -40,7 +41,7 @@ import {
   say,
   sayJson,
 } from "../command.js";
-import { runDispatch } from "../dispatch.js";
+import { type DispatchOptions, runDispatch } from "../dispatch.js";
 import { leaseNotFound } from "../errors.js";
 
 /** Picks an account for this directory from readings that are recent enough. */
@@ -143,14 +144,49 @@ const RESUME_SESSION_OPTIONS = {
   ...JSON_FLAG,
 };
 
-async function resumeSession(invocation: Invocation<typeof RESUME_SESSION_OPTIONS>): Promise<void> {
+type ResumeInvocation = Invocation<typeof RESUME_SESSION_OPTIONS>;
+
+/** The session named by --parent-lease, or undefined without one. */
+function namedParent({ store, values }: ResumeInvocation, sessionId: string): string | undefined {
+  const parentLeaseId = store.expandLeaseId(values["parent-lease"]?.trim() ?? "");
+  if (!parentLeaseId) return undefined;
+  if (!store.getLease(parentLeaseId)) throw leaseNotFound(parentLeaseId, "Parent lease");
+  if (sessionId === parentLeaseId) throw new Error("session-id and --parent-lease cannot be the same lease id");
+  return parentLeaseId;
+}
+
+/** Carries the session on where it ran, on the same harness, account and model, unless asked for others. */
+function continueSession(
+  { config, values, cli, tier }: ResumeInvocation,
+  located: LocatedProviderSession,
+  importContextFile: string,
+  attachTo: string | null,
+): DispatchOptions {
+  const targetCli = cli ?? located.sourceCli;
+  const sameCli = targetCli === located.sourceCli;
+  // Keep the session's own model unless a tier was asked for.
+  const model = !values.tier && sameCli ? located.model : undefined;
+  return {
+    tier: (model && tierForModel(config.accounts, targetCli, model)) || tier,
+    cli,
+    preferredCli: targetCli,
+    importContextFile,
+    modelOverride: model ? { cli: targetCli, model, effort: located.effort } : undefined,
+    preferredAccountId: sameCli ? (located.accountId ?? undefined) : undefined,
+    parentLeaseId: attachTo ?? undefined,
+    attachAsChild: Boolean(attachTo),
+    interactiveSeed:
+      "Continue where the imported session left off." +
+      (attachTo
+        ? " You are a child of an orchestration parent: report status and results with MCP post_to_parent or hungry-agents agents post."
+        : ""),
+  };
+}
+
+async function resumeSession(invocation: ResumeInvocation): Promise<void> {
   const { paths, config, store, values, cli } = invocation;
   const sessionId = invocation.required(0);
-  const parentLeaseId = store.expandLeaseId(values["parent-lease"]?.trim() ?? "");
-  if (parentLeaseId && !store.getLease(parentLeaseId)) throw leaseNotFound(parentLeaseId, "Parent lease");
-  if (parentLeaseId && sessionId === parentLeaseId) {
-    throw new Error("session-id and --parent-lease cannot be the same lease id");
-  }
+  const parentLeaseId = namedParent(invocation, sessionId);
   if (isLikelyHungryLeaseId(sessionId) && store.getLease(sessionId)) {
     note(`"${sessionId}" is a Hungry Agents lease id. For quota handoffs use: hungry-agents resume <lease-id>`);
   }
@@ -172,7 +208,7 @@ async function resumeSession(invocation: Invocation<typeof RESUME_SESSION_OPTION
     model: located.model ?? null,
     effort: located.effort ?? null,
     import_file: importFile,
-    parent_lease_id: parentLeaseId || null,
+    parent_lease_id: parentLeaseId ?? null,
     dry_run: values["dry-run"] === true,
   };
   const progress = values.json ? () => {} : note;
@@ -190,48 +226,29 @@ async function resumeSession(invocation: Invocation<typeof RESUME_SESSION_OPTION
     return;
   }
 
-  const attachTo = resolveResumeParent(store, located.sessionId, parentLeaseId || undefined);
+  const attachTo = resolveResumeParent(store, located.sessionId, parentLeaseId);
   if (attachTo) progress(`Attaching as a child of ${attachTo.slice(0, 8)}…`);
   if (located.worktreePath && existsSync(located.worktreePath)) {
     process.chdir(located.worktreePath);
     progress(`Working directory → ${located.worktreePath}`);
   }
 
-  const targetCli = cli ?? located.sourceCli;
-  const sameCli = targetCli === located.sourceCli;
-  // Keep the session's own model unless a tier was asked for.
-  const model = !values.tier && sameCli ? located.model : undefined;
-  if (model) {
-    progress(`Keeping the session's model: ${model}${located.effort ? ` (${located.effort} effort)` : ""}`);
+  const next = continueSession(invocation, located, importFile, attachTo);
+  if (next.modelOverride) {
+    const { model, effort } = next.modelOverride;
+    progress(`Keeping the session's model: ${model}${effort ? ` (${effort} effort)` : ""}`);
   }
   progress(
-    `Launching an interactive session, on ${targetCli} if it has quota (it will be asked to read the transcript)…`,
+    `Launching an interactive session, on ${next.preferredCli} if it has quota (it will be asked to read the transcript)…`,
   );
-  const res = await runDispatch(
-    {
-      tier: (model && tierForModel(config.accounts, targetCli, model)) || invocation.tier,
-      cli,
-      preferredCli: targetCli,
-      importContextFile: importFile,
-      modelOverride: model ? { cli: targetCli, model, effort: located.effort } : undefined,
-      preferredAccountId: sameCli ? (located.accountId ?? undefined) : undefined,
-      parentLeaseId: attachTo ?? undefined,
-      attachAsChild: Boolean(attachTo),
-      interactiveSeed:
-        "Continue where the imported session left off." +
-        (attachTo
-          ? " You are a child of an orchestration parent: report status and results with MCP post_to_parent or hungry-agents agents post."
-          : ""),
-    },
-    paths,
-  );
+  const res = await runDispatch(next, paths);
   if (values.json) sayJson({ ...report, dispatch: res });
   if (!res.ok) {
-    const last = res.attempts.at(-1);
-    const detail = last
-      ? `last attempt: ${last.cli} account ${last.account_id}, exit ${last.exit_code}`
-      : "no launch attempts recorded";
-    throw new Error(`Failed to open interactive session (${detail}).`);
+    // It launched on some account, so there is at least one attempt.
+    const { cli: ranOn, account_id, exit_code } = res.attempts.at(-1)!;
+    throw new Error(
+      `Failed to open interactive session (last attempt: ${ranOn} account ${account_id}, exit ${exit_code}).`,
+    );
   }
 }
 

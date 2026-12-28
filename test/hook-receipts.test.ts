@@ -10,13 +10,14 @@ import { sandbox, tempDir } from "./helpers.js";
 
 test("matrix fails a child whose harness never called our hooks", async () => {
   const { paths } = sandbox();
-  const silent = await checkHookReceipts(paths, "opencode", "hooks_only", "a", 0);
+  const child = { paths, harness: "opencode", backend: "hooks_only", timeoutMs: 0 } as const;
+  const silent = await checkHookReceipts({ ...child, childLeaseId: "a" });
   assert.deepEqual(silent.map((c) => c.severity), ["fail", "fail", "fail"]);
 
   for (const event of ["PreToolUse", "SessionStart", "MailWatch"]) {
     recordHookReceipt(paths, "b", { event, payload_keys: [], reply_keys: [] });
   }
-  const wired = await checkHookReceipts(paths, "opencode", "hooks_only", "b", 0);
+  const wired = await checkHookReceipts({ ...child, childLeaseId: "b" });
   assert.deepEqual(wired.map((c) => c.severity), ["pass", "pass", "pass"]);
 });
 

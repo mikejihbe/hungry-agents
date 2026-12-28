@@ -15,58 +15,65 @@ const number = (value: unknown): number | null =>
 const cents = (value: unknown): number | null => number((value as { val?: unknown } | null | undefined)?.val);
 const ratio = (used: number | null, limit: number | null): number | null =>
   used !== null && limit !== null && limit > 0 ? used / limit : null;
-const percent = (value: unknown): number | null => {
-  const n = number(value);
-  return n === null ? null : n / 100;
-};
+const percent = (n: number | null): number | null => (n === null ? null : n / 100);
+const firstNumber = (from: Json, ...keys: string[]): number | null =>
+  keys.map((key) => number(from[key])).find((n) => n !== null) ?? null;
 
-/** Grok has changed this payload several times; the newest shape that fits wins. */
-export function extractGrokBillingMetrics(result: Json): {
+interface GrokBillingMetrics {
   usedFraction: number | null;
   resetsAtMs: number | null;
-} {
-  const metrics = (used: number, resetsAtMs: number | null) => ({ usedFraction: clampFraction(used), resetsAtMs });
+}
 
-  // grok 1.x: a credits percentage, else included spend, else on-demand spend.
+/** grok 1.x: a credits percentage, else included spend, else on-demand spend. */
+function readCreditsConfig(result: Json): GrokBillingMetrics | null {
   const config = (result["config"] ?? result) as Json;
   const credits =
-    percent(config["creditUsagePercent"]) ??
-    percent(config["credit_usage_percent"]) ??
+    percent(firstNumber(config, "creditUsagePercent", "credit_usage_percent")) ??
     ratio(cents(config["used"]), cents(config["monthlyLimit"])) ??
     ratio(cents(config["onDemandUsed"]), cents(config["onDemandCap"]));
-  if (credits !== null) {
-    const period = config["currentPeriod"] as Json | undefined;
-    return metrics(
-      credits,
-      parseTimestamp(period?.["end"]) ?? parseTimestamp(config["billingPeriodEnd"]) ?? parseTimestamp(period?.["start"]),
-    );
-  }
-
-  // Older flat payload.
-  const usage = result["usage"] as Json | undefined;
-  const spent = ratio(cents(usage?.["totalUsed"]), cents(result["monthlyLimit"]));
-  if (spent !== null) {
-    const cycle = result["billingCycle"] as Json | undefined;
-    return metrics(spent, parseTimestamp(cycle?.["billingPeriodEnd"]) ?? parseTimestamp(cycle?.["billingPeriodStart"]));
-  }
-
-  // Legacy generic shapes (CodexBar-documented `usage.primary` style).
-  const primary = (usage?.["primary"] ?? usage?.["weekly"] ?? usage ?? {}) as Json;
-  const utilization = number(primary["utilization"]);
-  const remaining = number(primary["remaining_fraction"]) ?? percent(primary["remainingPercent"]);
-  const used =
-    percent(primary["usedPercent"]) ??
-    percent(primary["used_percent"]) ??
-    (utilization !== null && utilization > 1 ? utilization / 100 : utilization) ??
-    (remaining === null ? null : 1 - remaining);
-  const reset = primary["resetsAt"] ?? primary["resets_at"] ?? primary["resetTime"] ?? primary["reset_time"];
-  const resetNumber = typeof reset === "number" && reset > 0 ? reset : null;
+  if (credits === null) return null;
+  const period = config["currentPeriod"] as Json | undefined;
   return {
-    usedFraction: used === null ? null : clampFraction(used),
+    usedFraction: clampFraction(credits),
     resetsAtMs:
-      resetNumber === null ? parseTimestamp(reset) : resetNumber < 1e12 ? resetNumber * 1000 : resetNumber,
+      parseTimestamp(period?.["end"]) ?? parseTimestamp(config["billingPeriodEnd"]) ?? parseTimestamp(period?.["start"]),
   };
 }
+
+function readFlatPayload(result: Json): GrokBillingMetrics | null {
+  const usage = result["usage"] as Json | undefined;
+  const spent = ratio(cents(usage?.["totalUsed"]), cents(result["monthlyLimit"]));
+  if (spent === null) return null;
+  const cycle = result["billingCycle"] as Json | undefined;
+  return {
+    usedFraction: clampFraction(spent),
+    resetsAtMs: parseTimestamp(cycle?.["billingPeriodEnd"]) ?? parseTimestamp(cycle?.["billingPeriodStart"]),
+  };
+}
+
+/** Legacy generic shapes (CodexBar-documented `usage.primary` style). */
+function readLegacyUsage(result: Json): GrokBillingMetrics {
+  const usage = result["usage"] as Json | undefined;
+  const primary = (usage?.["primary"] ?? usage?.["weekly"] ?? usage ?? {}) as Json;
+  const utilization = number(primary["utilization"]);
+  const remaining = number(primary["remaining_fraction"]) ?? percent(number(primary["remainingPercent"]));
+  const used =
+    percent(firstNumber(primary, "usedPercent", "used_percent")) ??
+    (utilization !== null && utilization > 1 ? utilization / 100 : utilization) ??
+    (remaining === null ? null : 1 - remaining);
+  const reset = ["resetsAt", "resets_at", "resetTime", "reset_time"].map((key) => primary[key]).find((v) => v != null);
+  return { usedFraction: used === null ? null : clampFraction(used), resetsAtMs: parseLegacyReset(reset) };
+}
+
+/** Epoch seconds, epoch ms or a date. */
+function parseLegacyReset(reset: unknown): number | null {
+  if (typeof reset !== "number" || !(reset > 0)) return parseTimestamp(reset);
+  return reset < 1e12 ? reset * 1000 : reset;
+}
+
+/** Grok has changed this payload several times; the newest shape that fits wins. */
+export const extractGrokBillingMetrics = (result: Json): GrokBillingMetrics =>
+  readCreditsConfig(result) ?? readFlatPayload(result) ?? readLegacyUsage(result);
 
 const grokProfileDir = (account: AccountSpec, paths: HungryPaths): string =>
   account.profile_dir ?? join(paths.profilesDir, account.id);

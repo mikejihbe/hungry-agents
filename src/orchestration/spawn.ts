@@ -15,7 +15,7 @@ import {
 } from "../session/routed-launcher.js";
 import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import { FsStateStore } from "../state/fs-store.js";
-import type { CapabilityTier, HarnessId } from "../types.js";
+import type { CandidateEvaluation, CapabilityTier, HarnessId } from "../types.js";
 import { type AgentsStore, tailLogPath, withAgentsStore } from "./db.js";
 import { lineage, resolveRootLeaseId } from "./root-lease.js";
 import { ensureSupervisor, supervisorSpawnPty } from "./supervisor.js";
@@ -102,6 +102,24 @@ function isInteractive(opts: SpawnOptions, backend: string, prompt: string): boo
   return (hasTerminal && !opts.extraArgs?.length) || !prompt.trim();
 }
 
+/** A child about to be started: what was asked for, and what we chose for it. */
+interface SpawnPlan {
+  opts: SpawnOptions;
+  paths: HungryPaths;
+  store: FsStateStore;
+  parentLeaseId: string;
+  rootLeaseId: string;
+  spawnId: string;
+  backendId: string;
+  detached: boolean;
+  chosen: CandidateEvaluation;
+  interactive: boolean;
+  node: string;
+  argv: string[];
+  env: NodeJS.ProcessEnv;
+  leaseOutFile: string;
+}
+
 /** What starting a child told us; each terminal backend knows different things. */
 interface StartedChild {
   pid: number | null;
@@ -110,13 +128,39 @@ interface StartedChild {
   failed?: boolean;
 }
 
-function startInShell(node: string, argv: string[], env: NodeJS.ProcessEnv, interactive: boolean): StartedChild {
+function startInRex({ opts, paths, store, parentLeaseId, rootLeaseId, chosen, ...plan }: SpawnPlan): StartedChild {
+  const [seq, anchors] = withAgentsStore(paths, (agents) => [
+    agents.nextSpawnSeq(rootLeaseId),
+    collectRexAnchorWindows(agents, rootLeaseId, parentLeaseId),
+  ]);
+  const handle = spawnChildInRex(paths, {
+    argv: [plan.node, ...plan.argv],
+    env: plan.env,
+    cwd: process.cwd(),
+    label: opts.label?.trim() || `ha-${chosen.cli}-${seq}-${rootLeaseId.slice(0, 6)}`,
+    // A caller's label names the child; the tree prefix stays either way.
+    windowLabel: childWindowLabel(store, parentLeaseId, seq, chosen, opts.label),
+    candidateAfterWindowIds: anchors,
+    focus: opts.focus,
+    keepOpen: !plan.interactive,
+  });
+  return { pid: null, handle: { ...handle, mode: "rex-block" } };
+}
+
+async function startUnderSupervisor({ paths, rootLeaseId, node, argv, env, leaseOutFile }: SpawnPlan): Promise<StartedChild> {
+  const request = { argv: [node, ...argv], env, cwd: process.cwd(), leaseOutFile };
+  const pid = await supervisorSpawnPty(paths, rootLeaseId, request);
+  return { pid, handle: { child_pid: pid, mode: "supervised-pty" } };
+}
+
+function startInShell({ node, argv, env, interactive }: SpawnPlan): StartedChild {
   // `codex exec` waits for an open stdin to close, and an MCP server's never does.
   const { pid, status } = spawnSync(node, argv, { stdio: [interactive ? "inherit" : "ignore", "inherit", "inherit"], env });
   return { pid: pid ?? null, failed: status !== 0 };
 }
 
-function startDetached(node: string, argv: string[], env: NodeJS.ProcessEnv, tailPath: string): StartedChild {
+function startDetached({ paths, rootLeaseId, spawnId, node, argv, env }: SpawnPlan): StartedChild {
+  const tailPath = tailLogPath(paths, rootLeaseId, spawnId);
   mkdirSync(dirname(tailPath), { recursive: true });
   const log = openSync(tailPath, "a");
   try {
@@ -142,21 +186,15 @@ function abandon(paths: HungryPaths, backendId: string, started: StartedChild): 
   return "";
 }
 
-export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<SpawnResult> {
-  const store = new FsStateStore(paths);
-  const config = loadConfig(paths);
-  const tier = opts.tier ?? config.defaults.default_tier;
-  const parentLeaseId = opts.parent_lease_id ?? process.env["HUNGRY_AGENTS_LEASE_ID"];
-  if (!parentLeaseId) throw new Error("spawn requires HUNGRY_AGENTS_LEASE_ID on the parent or --parent-lease");
-  const parentLease = store.getLease(parentLeaseId);
-  if (!parentLease) throw new Error(`Parent lease "${parentLeaseId}" not found`);
-  const rootLeaseId = resolveRootLeaseId(store, parentLeaseId) ?? parentLeaseId;
-  const bundles = resolveDistBundlePaths();
-  const quiet = Boolean(process.env["HUNGRY_AGENTS_QUIET"]);
-
+/** The backend a child will run in, checked and ready to start one. */
+async function prepareBackend(
+  opts: SpawnOptions,
+  paths: HungryPaths,
+  rootLeaseId: string,
+): Promise<{ backendId: string; detached: boolean }> {
   const backendId = resolveSpawnTerminalBackend(opts.terminal_backend);
   const wasAskedFor = opts.terminal_backend?.trim() || process.env["HUNGRY_AGENTS_TERMINAL_BACKEND"]?.trim();
-  if (backendId === "rex" && !wasAskedFor && !quiet) {
+  if (backendId === "rex" && !wasAskedFor && !process.env["HUNGRY_AGENTS_QUIET"]) {
     process.stderr.write("[hungry-agents] Spawn terminal backend: rex (inferred from REX_BLOCK)\n");
   }
   if (backendId === "rex" && opts.detach === false) {
@@ -167,86 +205,37 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
     if (!detached) {
       throw new Error('terminal backend "internal" requires --detach (supervisor owns the child PTY)');
     }
-    await ensureSupervisor(paths, rootLeaseId, bundles);
-  } else {
-    const backend = resolveTerminalBackend(backendId);
-    if (!backend.available(paths)) {
-      throw new Error(`Terminal backend "${backendId}" is not available (${backend.label})`);
-    }
+    await ensureSupervisor(paths, rootLeaseId, resolveDistBundlePaths());
+    return { backendId, detached };
   }
-
-  const { chosen } = await routeWorkForTier(config, store, paths, { tier, cli: opts.cli });
-  if (!chosen) {
-    throw new Error(
-      `No eligible account for tier "${tier}"${opts.cli ? ` cli=${opts.cli}` : ""}. Run hungry-agents status.`,
-    );
+  const backend = resolveTerminalBackend(backendId);
+  if (!backend.available(paths)) {
+    throw new Error(`Terminal backend "${backendId}" is not available (${backend.label})`);
   }
-  const { cli, account_id } = chosen;
-  const task = opts.specFile ? readFileSync(opts.specFile, "utf8") : (opts.prompt ?? "");
-  const interactive = isInteractive(opts, backendId, task);
-  const prompt = childPrompt(cli, task);
-  const cliArgs = interactive ? buildInteractiveArgs(cli, prompt, opts.extraArgs) : buildHeadlessArgs(cli, prompt, opts.extraArgs);
-  const leaseOutFile = newLeaseOutFilePath("ha-spawn-lease");
-  const env = buildSessionLaunchEnv({ cli, accountId: account_id, tier, cliArgs, parentLeaseId, leaseOutFile });
-  const node = bundles.nodeExecPath;
-  const sessionArgv = buildSessionNodeArgv(bundles, cli, cliArgs);
-  const spawnId = randomUUID();
+  return { backendId, detached };
+}
 
-  const startInRex = (): StartedChild => {
-    const [seq, anchors] = withAgentsStore(paths, (agents) => [
-      agents.nextSpawnSeq(rootLeaseId),
-      collectRexAnchorWindows(agents, rootLeaseId, parentLeaseId),
-    ]);
-    const handle = spawnChildInRex(paths, {
-      argv: [node, ...sessionArgv],
-      env,
-      cwd: process.cwd(),
-      label: opts.label?.trim() || `ha-${cli}-${seq}-${rootLeaseId.slice(0, 6)}`,
-      // A caller's label names the child; the tree prefix stays either way.
-      windowLabel: childWindowLabel(store, parentLeaseId, seq, chosen, opts.label),
-      candidateAfterWindowIds: anchors,
-      focus: opts.focus,
-      keepOpen: !interactive,
-    });
-    return { pid: null, handle: { ...handle, mode: "rex-block" } };
-  };
-  const startUnderSupervisor = async (): Promise<StartedChild> => {
-    const pid = await supervisorSpawnPty(paths, rootLeaseId, {
-      argv: [node, ...sessionArgv],
-      env,
-      cwd: process.cwd(),
-      leaseOutFile,
-    });
-    return { pid, handle: { child_pid: pid, mode: "supervised-pty" } };
-  };
+function startChild(plan: SpawnPlan): StartedChild | Promise<StartedChild> {
+  if (plan.backendId === "rex") return startInRex(plan);
+  if (plan.backendId === "internal") return startUnderSupervisor(plan);
+  return plan.detached ? startDetached(plan) : startInShell(plan);
+}
 
-  let started: StartedChild;
-  if (backendId === "rex") started = startInRex();
-  else if (backendId === "internal") started = await startUnderSupervisor();
-  else if (detached) started = startDetached(node, sessionArgv, env, tailLogPath(paths, rootLeaseId, spawnId));
-  else started = startInShell(node, sessionArgv, env, interactive);
-
-  const result = {
-    root_lease_id: rootLeaseId,
-    parent_lease_id: parentLeaseId,
-    account_id,
-    cli,
-    terminal_backend: backendId,
-    detached,
-    interactive,
-    pid: started.pid,
-  };
-  if (started.failed) return { ok: false, child_lease_id: null, spawn_id: null, ...result };
-
+/** Waits for the child to report its lease, and stops one that does not. */
+async function awaitLease(plan: SpawnPlan, started: StartedChild): Promise<string> {
+  const { opts, paths, backendId, detached, leaseOutFile } = plan;
   const childLeaseId = await waitForLeaseOutFile(leaseOutFile, detached ? (opts.leaseTimeoutMs ?? 15_000) : 2_000);
-  if (!childLeaseId) {
-    if (!detached) throw new Error("Child exited without writing a lease id");
-    const found = abandon(paths, backendId, started);
-    throw new Error(
-      `Timed out waiting for the child's lease id, so it was stopped.${found ? `\n${found}` : ""}\n` +
-        (backendId === "rex" ? "Retry, or use --terminal-backend hooks_only --headless --detach." : "Retry the spawn."),
-    );
-  }
+  if (childLeaseId) return childLeaseId;
+  if (!detached) throw new Error("Child exited without writing a lease id");
+  const found = abandon(paths, backendId, started);
+  throw new Error(
+    `Timed out waiting for the child's lease id, so it was stopped.${found ? `\n${found}` : ""}\n` +
+      (backendId === "rex" ? "Retry, or use --terminal-backend hooks_only --headless --detach." : "Retry the spawn."),
+  );
+}
+
+function recordSpawn(plan: SpawnPlan, started: StartedChild, childLeaseId: string): void {
+  const { paths, rootLeaseId, parentLeaseId, spawnId, backendId } = plan;
   withAgentsStore(paths, (agents) => {
     agents.upsertSpawn({
       spawn_id: spawnId,
@@ -262,7 +251,64 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
         backendId === "internal" ? tailLogPath(paths, rootLeaseId, childLeaseId) : (started.tailPath ?? null),
     });
   });
-  if (!quiet) {
+}
+
+export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<SpawnResult> {
+  const store = new FsStateStore(paths);
+  const config = loadConfig(paths);
+  const tier = opts.tier ?? config.defaults.default_tier;
+  const parentLeaseId = opts.parent_lease_id ?? process.env["HUNGRY_AGENTS_LEASE_ID"];
+  if (!parentLeaseId) throw new Error("spawn requires HUNGRY_AGENTS_LEASE_ID on the parent or --parent-lease");
+  const parentLease = store.getLease(parentLeaseId);
+  if (!parentLease) throw new Error(`Parent lease "${parentLeaseId}" not found`);
+  const rootLeaseId = resolveRootLeaseId(store, parentLeaseId) ?? parentLeaseId;
+  const { backendId, detached } = await prepareBackend(opts, paths, rootLeaseId);
+
+  const { chosen } = await routeWorkForTier(config, store, paths, { tier, cli: opts.cli });
+  if (!chosen) {
+    throw new Error(
+      `No eligible account for tier "${tier}"${opts.cli ? ` cli=${opts.cli}` : ""}. Run hungry-agents status.`,
+    );
+  }
+  const { cli, account_id } = chosen;
+  const task = opts.specFile ? readFileSync(opts.specFile, "utf8") : (opts.prompt ?? "");
+  const interactive = isInteractive(opts, backendId, task);
+  const cliArgs = (interactive ? buildInteractiveArgs : buildHeadlessArgs)(cli, childPrompt(cli, task), opts.extraArgs);
+  const leaseOutFile = newLeaseOutFilePath("ha-spawn-lease");
+  const bundles = resolveDistBundlePaths();
+  const plan: SpawnPlan = {
+    opts,
+    paths,
+    store,
+    parentLeaseId,
+    rootLeaseId,
+    spawnId: randomUUID(),
+    backendId,
+    detached,
+    chosen,
+    interactive,
+    node: bundles.nodeExecPath,
+    argv: buildSessionNodeArgv(bundles, cli, cliArgs),
+    env: buildSessionLaunchEnv({ cli, accountId: account_id, tier, cliArgs, parentLeaseId, leaseOutFile }),
+    leaseOutFile,
+  };
+  const started = await startChild(plan);
+
+  const result = {
+    root_lease_id: rootLeaseId,
+    parent_lease_id: parentLeaseId,
+    account_id,
+    cli,
+    terminal_backend: backendId,
+    detached,
+    interactive,
+    pid: started.pid,
+  };
+  if (started.failed) return { ok: false, child_lease_id: null, spawn_id: null, ...result };
+
+  const childLeaseId = await awaitLease(plan, started);
+  recordSpawn(plan, started, childLeaseId);
+  if (!process.env["HUNGRY_AGENTS_QUIET"]) {
     process.stderr.write(
       `[hungry-agents] Spawned child lease ${childLeaseId.slice(0, 8)}… ` +
         `(${account_id}, ${cli}, backend=${backendId}, mode=${interactive ? "interactive" : "headless"})\n`,
@@ -273,7 +319,7 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
     // Claude parents are woken by a hook; the others need a background command.
     ...(parentLease.cli === "claude" ? {} : { next_step: waitInstruction(parentLeaseId, parentLease.cli) }),
     child_lease_id: childLeaseId,
-    spawn_id: spawnId,
+    spawn_id: plan.spawnId,
     ...result,
   };
 }

@@ -8,6 +8,7 @@ import type {
     HarnessId,
     HungryConfig,
     LeaseRecord,
+    LeaseState,
 } from "../types.js";
 import {
   buildImportedSessionMarkdown,
@@ -25,8 +26,8 @@ const IDLE_MS = 5 * 60_000;
 /** How long an account we just left stays out, whatever its meter says. */
 const LEFT_ACCOUNT_HOLD_MS = 15 * 60_000;
 
-export function isQuotaSpent(lease: LeaseRecord): boolean {
-  return lease.state === "WRAPPING_UP" || lease.state === "ROLLING_OVER";
+export function isQuotaSpent(state: LeaseState): boolean {
+  return state === "WRAPPING_UP" || state === "ROLLING_OVER";
 }
 
 /**
@@ -40,7 +41,7 @@ export function hasFreshHandoff(lease: LeaseRecord, handoffFile: string): boolea
 
 /** Whether a running harness should be stopped so the session can move. */
 export function isRotationDue(lease: LeaseRecord, nowMs: number, handoffFile: string): boolean {
-  const spent = isQuotaSpent(lease);
+  const spent = isQuotaSpent(lease.state);
   const handedOff =
     lease.move_requested === true ||
     (lease.state === "DRAINING" && hasFreshHandoff(lease, handoffFile));
@@ -82,6 +83,35 @@ export interface SessionTask {
 const RESUME_FLAGS = new Set(["-c", "--continue"]);
 const RESUME_VALUE_FLAGS = new Set(["-r", "--resume", "--conversation", "--session"]);
 
+function withoutResumeFlags(args: string[]): string[] {
+  const kept: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (RESUME_VALUE_FLAGS.has(arg)) {
+      if (args[i + 1] && !args[i + 1]!.startsWith("-")) i++;
+    } else if (!RESUME_FLAGS.has(arg) && !/^--(resume|conversation|session)=/.test(arg)) {
+      kept.push(arg);
+    }
+  }
+  return kept;
+}
+
+/** Harnesses that take an interactive prompt as their first argument. */
+const PROMPT_FIRST: readonly HarnessId[] = ["claude", "grok", "cursor"];
+
+const PROMPT_FLAGS = ["-p", "--print", "-i", "--prompt"];
+
+function findPrompt(cli: HarnessId, args: string[]): number {
+  const flagAt = args.findIndex((a) => PROMPT_FLAGS.includes(a));
+  if (flagAt !== -1) return args[flagAt + 1] === undefined ? -1 : flagAt + 1;
+  const isWord = (at: number) => Boolean(args[at]) && !args[at]!.startsWith("-");
+  if (PROMPT_FIRST.includes(cli) && isWord(0)) return 0;
+  const last = args.length - 1;
+  // A word after a flag is taken for its value, and opencode's first is a subcommand or folder.
+  if (cli === "agy" || last < 0 || args[last]!.startsWith("-") || args[last - 1]?.startsWith("-")) return -1;
+  return cli === "opencode" && last === 0 ? -1 : last;
+}
+
 /** Codex flags that take a value, so the word after one is not the prompt. */
 const CODEX_VALUE_FLAGS = new Set([
   "-c", "--config", "-m", "--model", "-s", "--sandbox", "-a", "--ask-for-approval", "-p", "--profile",
@@ -106,37 +136,9 @@ function codexTask(args: string[]): SessionTask {
 
 export function readSessionTask(cli: HarnessId, args: string[]): SessionTask {
   if (cli === "codex") return codexTask(args);
-  const kept: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    if (RESUME_FLAGS.has(arg)) continue;
-    if (RESUME_VALUE_FLAGS.has(arg)) {
-      if (args[i + 1] && !args[i + 1]!.startsWith("-")) i++;
-      continue;
-    }
-    if (/^--(resume|conversation|session)=/.test(arg)) continue;
-    kept.push(arg);
-  }
-
-  const headless =
-    cli === "opencode"
-      ? kept[0] === "run"
-      : kept.includes("-p") || kept.includes("--print");
-  let promptAt = kept.findIndex((a) => ["-p", "--print", "-i", "--prompt"].includes(a));
-  if (promptAt !== -1) {
-    promptAt = kept[promptAt + 1] === undefined ? -1 : promptAt + 1;
-  } else if ((cli === "claude" || cli === "grok" || cli === "cursor") && kept[0] && !kept[0].startsWith("-")) {
-    promptAt = 0;
-  } else if (cli !== "agy") {
-    const last = kept.length - 1;
-    const positional =
-      last >= 0 &&
-      !kept[last]!.startsWith("-") &&
-      !kept[last - 1]?.startsWith("-") &&
-      !(cli === "opencode" && last === 0);
-    promptAt = positional ? last : -1;
-  }
-  return { cli, args: kept, headless, promptAt };
+  const kept = withoutResumeFlags(args);
+  const headless = cli === "opencode" ? kept[0] === "run" : kept.includes("-p") || kept.includes("--print");
+  return { cli, args: kept, headless, promptAt: findPrompt(cli, kept) };
 }
 
 /** Argv that carries `task` on with `prompt`, on the same harness or another. */
@@ -156,6 +158,13 @@ export function rotatedArgs(
   return [...task.args, ...buildInteractiveArgs(cli, prompt)];
 }
 
+/** Whether the argument is the prompt, or only says to run it. The next harness has its own way to. */
+function isPromptOrRun({ cli, args, promptAt }: SessionTask, at: number): boolean {
+  const arg = args[at]!;
+  if (at === promptAt || PROMPT_FLAGS.includes(arg)) return true;
+  return cli === "opencode" ? at === 0 && arg === "run" : cli === "codex" && arg === "exec";
+}
+
 /**
  * The caller's flags that a move to `cli` leaves behind. They are not translated,
  * so any limit they set is no longer enforced.
@@ -165,9 +174,7 @@ export function droppedFlags(task: SessionTask, cli: HarnessId): string[] {
   const flags: string[] = [];
   for (let i = 0; i < task.args.length; i++) {
     const arg = task.args[i]!;
-    if (i === task.promptAt || ["-p", "--print", "-i", "--prompt"].includes(arg)) continue;
-    if (task.cli === "opencode" && i === 0 && arg === "run") continue;
-    if (task.cli === "codex" && arg === "exec") continue;
+    if (isPromptOrRun(task, i)) continue;
     // The new account brings its own model.
     if (["--model", "-m", "--effort"].includes(arg)) i++;
     else if (!/^--(model|effort)=/.test(arg)) flags.push(arg);

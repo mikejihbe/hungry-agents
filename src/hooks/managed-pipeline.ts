@@ -4,7 +4,7 @@ import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { evaluateHookEvent } from "../scheduler/rollover-engine.js";
 import type { HookVerdict, NormalizedHookInput } from "../scheduler/rollover-types.js";
 import { importContextHookNotice } from "../session/import-context.js";
-import { hasFreshHandoff, hasReported } from "../session/rotation.js";
+import { hasFreshHandoff, hasReported, isQuotaSpent } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { HungryConfig } from "../types.js";
 import { canaryNote } from "./canary.js";
@@ -52,6 +52,43 @@ export function runManagedHookPipeline(params: ManagedHookPipelineInput): HookVe
   return canary ? { ...verdict, systemNotice: joinNotes(verdict.systemNotice, canary) } : verdict;
 }
 
+/** What to do when the turn ends, or null when this harness is given its notes as on any other event. */
+function atStop(params: ManagedHookPipelineInput, verdict: HookVerdict, store: FsStateStore, paths: HungryPaths): HookVerdict | null {
+  const { leaseId, harness, input } = params;
+  const nudge = input.stopContinued ? null : handoffNudge(store, leaseId, paths);
+  if (nudge) return { ...verdict, continueWith: nudge };
+  switch (harness) {
+    // Claude, Codex and OpenCode get no text on Stop, so leave mail unread for the next event.
+    case "claude":
+    case "codex":
+      return verdict;
+    case "opencode":
+      return onlyOnStateChange(store, leaseId, verdict);
+    // agy and grok take Stop output only as a reason to keep going.
+    case "agy":
+    case "grok": {
+      // A spent session is about to move; its mail waits for the next account.
+      if (isQuotaSpent(verdict.leaseState)) return verdict;
+      const alreadyContinued = input.stopContinued === true;
+      const continueWith = stopWakeDirective({ leaseId, alreadyContinued, store, paths });
+      return continueWith ? { ...verdict, continueWith } : verdict;
+    }
+    default:
+      return null;
+  }
+}
+
+/** The notice left for this session, which is given once. */
+function takePendingNotice(store: FsStateStore, leaseId: string): string | undefined {
+  const pending = store.getLease(leaseId)?.pending_notice;
+  if (pending) {
+    store.updateLease(leaseId, (l) => {
+      delete l.pending_notice;
+    });
+  }
+  return pending;
+}
+
 function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
   const { leaseId, harness, input } = params;
   const { event, sessionId } = input;
@@ -67,40 +104,18 @@ function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
 
   const verdict = evaluateHookEvent(config, store, { ...input, leaseId }, paths);
   if (event === "StopFailure") return verdict;
+  const stopped = event === "Stop" ? atStop(params, verdict, store, paths) : null;
+  if (stopped) return stopped;
 
-  if (event === "Stop") {
-    const nudge = input.stopContinued ? null : handoffNudge(store, leaseId, paths);
-    if (nudge) return { ...verdict, continueWith: nudge };
-    // Claude, Codex and OpenCode get no text on Stop, so leave mail unread for the next event.
-    if (harness === "claude" || harness === "codex") return verdict;
-    if (harness === "opencode") return onlyOnStateChange(store, leaseId, verdict);
-    // agy and grok take Stop output only as a reason to keep going.
-    if (harness === "agy" || harness === "grok") {
-      // A spent session is about to move; its mail waits for the next account.
-      if (verdict.leaseState === "ROLLING_OVER" || verdict.leaseState === "WRAPPING_UP") return verdict;
-      const alreadyContinued = input.stopContinued === true;
-      const continueWith = stopWakeDirective({ leaseId, alreadyContinued, store, paths });
-      return continueWith ? { ...verdict, continueWith } : verdict;
-    }
-  }
-
+  const opens = event === "SessionStart";
   // agy drops hook text on every other event, so don't consume mail or notices there.
-  if (harness === "agy" && event !== "SessionStart" && event !== "PreInvocation") return verdict;
+  if (harness === "agy" && !opens && event !== "PreInvocation") return verdict;
 
   // These hooks run around every model call, so say a quota notice once per state.
-  const repeats = (harness === "agy" && event === "PreInvocation") || (harness === "opencode" && event !== "SessionStart");
+  const repeats = (harness === "agy" || harness === "opencode") && !opens;
   const quota = repeats ? onlyOnStateChange(store, leaseId, verdict) : verdict;
-  const opening =
-    event === "SessionStart"
-      ? [buildHungryAgentsSessionPreamble(leaseId, config, store), importContextHookNotice()]
-      : [];
-
-  const pending = store.getLease(leaseId)?.pending_notice;
-  if (pending) {
-    store.updateLease(leaseId, (l) => {
-      delete l.pending_notice;
-    });
-  }
+  const opening = opens ? [buildHungryAgentsSessionPreamble(leaseId, config, store), importContextHookNotice()] : [];
+  const pending = takePendingNotice(store, leaseId);
   const mail = drainAgentsForHook({ leaseId, event, store, paths });
   return { ...quota, systemNotice: joinNotes(...opening, quota.systemNotice, pending, mail) };
 }

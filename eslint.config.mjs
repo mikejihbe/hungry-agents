@@ -28,4 +28,14 @@ export default tseslint.config(
       "@typescript-eslint/no-misused-promises": "error",
     },
   },
+  {
+    // Older functions over a limit are counted in eslint-suppressions.json, which only shrinks.
+    files: ["src/**/*.ts"],
+    rules: {
+      "max-lines": ["error", 500],
+      "max-statements": ["error", 60],
+      complexity: ["error", 10],
+      "max-params": ["error", 5],
+    },
+  },
 );

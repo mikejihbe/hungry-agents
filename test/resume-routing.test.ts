@@ -41,6 +41,48 @@ describe("resume-session routing", () => {
     });
   }
 
+  it("--dry-run --json reports what it found and starts nothing", () => {
+    const t = setup({ agy: 0.1, claude: 0.1 });
+    const res = t.cli("resume-session", SESSION, "--dry-run", "--json");
+    assert.equal(res.status, 0, res.stderr);
+    const report = JSON.parse(res.stdout);
+    assert.deepEqual(
+      [report.session_id, report.source_cli, report.parent_lease_id, report.dry_run],
+      [SESSION, "agy", null, true],
+    );
+    assert.match(readFileSync(report.import_file, "utf8"), /fix the bug/);
+    assert.doesNotMatch(res.stderr, /Located|Dry-run/);
+    assert.deepEqual(t.launches(), []);
+    assert.match(t.cli("resume-session", SESSION, "--dry-run").stderr, /Located agy session b0361f4e-53b…[\s\S]*Dry-run complete/);
+  });
+
+  it("attaches to a parent, and reports a launch that failed", () => {
+    const t = setup({ agy: 0.1, claude: 0.1 });
+    const parent = t.lease("claude:default").lease_id;
+    const seen = join(t.tmp, "seen");
+    t.fakeCli("agy", `#!/bin/sh\necho "$HUNGRY_AGENTS_PARENT_LEASE_ID $*" > "${seen}"\nexit 3\n`);
+    const res = t.cli("resume-session", SESSION, "--parent-lease", parent.slice(0, 8));
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /Attaching as a child of[\s\S]*last attempt: agy account agy:default, exit 3/);
+    const launched = readFileSync(seen, "utf8");
+    assert.ok(launched.startsWith(parent), launched);
+    assert.match(launched, /You are a child of an orchestration parent/);
+  });
+
+  it("refuses a parent or session it does not know", () => {
+    const t = setup({ agy: 0.1, claude: 0.1 });
+    const lease = t.lease("claude:default").lease_id;
+    for (const [args, why] of [
+      [[SESSION, "--parent-lease", "nope"], /Parent lease/],
+      [[lease, "--parent-lease", lease], /cannot be the same lease id/],
+      [[lease], /is a Hungry Agents lease id[\s\S]*No session/],
+    ] as const) {
+      const res = t.cli("resume-session", ...args);
+      assert.equal(res.status, 1);
+      assert.match(res.stderr, why);
+    }
+  });
+
   it("waits, saying when, if no account has quota", { timeout: 30_000 }, async () => {
     const t = setup({ agy: 0.99, claude: 0.99 });
     const waiting = spawn(process.execPath, [resolve("dist/cli.mjs"), "resume-session", SESSION], {

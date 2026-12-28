@@ -234,33 +234,38 @@ export function readClaudeSessionModel(jsonlPath: string): Pick<LocatedProviderS
   return { model: last.message!.model, ...(last.effort ? { effort: last.effort } : {}) };
 }
 
+interface CodexPayload {
+  type?: string;
+  role?: string;
+  cwd?: string;
+  model?: string;
+  effort?: string;
+  content?: { text?: string }[];
+}
+
+function codexTurn({ type, role, content }: CodexPayload): Turn[] {
+  if (type !== "message" || (role !== "user" && role !== "assistant")) return [];
+  // Codex adds its own user messages, each wrapped in a tag.
+  const parts = (content ?? []).map((block) => block.text?.trim()).filter((t) => !t?.startsWith("<"));
+  return [{ role: role === "user" ? "User" : "Assistant", parts }];
+}
+
 export function codexRolloutToMarkdown(rawJsonl: string): {
   markdown: string;
   worktreePath: string | null;
   model?: string;
   effort?: string;
 } {
-  type Payload = {
-    type?: string;
-    role?: string;
-    cwd?: string;
-    model?: string;
-    effort?: string;
-    content?: { text?: string }[];
-  };
   let worktreePath: string | null = null;
   let ran: { model?: string; effort?: string } = {};
   const turns = parseJsonLines(rawJsonl).flatMap((row): Turn[] => {
-    const payload = row["payload"] as Payload | undefined;
-    if (row["type"] === "session_meta") worktreePath ??= payload?.cwd ?? null;
-    if (row["type"] === "turn_context" && payload?.model) {
+    const payload = (row["payload"] ?? {}) as CodexPayload;
+    if (row["type"] === "response_item") return codexTurn(payload);
+    if (row["type"] === "session_meta") worktreePath ??= payload.cwd ?? null;
+    if (row["type"] === "turn_context" && payload.model) {
       ran = { model: payload.model, ...(payload.effort ? { effort: payload.effort } : {}) };
     }
-    if (row["type"] !== "response_item" || payload?.type !== "message") return [];
-    if (payload.role !== "user" && payload.role !== "assistant") return [];
-    // Codex adds its own user messages, each wrapped in a tag.
-    const parts = (payload.content ?? []).map((block) => block.text?.trim()).filter((t) => !t?.startsWith("<"));
-    return [{ role: payload.role === "user" ? "User" : "Assistant", parts }];
+    return [];
   });
   return { markdown: turnsToMarkdown(turns), worktreePath, ...ran };
 }

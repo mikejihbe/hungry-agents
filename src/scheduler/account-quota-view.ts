@@ -55,77 +55,103 @@ function missingQuoteReason(account: AccountSpec, spec: WindowSpec): string | nu
   );
 }
 
-function evaluateWindow(
-  spec: WindowSpec,
-  account: AccountSpec,
-  defaults: DefaultsConfig,
-  ctx: StoreEvaluationContext,
-  nowMs: number,
-  probeThrottled: boolean,
-): WindowEvaluation {
-  const quote = ctx.windowQuote(account.id, spec.id);
-  // While probes are throttled, keep estimating from the last reading (or zero)
-  // plus the turns recorded since, instead of failing closed.
+/** What every window of one account is judged by. */
+interface QuotaPass {
+  account: AccountSpec;
+  defaults: DefaultsConfig;
+  ctx: StoreEvaluationContext;
+  nowMs: number;
+  probeThrottled: boolean;
+}
+
+/**
+ * The reading a window's use is counted from. While probes are throttled, that
+ * is the last one (or zero), since estimating beats failing closed.
+ */
+function chooseBaseline(quote: StoredWindowQuote | null, probeThrottled: boolean) {
   const estimating = probeThrottled && (!quote || quote.status === "rate_limited");
   const baseline = quote?.status === "ok" || estimating ? quote : null;
   const measured = baseline && (!estimating || baseline.utilization > 0 || baseline.resets_at_ms !== null);
-  const probedAtMs = measured ? baseline.probed_at_ms : null;
+  return { estimating, baseline, probedAtMs: measured ? baseline.probed_at_ms : null };
+}
+
+/** A window's use: the last reading that counts, plus the turns recorded since. */
+function measureWindow(spec: WindowSpec, { account, ctx, nowMs, probeThrottled }: QuotaPass) {
+  const quote = ctx.windowQuote(account.id, spec.id);
+  const { estimating, baseline, probedAtMs } = chooseBaseline(quote, probeThrottled);
   const ageFromMs = estimating ? probedAtMs : (quote?.probed_at_ms ?? null);
-  const probeAgeSec = ageFromMs === null ? null : Math.max(0, (nowMs - ageFromMs) / 1000);
 
   const timing = computeWindowTiming(spec, nowMs, probedAtMs, baseline?.resets_at_ms ?? null);
-  const ceiling = computeCorridorCeiling(spec, timing.elapsedFraction);
   const probed = timing.rolledOverSinceProbe ? 0 : (baseline?.utilization ?? 0);
 
   // Count recorded turns the reading does not include, from this period only.
   const periodStartMs =
     spec.kind === "calendar" ? timing.windowStartMs : Math.max(0, nowMs - spec.duration_hours * 3_600_000);
-  let countFromMs = 0;
-  if (measured && !timing.rolledOverSinceProbe) countFromMs = baseline.probed_at_ms;
-  else if (measured) countFromMs = Math.max(baseline.probed_at_ms, timing.windowStartMs, periodStartMs);
-  else if (estimating) countFromMs = periodStartMs;
+  let countFromMs = estimating ? periodStartMs : 0;
+  if (probedAtMs !== null) {
+    countFromMs = timing.rolledOverSinceProbe ? Math.max(probedAtMs, timing.windowStartMs, periodStartMs) : probedAtMs;
+  }
   const optimisticDelta = ctx.optimisticDelta(account.id, spec.id, countFromMs);
-  const used = probed + optimisticDelta;
-
-  const rejection = (): string | null => {
-    if (!baseline && !estimating) {
-      if (quote) return probeFailureReason(account, quote);
-      const missing = missingQuoteReason(account, spec);
-      if (missing) return missing;
-      return used >= ceiling ? `at ${percent(used)} >= ceiling ${percent(ceiling)}` : null;
-    }
-    const maxAgeSec = defaults.max_probe_staleness_sec;
-    if (account.included_only && !probeThrottled && probeAgeSec !== null && probeAgeSec > maxAgeSec) {
-      return (
-        `stale probe (${formatDurationShort(probeAgeSec)} old; max ${formatDurationShort(maxAgeSec)} ` +
-        `for included-only) — run "hungry-agents probe"`
-      );
-    }
-    if (used >= spec.hard_limit) {
-      return `window "${spec.id}" at ${percent(used)} >= hard limit ${percent(spec.hard_limit)}`;
-    }
-    if (used >= ceiling) {
-      return (
-        `window "${spec.id}" at ${percent(used)} >= pace corridor ${percent(ceiling)} ` +
-        `(elapsed ${percent(timing.elapsedFraction, 0)})`
-      );
-    }
-    return null;
+  return {
+    quote,
+    estimating,
+    probeAgeSec: ageFromMs === null ? null : Math.max(0, (nowMs - ageFromMs) / 1000),
+    timing,
+    ceiling: computeCorridorCeiling(spec, timing.elapsedFraction),
+    probed,
+    optimisticDelta,
+    used: probed + optimisticDelta,
   };
-  const reason = rejection();
+}
+
+/** Why the window may not be used, or null when it may. */
+function windowObjection(
+  spec: WindowSpec,
+  { account, defaults, probeThrottled }: QuotaPass,
+  { quote, estimating, probeAgeSec, timing, ceiling, used }: ReturnType<typeof measureWindow>,
+): string | null {
+  if (!estimating && quote?.status !== "ok") {
+    if (quote) return probeFailureReason(account, quote);
+    const missing = missingQuoteReason(account, spec);
+    if (missing) return missing;
+    return used >= ceiling ? `at ${percent(used)} >= ceiling ${percent(ceiling)}` : null;
+  }
+  const maxAgeSec = defaults.max_probe_staleness_sec;
+  if (account.included_only && !probeThrottled && probeAgeSec !== null && probeAgeSec > maxAgeSec) {
+    return (
+      `stale probe (${formatDurationShort(probeAgeSec)} old; max ${formatDurationShort(maxAgeSec)} ` +
+      `for included-only) — run "hungry-agents probe"`
+    );
+  }
+  if (used >= spec.hard_limit) {
+    return `window "${spec.id}" at ${percent(used)} >= hard limit ${percent(spec.hard_limit)}`;
+  }
+  if (used >= ceiling) {
+    return (
+      `window "${spec.id}" at ${percent(used)} >= pace corridor ${percent(ceiling)} ` +
+      `(elapsed ${percent(timing.elapsedFraction, 0)})`
+    );
+  }
+  return null;
+}
+
+function evaluateWindow(spec: WindowSpec, pass: QuotaPass): WindowEvaluation {
+  const measured = measureWindow(spec, pass);
+  const reason = windowObjection(spec, pass, measured);
+  const { quote, timing } = measured;
   return {
     window_id: spec.id,
-    probed_utilization: probed,
-    optimistic_delta: optimisticDelta,
-    effective_utilization: used,
-    corridor_ceiling: ceiling,
+    probed_utilization: measured.probed,
+    optimistic_delta: measured.optimisticDelta,
+    effective_utilization: measured.used,
+    corridor_ceiling: measured.ceiling,
     hard_limit: spec.hard_limit,
     target: spec.target,
     resets_at_ms: timing.resetsAtMs,
     remaining_hours: timing.remainingHours,
     elapsed_fraction: timing.elapsedFraction,
-    probe_age_sec: probeAgeSec,
-    probe_status: estimating ? "rate_limited" : (quote?.status ?? "missing"),
+    probe_age_sec: measured.probeAgeSec,
+    probe_status: measured.estimating ? "rate_limited" : (quote?.status ?? "missing"),
     eligible: reason === null,
     ...(reason === null ? {} : { disqualify_reason: reason }),
   };
@@ -143,7 +169,7 @@ export function evaluateAccountQuota(
   const rateLimit = quotaFile?.rate_limit ?? null;
   const probeThrottled =
     rateLimit !== null || specs.some((s) => ctx.windowQuote(account.id, s.id)?.status === "rate_limited");
-  const windows = specs.map((spec) => evaluateWindow(spec, account, defaults, ctx, nowMs, probeThrottled));
+  const windows = specs.map((spec) => evaluateWindow(spec, { account, defaults, ctx, nowMs, probeThrottled }));
 
   const untrustworthy = (w: WindowEvaluation): boolean => {
     if (w.probe_status === "rate_limited") return false;

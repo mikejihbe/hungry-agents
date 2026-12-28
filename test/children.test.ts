@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { describe, it, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import type { SpawnResult } from "../src/orchestration/spawn.js";
+import { runSpawn, type SpawnResult } from "../src/orchestration/spawn.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import { HARNESS_BINARY_NAMES, type HarnessId } from "../src/types.js";
-import { sandbox } from "./helpers.js";
+import { sandbox, withEnv } from "./helpers.js";
 
 const CLI = JSON.stringify(resolve("dist/cli.mjs"));
 
@@ -52,6 +52,38 @@ describe("a child session", () => {
       assert.equal(s.as(s.parent, "agents", "close", "--child", child).status, 0);
     });
   }
+
+  it("runs in the foreground without --detach, and gives no child when it fails", () => {
+    const s = parentOf("claude");
+    for (const [code, ok] of [[0, true], [3, false]] as const) {
+      s.fakeCli("claude", `#!/bin/sh\nexit ${code}\n`);
+      const res = s.as(s.parent, "spawn", "--cli", "claude", "--prompt", "hi", "--json");
+      const result = JSON.parse(res.stdout) as SpawnResult;
+      assert.deepEqual([result.ok, result.detached, result.interactive], [ok, false, false]);
+      assert.equal(result.child_lease_id !== null, ok);
+      assert.equal(result.spawn_id !== null, ok);
+    }
+  });
+
+  it("is refused before it starts when it could not run", async () => {
+    const s = parentOf("claude");
+    const rex = { HUNGRY_AGENTS_REX_BIN: resolve("test/fixtures/fake-rex.mjs") };
+    const refused: [Partial<Parameters<typeof runSpawn>[0]>, RegExp][] = [
+      [{ parent_lease_id: undefined }, /requires HUNGRY_AGENTS_LEASE_ID/],
+      [{ parent_lease_id: "nope" }, /Parent lease "nope" not found/],
+      [{ terminal_backend: "rex", detach: false }, /"rex" cannot be used with --detach=false/],
+      [{ terminal_backend: "internal" }, /"internal" requires --detach/],
+      [{ terminal_backend: "cmux" }, /"cmux" is not available/],
+      [{ cli: "grok" }, /No eligible account for tier "low" cli=grok/],
+    ];
+    for (const [opts, why] of refused) {
+      const spawning = withEnv({ ...s.dirs, ...rex }, () =>
+        runSpawn({ parent_lease_id: s.parent, tier: "low", prompt: "hi", ...opts }, s.paths),
+      );
+      await assert.rejects(spawning, why);
+    }
+    assert.deepEqual(s.store.listAllLeases().map((l) => l.lease_id), [s.parent]);
+  });
 
   it("exchanges mail only with its own parent and children", () => {
     const s = parentOf("claude");

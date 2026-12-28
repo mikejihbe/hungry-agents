@@ -17,12 +17,13 @@ function readCodexUsage(rows: Record<string, unknown>[]): ParsedTranscriptTurn |
     if (row["type"] === "turn_context" && payload?.model) model = payload.model;
     const usage = payload?.type === "token_count" ? payload.info?.last_token_usage : undefined;
     if (!usage) continue;
-    const cached = usage["cached_input_tokens"] ?? 0;
+    const tokens = (key: string): number => usage[key] ?? 0;
+    const cached = tokens("cached_input_tokens");
     last = {
       message_id: String(row["timestamp"]),
       model,
       // Codex counts cached tokens as part of the input.
-      usage: { input: (usage["input_tokens"] ?? 0) - cached, output: usage["output_tokens"] ?? 0, cache_write: 0, cache_read: cached },
+      usage: { input: tokens("input_tokens") - cached, output: tokens("output_tokens"), cache_write: 0, cache_read: cached },
     };
   }
   return last;
