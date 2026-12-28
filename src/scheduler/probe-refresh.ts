@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { statSync, writeFileSync } from "node:fs";
 import { probeAndRecordAccounts } from "../collectors/index.js";
+import { refreshModelLists } from "../collectors/models.js";
 import type { HungryPaths } from "../paths.js";
 import type { FsStateStore } from "../state/fs-store.js";
 import type { AccountSpec, DefaultsConfig, HarnessId, HungryConfig } from "../types.js";
@@ -38,7 +39,7 @@ export function accountNeedsRoutingProbeRefresh(
   return windows.some((w) => w.probe_status !== "ok" || (w.probe_age_sec ?? 0) > maxAgeSec);
 }
 
-/** Poll live usage for stale/missing meters before scheduling a session. */
+/** Poll live usage for stale/missing meters, and reread old model lists, before scheduling a session. */
 export async function ensureFreshProbesForRouting(
   config: HungryConfig,
   store: FsStateStore,
@@ -53,6 +54,7 @@ export async function ensureFreshProbesForRouting(
       !probeAttemptedWithin(paths, account.id, minGapSec, nowMs) &&
       accountNeedsRoutingProbeRefresh(account, config.defaults, store, nowMs, maxAgeSec),
   );
+  const modelLists = refreshModelLists(config.accounts.filter((a) => !cli || a.cli === cli), paths);
   const outcome = { refreshed: [] as string[], failed: [] as string[] };
   for (const { id } of stale) {
     if (process.env.HUNGRY_AGENTS_QUIET !== "1") {
@@ -63,6 +65,7 @@ export async function ensureFreshProbesForRouting(
     const { results } = await probeAndRecordAccounts(config, store, paths, id);
     (results[0]?.ok ? outcome.refreshed : outcome.failed).push(id);
   }
+  await modelLists;
   return outcome;
 }
 

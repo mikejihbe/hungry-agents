@@ -59,7 +59,7 @@ test("a fresh install onboards accounts purely via CLI commands and rolls over s
   cli("login", "opencode", "studio", "--url", "http://127.0.0.1:11435", "--model", "omlx/Qwen3.5-122B-A10B-4bit");
   cli("config", "set", "warn-at", "84%");
   cli("account", "window", "claude:work", "5h", "--hard-limit", "90%");
-  cli("account", "model", "claude:work", "--tier", "max", "--model", "claude-fable", "--effort", "high");
+  cli("account", "model", "claude:work", "--tier", "max", "--model", "fable", "--effort", "high");
   const studio = join(s.paths.profilesDir, "opencode__studio");
   assert.ok(existsSync(join(studio, "opencode.json")));
 

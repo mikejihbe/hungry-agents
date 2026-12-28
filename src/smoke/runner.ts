@@ -25,6 +25,7 @@ import {
 } from "../types.js";
 import type { ChildIntrospectionBundle } from "./child-introspect.js";
 import { checkMcpRendering, startMcpProbe } from "./mcp.js";
+import { modelListChecks, modelTurnChecks } from "./models.js";
 import {
   buildHandoffSpawnPrompt,
   buildMatrixSpawnPrompt,
@@ -435,7 +436,16 @@ export async function runSmoke(
       ),
     );
   }
+  if (live) {
+    const accounts = config.accounts.filter((a) => a.enabled && harnesses.includes(a.cli));
+    checks.push(...(await Promise.all(accounts.map((a) => modelListChecks(a, paths)))).flat());
+  }
   if (options.liveSpawn) {
+    // One harness at a time: starting every CLI at once is slow enough to time some out.
+    for (const harness of harnesses) {
+      const account = accountFor(config, harness);
+      if (account) checks.push(...(await modelTurnChecks(account)));
+    }
     checks.push(...(await liveSpawnChecks(paths, config, harnesses, backends, parentLeaseId, options)));
   }
 

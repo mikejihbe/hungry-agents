@@ -107,6 +107,7 @@ export function buildDefaultWindowSpec(
 export const OPENCODE_DEFAULT_URL = "http://127.0.0.1:11435";
 export const OPENCODE_DEFAULT_MODEL = "omlx/Qwen3.5-122B-A10B-4bit";
 
+/** `*` in a model is a version: the newest one the account's CLI lists. See `models.ts`. */
 type TierDefaults = [tier: CapabilityTier, turnCost: number, model: string, effort?: ModelTierSpec["effort"]];
 
 interface HarnessDefaults {
@@ -122,7 +123,7 @@ const HARNESS_DEFAULTS: Record<Exclude<HarnessId, "opencode">, HarnessDefaults> 
     collector: "claude-oauth",
     windows: [["5h", 5], ["7d", 168]],
     models: [
-      ["max", 0.008, "claude-fable", "high"],
+      ["max", 0.008, "fable", "high"],
       ["high", 0.004, "opus", "high"],
       ["medium", 0.0015, "sonnet", "medium"],
       ["low", 0.0005, "haiku", "low"],
@@ -132,20 +133,20 @@ const HARNESS_DEFAULTS: Record<Exclude<HarnessId, "opencode">, HarnessDefaults> 
     collector: "grok-stdio",
     windows: [["7d", 168]],
     models: [
-      ["max", 0.006, "grok-4.7", "high"],
-      ["high", 0.003, "grok-4.7", "medium"],
-      ["medium", 0.0015, "composer-2.5", "medium"],
-      ["low", 0.0006, "composer-2.5", "low"],
+      ["max", 0.008, "grok-*", "xhigh"],
+      ["high", 0.006, "grok-*", "high"],
+      ["medium", 0.003, "grok-*", "medium"],
+      ["low", 0.0015, "grok-*", "low"],
     ],
   },
   agy: {
     collector: "agy-cli",
     windows: [["gemini-5h", 5], ["gemini-weekly", 168]],
     models: [
-      ["max", 0.006, "gemini-4-neon-high"],
-      ["high", 0.003, "gemini-4-carbon-high"],
-      ["medium", 0.0015, "gemini-4-carbon-medium"],
-      ["low", 0.0005, "gemini-4-hydrogen-low"],
+      ["max", 0.006, "gemini-*-neon-high"],
+      ["high", 0.003, "gemini-*-carbon-high"],
+      ["medium", 0.0015, "gemini-*-carbon-medium"],
+      ["low", 0.0005, "gemini-*-hydrogen-low"],
     ],
   },
   cursor: {
@@ -154,10 +155,10 @@ const HARNESS_DEFAULTS: Record<Exclude<HarnessId, "opencode">, HarnessDefaults> 
     windows: [["billing-cycle", 730], ["billing-cycle-auto", 730], ["billing-cycle-api", 730]],
     // Composer costs a quarter of Grok per token here, so it takes the lower tiers.
     models: [
-      ["max", 0.006, "grok-4.7-xhigh"],
-      ["high", 0.003, "grok-4.7-high"],
-      ["medium", 0.0015, "composer-2.5"],
-      ["low", 0.0006, "composer-2.5"],
+      ["max", 0.006, "grok-*-xhigh"],
+      ["high", 0.003, "grok-*-high"],
+      ["medium", 0.0015, "composer-*"],
+      ["low", 0.0006, "composer-*"],
     ],
     // Claude, GPT and Gemini models draw on billing-cycle-api instead.
     modelWindows: ["billing-cycle", "billing-cycle-auto"],
@@ -189,6 +190,36 @@ function buildDefaultModelsForCli(
       return [tier, spec];
     }),
   );
+}
+
+/** Defaults that login once copied into config.toml, each naming one version. */
+const OLD_DEFAULT_MODELS: [HarnessId, CapabilityTier, model: string, effort?: ModelTierSpec["effort"]][] = [
+  ["claude", "max", "claude-fable", "high"],
+  ["grok", "max", "grok-4.7", "high"],
+  ["grok", "high", "grok-4.7", "medium"],
+  ["grok", "medium", "composer-2.5", "medium"],
+  ["grok", "low", "composer-2.5", "low"],
+  ["agy", "max", "gemini-4-neon-high"],
+  ["agy", "high", "gemini-4-carbon-high"],
+  ["agy", "medium", "gemini-4-carbon-medium"],
+  ["agy", "low", "gemini-4-hydrogen-low"],
+  ["cursor", "max", "grok-4.7-xhigh"],
+  ["cursor", "high", "grok-4.7-high"],
+  ["cursor", "medium", "composer-2.5"],
+  ["cursor", "low", "composer-2.5"],
+];
+
+/** Moves tiers still on an old default to today's. Any other choice stays. */
+export function replaceOldDefaultModels(accounts: AccountSpec[]): void {
+  for (const { cli, models } of accounts) {
+    const defaults = buildDefaultModelsForCli(cli);
+    for (const [oldCli, tier, model, effort] of OLD_DEFAULT_MODELS) {
+      const spec = models[tier];
+      if (oldCli !== cli || spec?.model !== model || spec.effort !== effort) continue;
+      const { model: newModel, effort: newEffort, optimistic_turn_cost } = defaults[tier]!;
+      Object.assign(spec, { model: newModel, effort: newEffort, optimistic_turn_cost });
+    }
+  }
 }
 
 /** Accounts that may not overflow stop at the rollover limit; the rest may run slightly past it. */

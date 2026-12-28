@@ -5,6 +5,8 @@ import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { ATTACH_CHILD_ENV, attachChildSession } from "../orchestration/attach.js";
 import { resolveHungryPaths } from "../paths.js";
 import { describeCandidates, waitForAccount } from "../scheduler/recovery.js";
+import { refreshModelLists } from "../collectors/models.js";
+import { withCurrentModel } from "../config/models.js";
 import { routeWorkForTier } from "../session/routed-launcher.js";
 import {
   EXIT_QUOTA_ROLLOVER,
@@ -75,7 +77,10 @@ async function placeSession(
 ): Promise<Placement> {
   const forced = config.accounts.find((a) => a.id === process.env.HUNGRY_AGENTS_FORCE_ACCOUNT && a.cli === cli);
   const forcedSpec = forced?.models[tier];
-  if (forced && forcedSpec) return { account: forced, modelSpec: forcedSpec };
+  if (forced && forcedSpec) {
+    await refreshModelLists([forced], store.paths);
+    return { account: forced, modelSpec: withCurrentModel(forced, forcedSpec, store.paths) };
+  }
 
   const routing = await routeWorkForTier(config, store, store.paths, { cli, tier });
   const { chosen } = routing;

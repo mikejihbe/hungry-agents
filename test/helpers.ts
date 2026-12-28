@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { KNOWN_MODELS, modelListFile } from "../src/config/models.js";
 import { buildDefaultAccountSpec } from "../src/config/mutate.js";
 import { createEmptyConfig, saveConfig } from "../src/config/schema.js";
 import type { AgentsStore } from "../src/orchestration/db.js";
@@ -126,6 +127,8 @@ export function sandbox() {
       });
       const account = Object.assign(spec, more);
       config.accounts.push(account);
+      // Already read, so that no test asks a CLI for its models by accident.
+      writeJson(modelListFile(paths, id), { checked_at_ms: Date.now(), ok: true, models: KNOWN_MODELS[cli] ?? [] });
       return account;
     },
     save: () => saveConfig(config, paths),
