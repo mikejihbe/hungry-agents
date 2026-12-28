@@ -28,6 +28,7 @@ const SMOKE_OPTIONS = {
   "live-spawn": flag("Start real child sessions (uses quota)"),
   matrix: flag("Every harness on every backend, checking each child (uses quota)"),
   "validate-spawn": flag("With --live-spawn, wait for each child to report"),
+  "keep-failed": flag("Leave the children of a failed check open (they are otherwise closed)"),
   "skip-preamble": flag("With --matrix, skip the checks before spawning"),
   "spawn-timeout-ms": option("<n>", "How long to wait for a child"),
   "spawn-poll-ms": option("<n>"),
@@ -60,6 +61,7 @@ async function smoke(paths: HungryPaths, values: OptionValues<typeof SMOKE_OPTIO
     spawnPollMs: milliseconds(values["spawn-poll-ms"]),
     matrixOutput: values["matrix-output"],
     childQuotaProbe: !values["no-child-quota-probe"],
+    keepFailed: values["keep-failed"],
   };
   const report = values.matrix
     ? await runLiveSmokeMatrix(paths, { ...options, preamble: !values["skip-preamble"] })

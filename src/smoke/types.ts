@@ -44,6 +44,8 @@ export interface SmokeRunOptions {
   liveSpawn?: boolean;
   /** Poll child output / agents DB after each live spawn. */
   validateSpawn?: boolean;
+  /** Leave the children of a failed check running, to look at. */
+  keepFailed?: boolean;
   spawnTimeoutMs?: number;
   spawnPollMs?: number;
   matrixOutput?: string;
