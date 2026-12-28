@@ -6,12 +6,12 @@ import { CAPABILITY_TIERS, type CapabilityTier, HARNESS_IDS, type HarnessId, typ
 
 interface Flag {
   type: "boolean";
-  help?: string;
+  help?: string | undefined;
 }
 interface Option {
   type: "string";
   arg: string;
-  help?: string;
+  help?: string | undefined;
 }
 export type OptionSpecs = Record<string, Flag | Option>;
 export type OptionValues<O extends OptionSpecs> = { [K in keyof O]?: O[K] extends Flag ? boolean : string };

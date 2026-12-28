@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { HookReceipt } from "../hooks/receipts.js";
-import { HungryPaths } from "../paths.js";
-import { parseJsonLines } from "../session/jsonl.js";
-import { findBinary } from "../launch/find-binary.js";
-import { HARNESS_BINARY_NAMES, HarnessId } from "../types.js";
+import type { HookReceipt } from "../hooks/receipts.js";
+import type { HungryPaths } from "../paths.js";
+import { parseJsonLines } from "../jsonl.js";
+import { findBinary } from "../harness/find-binary.js";
+import { HARNESS_BINARY_NAMES, type HarnessId } from "../types.js";
 import { checksAbout, type SmokeCheck } from "./types.js";
 
 /** What one matrix run saw of a harness, kept so the next run can compare. */

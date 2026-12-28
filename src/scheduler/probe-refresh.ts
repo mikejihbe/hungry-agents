@@ -44,7 +44,7 @@ export async function ensureFreshProbesForRouting(
   config: HungryConfig,
   store: FsStateStore,
   paths: HungryPaths,
-  options: { cli?: HarnessId; nowMs?: number; maxAgeSec?: number } = {},
+  options: { cli?: HarnessId | undefined; nowMs?: number; maxAgeSec?: number } = {},
 ): Promise<{ refreshed: string[]; failed: string[] }> {
   const { cli, nowMs = Date.now(), maxAgeSec = config.defaults.max_probe_staleness_sec } = options;
   const minGapSec = Math.min(maxAgeSec, ROUTING_PROBE_MIN_INTERVAL_SEC);
@@ -57,7 +57,7 @@ export async function ensureFreshProbesForRouting(
   const modelLists = refreshModelLists(config.accounts.filter((a) => !cli || a.cli === cli), paths);
   const outcome = { refreshed: [] as string[], failed: [] as string[] };
   for (const { id } of stale) {
-    if (process.env.HUNGRY_AGENTS_QUIET !== "1") {
+    if (process.env["HUNGRY_AGENTS_QUIET"] !== "1") {
       process.stderr.write(
         `[hungry-agents] Refreshing quota for "${id}" before routing (stale or missing probe)...\n`,
       );
@@ -76,11 +76,11 @@ export async function ensureFreshProbesForRouting(
 export function probeInBackgroundIfStale(
   config: HungryConfig,
   store: FsStateStore,
-  paths: HungryPaths,
   leaseId: string,
   cliMjs: string,
   nowMs: number = Date.now(),
 ): boolean {
+  const { paths } = store;
   const lease = store.getLease(leaseId);
   const account = config.accounts.find((a) => a.id === lease?.account_id);
   if (!account) return false;

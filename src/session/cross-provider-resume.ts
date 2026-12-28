@@ -3,10 +3,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { expandTilde, type HungryPaths, toSafeFileSlug } from "../paths.js";
-import { codexHome } from "../launch/codex.js";
+import { codexHome } from "../harness/codex-app-server.js";
 import { harnessArtifactPaths } from "../launch/harness-artifacts.js";
 import { isModelPattern, modelPatternRegExp } from "../config/models.js";
-import { findBinary } from "../launch/find-binary.js";
+import { findBinary } from "../harness/find-binary.js";
 import {
   type AccountSpec,
   type CapabilityTier,
@@ -14,7 +14,7 @@ import {
   type HarnessId,
   type HungryConfig,
 } from "../types.js";
-import { parseJsonLines } from "./jsonl.js";
+import { parseJsonLines } from "../jsonl.js";
 
 export interface LocatedProviderSession {
   sessionId: string;
@@ -23,8 +23,8 @@ export interface LocatedProviderSession {
   accountId: string | null;
   worktreePath: string | null;
   /** What the session was last running on, when its transcript says. */
-  model?: string;
-  effort?: string;
+  model?: string | undefined;
+  effort?: string | undefined;
   title: string | null;
   /** Markdown transcript body (without outer wrapper). */
   transcriptMarkdown: string;
@@ -54,11 +54,11 @@ function runExport(
   if (account) {
     const profileDir = accountProfileDir(account, paths);
     if (cli === "grok") {
-      env.GROK_AUTH_PATH = join(profileDir, "auth.json");
-      env.CLAUDE_CONFIG_DIR = harnessArtifactPaths(paths).grokCompatConfigDir;
-      env.GROK_HOME = profileDir;
+      env["GROK_AUTH_PATH"] = join(profileDir, "auth.json");
+      env["CLAUDE_CONFIG_DIR"] = harnessArtifactPaths(paths).grokCompatConfigDir;
+      env["GROK_HOME"] = profileDir;
     } else {
-      env.OPENCODE_CONFIG_DIR = profileDir;
+      env["OPENCODE_CONFIG_DIR"] = profileDir;
     }
     Object.assign(env, account.env);
   }
@@ -128,12 +128,12 @@ export function claudeJsonlToMarkdown(filePath: string): string {
   const rows = parseJsonLines(readFileSync(filePath, "utf8"));
   return turnsToMarkdown(
     rows
-      .filter((row) => row.type === "user" || row.type === "assistant")
+      .filter((row) => row["type"] === "user" || row["type"] === "assistant")
       .map((row) => {
-        const content = (row.message as { content?: unknown } | undefined)?.content;
+        const content = (row["message"] as { content?: unknown } | undefined)?.content;
         const blocks = (Array.isArray(content) ? content : []) as ({ type?: string; text?: string } | null)[];
         return {
-          role: row.type === "user" ? "User" : "Assistant",
+          role: row["type"] === "user" ? "User" : "Assistant",
           parts:
             typeof content === "string"
               ? [content.trim()]
@@ -224,7 +224,7 @@ export function readClaudeSessionCwd(jsonlPath: string): string | null {
 }
 
 /** The model and effort of the last reply in the main thread. */
-export function readClaudeSessionModel(jsonlPath: string): { model?: string; effort?: string } {
+export function readClaudeSessionModel(jsonlPath: string): Pick<LocatedProviderSession, "model" | "effort"> {
   type Reply = { type?: string; isSidechain?: boolean; effort?: string; message?: { model?: string } };
   const last = (parseJsonLines(readFileSync(jsonlPath, "utf8")) as Reply[]).findLast(
     // A model in angle brackets, such as `<synthetic>`, is Claude Code's own message.
@@ -234,33 +234,38 @@ export function readClaudeSessionModel(jsonlPath: string): { model?: string; eff
   return { model: last.message!.model, ...(last.effort ? { effort: last.effort } : {}) };
 }
 
+interface CodexPayload {
+  type?: string;
+  role?: string;
+  cwd?: string;
+  model?: string;
+  effort?: string;
+  content?: { text?: string }[];
+}
+
+function codexTurn({ type, role, content }: CodexPayload): Turn[] {
+  if (type !== "message" || (role !== "user" && role !== "assistant")) return [];
+  // Codex adds its own user messages, each wrapped in a tag.
+  const parts = (content ?? []).map((block) => block.text?.trim()).filter((t) => !t?.startsWith("<"));
+  return [{ role: role === "user" ? "User" : "Assistant", parts }];
+}
+
 export function codexRolloutToMarkdown(rawJsonl: string): {
   markdown: string;
   worktreePath: string | null;
   model?: string;
   effort?: string;
 } {
-  type Payload = {
-    type?: string;
-    role?: string;
-    cwd?: string;
-    model?: string;
-    effort?: string;
-    content?: { text?: string }[];
-  };
   let worktreePath: string | null = null;
   let ran: { model?: string; effort?: string } = {};
   const turns = parseJsonLines(rawJsonl).flatMap((row): Turn[] => {
-    const payload = row.payload as Payload | undefined;
-    if (row.type === "session_meta") worktreePath ??= payload?.cwd ?? null;
-    if (row.type === "turn_context" && payload?.model) {
+    const payload = (row["payload"] ?? {}) as CodexPayload;
+    if (row["type"] === "response_item") return codexTurn(payload);
+    if (row["type"] === "session_meta") worktreePath ??= payload.cwd ?? null;
+    if (row["type"] === "turn_context" && payload.model) {
       ran = { model: payload.model, ...(payload.effort ? { effort: payload.effort } : {}) };
     }
-    if (row.type !== "response_item" || payload?.type !== "message") return [];
-    if (payload.role !== "user" && payload.role !== "assistant") return [];
-    // Codex adds its own user messages, each wrapped in a tag.
-    const parts = (payload.content ?? []).map((block) => block.text?.trim()).filter((t) => !t?.startsWith("<"));
-    return [{ role: payload.role === "user" ? "User" : "Assistant", parts }];
+    return [];
   });
   return { markdown: turnsToMarkdown(turns), worktreePath, ...ran };
 }
@@ -311,7 +316,7 @@ function agyRoots(accounts: AccountSpec[], paths: HungryPaths): Map<string, stri
   const roots = new Map<string, string | null>([[join(homedir(), ".gemini", "antigravity-cli"), null]]);
   for (const account of accounts.filter((a) => a.cli === "agy")) {
     const profileDir = accountProfileDir(account, paths);
-    const geminiHome = account.env.GEMINI_HOME?.trim();
+    const geminiHome = account.env["GEMINI_HOME"]?.trim();
     for (const parent of [profileDir, join(profileDir, ".gemini"), geminiHome && expandTilde(geminiHome)]) {
       const root = parent && join(parent, "antigravity-cli");
       if (root && !roots.has(root)) roots.set(root, account.id);
@@ -338,8 +343,8 @@ export function agyTranscriptJsonlToMarkdown(rawJsonl: string): {
 } {
   let worktreePath: string | null = null;
   const turns = parseJsonLines(rawJsonl).flatMap((row): Turn[] => {
-    const content = String(row.content ?? "").trim();
-    switch (row.type) {
+    const content = String(row["content"] ?? "").trim();
+    switch (row["type"]) {
       case "USER_INPUT":
       case "USER_EXPLICIT":
         worktreePath ??= content.match(/Command output:\s*(\/(?:Users|home)[^\r\n]+)/i)?.[1]?.trim() ?? null;
@@ -350,12 +355,12 @@ export function agyTranscriptJsonlToMarkdown(rawJsonl: string): {
           },
         ];
       case "PLANNER_RESPONSE": {
-        const calls = Array.isArray(row.tool_calls) ? (row.tool_calls as { name?: string }[]) : [];
+        const calls = Array.isArray(row["tool_calls"]) ? (row["tool_calls"] as { name?: string }[]) : [];
         const tools = calls.map((call) => call.name).filter(Boolean);
         return [
           {
             role: "Assistant",
-            parts: [String(row.thinking ?? "").trim(), tools.length > 0 && `*Tools:* ${tools.join(", ")}`],
+            parts: [String(row["thinking"] ?? "").trim(), tools.length > 0 && `*Tools:* ${tools.join(", ")}`],
           },
         ];
       }
@@ -410,7 +415,7 @@ export function locateProviderSession(
   config: HungryConfig,
   paths: HungryPaths,
   sessionId: string,
-  opts?: { cli?: HarnessId },
+  opts?: { cli?: HarnessId | undefined },
 ): LocatedProviderSession | null {
   const id = sessionId.trim();
   if (!id) return null;

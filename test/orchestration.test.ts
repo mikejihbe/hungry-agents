@@ -8,7 +8,8 @@ import { closeChild } from "../src/orchestration/close.js";
 import { agentsDbPath, openAgentsStore, withAgentsStore } from "../src/orchestration/db.js";
 import { agentsContextBlock, drainAgentsForHook } from "../src/orchestration/hook-drain.js";
 import { listDescendantLeases, resolveRootLeaseId } from "../src/orchestration/root-lease.js";
-import { buildSessionTree, formatSessionTree } from "../src/orchestration/session-list.js";
+import { formatSessionTree } from "../src/cli/session-tree-view.js";
+import { buildSessionTree } from "../src/orchestration/session-list.js";
 import { buildAgentsStatusReport } from "../src/orchestration/status.js";
 import { clearSupervisorPid, isSupervisorAlive, writeSupervisorPid } from "../src/orchestration/supervisor.js";
 import { DEFAULT_TERMINAL_BACKEND_ID, listTerminalBackends } from "../src/orchestration/terminal-backends/registry.js";
@@ -83,7 +84,7 @@ test("hooks_only is the default terminal backend and needs nothing installed", a
   assert.equal(DEFAULT_TERMINAL_BACKEND_ID, "hooks_only");
   const list = await withEnv({ HUNGRY_AGENTS_REX_BIN: "/nonexistent/rex" }, () => listTerminalBackends(sandbox().paths));
   const available = Object.fromEntries(list.map((b) => [b.id, b.available]));
-  assert.deepEqual([available.hooks_only, available.rex], [true, false]);
+  assert.deepEqual([available["hooks_only"], available["rex"]], [true, false]);
 });
 
 test("a resumed session rejoins its parent and takes a tree title", () => {

@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AccountSpec } from "../types.js";
 import { ProbeFailure, runProbe } from "./probe.js";
-import { type HeaderBag, parseRetryAfterMs } from "./rate-limit.js";
+import { type HeaderBag, parseRetryAfterMs } from "../state/rate-limit.js";
 import type { CollectorRunResult } from "./types.js";
 
 /**
@@ -36,7 +36,7 @@ type FetchLike = (
 }>;
 
 function configHome(): string {
-  return process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+  return process.env["XDG_CONFIG_HOME"] || join(homedir(), ".config");
 }
 
 function authFileToken(path: string): string | null {

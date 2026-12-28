@@ -1,4 +1,4 @@
-import { readJsonLinesTail } from "../session/jsonl.js";
+import { readJsonLinesTail } from "../jsonl.js";
 import type { AccountSpec, WindowSpec } from "../types.js";
 import type { NormalizedHookInput } from "./rollover-types.js";
 
@@ -52,17 +52,17 @@ function messageText(content: unknown): string {
 function readTerminalError(transcriptPath: string): { errorCode: string; detail: string } | null {
   let latest: { errorCode: string; detail: string } | null = null;
   for (const row of readJsonLinesTail(transcriptPath, 64_000)) {
-    if (row.type === "assistant" && (row.isApiErrorMessage === true || text(row.error))) {
-      const message = row.message as { content?: unknown } | undefined;
-      latest = { errorCode: text(row.error), detail: messageText(message?.content) };
-    } else if (row.type === "assistant" || row.type === "PLANNER_RESPONSE") {
+    if (row["type"] === "assistant" && (row["isApiErrorMessage"] === true || text(row["error"]))) {
+      const message = row["message"] as { content?: unknown } | undefined;
+      latest = { errorCode: text(row["error"]), detail: messageText(message?.content) };
+    } else if (row["type"] === "assistant" || row["type"] === "PLANNER_RESPONSE") {
       latest = null;
-    } else if (row.type === "error" || row.type === "ERROR") {
-      const error = row.error as { type?: unknown; message?: unknown } | string | undefined;
+    } else if (row["type"] === "error" || row["type"] === "ERROR") {
+      const error = row["error"] as { type?: unknown; message?: unknown } | string | undefined;
       const nested = typeof error === "object" ? error : undefined;
       latest = {
         errorCode: text(nested ? nested.type : error),
-        detail: text(row.message ?? nested?.message ?? row.content),
+        detail: text(row["message"] ?? nested?.message ?? row["content"]),
       };
     }
   }
@@ -85,7 +85,7 @@ function isOverQuotaFailure(errorCode: string, detail: string): boolean {
 /** The next time a wall clock in `timeZone` shows this time, within eight days. */
 function nextClockTime(
   nowMs: number,
-  target: { month?: string; day?: string; hour: number; minute: number },
+  target: { month?: string | undefined; day?: string | undefined; hour: number; minute: number },
   timeZone?: string,
 ): number | null {
   let clock: Intl.DateTimeFormat;
@@ -105,8 +105,8 @@ function nextClockTime(
   for (let at = start; at <= start + 8 * 24 * 3_600_000; at += 60_000) {
     const shown = Object.fromEntries(clock.formatToParts(at).map((p) => [p.type, p.value]));
     const rightDay =
-      !target.month || !target.day || (shown.month?.toLowerCase() === target.month && shown.day === target.day);
-    if (rightDay && Number(shown.hour) === target.hour && Number(shown.minute) === target.minute) return at;
+      !target.month || !target.day || (shown["month"]?.toLowerCase() === target.month && shown["day"] === target.day);
+    if (rightDay && Number(shown["hour"]) === target.hour && Number(shown["minute"]) === target.minute) return at;
   }
   return null;
 }

@@ -17,7 +17,7 @@ export function attributeOverageTurn(params: {
   account: AccountSpec;
   lease: LeaseRecord;
   quotaView: AccountQuotaView;
-  transcriptPath?: string;
+  transcriptPath?: string | undefined;
   nowMs?: number;
 }): { attributed_usd: number; turn_recorded: boolean } {
   const { paths, store, account, lease, nowMs = Date.now() } = params;

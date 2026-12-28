@@ -58,7 +58,7 @@ function requireText(args: ToolCall["args"], name: string): string {
 }
 
 const tierOf = ({ args, config }: ToolCall) =>
-  (args.tier as CapabilityTier | undefined) ?? config.defaults.default_tier;
+  (args["tier"] as CapabilityTier | undefined) ?? config.defaults.default_tier;
 
 const TOOLS: Tool[] = [
   tool(
@@ -72,9 +72,9 @@ const TOOLS: Tool[] = [
     },
     ["name"],
     ({ args, paths }) => {
-      const argv = [String(args.name ?? "")];
-      if (args.url) argv.push("--url", String(args.url));
-      else if (args.command) argv.push("--", String(args.command), ...((args.args as string[]) ?? []));
+      const argv = [String(args["name"] ?? "")];
+      if (args["url"]) argv.push("--url", String(args["url"]));
+      else if (args["command"]) argv.push("--", String(args["command"]), ...((args["args"] as string[]) ?? []));
       const { name, server } = parseMcpAdd(argv);
       return addSharedServer(paths, { name, server, tags: defaultTags(paths) });
     },
@@ -84,7 +84,7 @@ const TOOLS: Tool[] = [
     "Return this agent session's live quota utilization, pace-corridor ceiling, lease state (ACTIVE/DRAINING/WRAPPING_UP/ROLLING_OVER), dedicated handoff_file path, and remaining wrap-up grace calls.",
     {},
     [],
-    ({ config, store }) => buildLeaseBudgetView(config, store, process.env.HUNGRY_AGENTS_LEASE_ID ?? null),
+    ({ config, store }) => buildLeaseBudgetView(config, store, process.env["HUNGRY_AGENTS_LEASE_ID"] ?? null),
   ),
   tool(
     "checkpoint_handoff",
@@ -103,11 +103,11 @@ const TOOLS: Tool[] = [
     ["summary_markdown"],
     ({ args, config, store }) => {
       const summaryMarkdown = requireText(args, "summary_markdown");
-      const leaseId = process.env.HUNGRY_AGENTS_LEASE_ID;
+      const leaseId = process.env["HUNGRY_AGENTS_LEASE_ID"];
       const lease = leaseId
         ? store.getLease(leaseId)
         : store.createLease({
-            account_id: process.env.HUNGRY_AGENTS_ACCOUNT_ID ?? "unmanaged",
+            account_id: process.env["HUNGRY_AGENTS_ACCOUNT_ID"] ?? "unmanaged",
             cli: "claude",
             tier: config.defaults.default_tier,
             pid: process.pid,
@@ -115,7 +115,7 @@ const TOOLS: Tool[] = [
             grace_remaining: 0,
           });
       if (!lease) throw new Error(`Lease "${leaseId}" not found`);
-      const { handoffPath, next } = writeExplicitHandoff({ store, lease, summaryMarkdown, move: args.move === true });
+      const { handoffPath, next } = writeExplicitHandoff({ store, lease, summaryMarkdown, move: args["move"] === true });
       return { ok: true, lease_id: lease.lease_id, handoff_path: handoffPath, next };
     },
   ),
@@ -134,8 +134,8 @@ const TOOLS: Tool[] = [
     ({ args, store, paths }) =>
       runAgentsPost(store, paths, {
         body: requireText(args, "body"),
-        kind: args.kind as MessageKind | undefined,
-        outcome: args.outcome as ResultOutcome | undefined,
+        kind: args["kind"] as MessageKind | undefined,
+        outcome: args["outcome"] as ResultOutcome | undefined,
       }),
   ),
   tool(
@@ -147,7 +147,7 @@ const TOOLS: Tool[] = [
       runAgentsSend(store, paths, {
         to_lease_id: requireText(args, "child_lease_id"),
         body: requireText(args, "body"),
-        kind: args.kind as MessageKind | undefined,
+        kind: args["kind"] as MessageKind | undefined,
       }),
   ),
   tool(
@@ -156,7 +156,7 @@ const TOOLS: Tool[] = [
     { child_lease_id: text, force: yesNo },
     ["child_lease_id"],
     ({ args, store, paths }) =>
-      closeChild(store, paths, { child_lease_id: requireText(args, "child_lease_id"), force: args.force === true }),
+      closeChild(store, paths, { child_lease_id: requireText(args, "child_lease_id"), force: args["force"] === true }),
   ),
   tool(
     "children_status",
@@ -186,10 +186,10 @@ const TOOLS: Tool[] = [
       return runSpawn(
         {
           tier: tierOf(call),
-          cli: call.args.cli as HarnessId | undefined,
+          cli: call.args["cli"] as HarnessId | undefined,
           prompt: textArg("prompt"),
           terminal_backend: textArg("terminal_backend"),
-          detach: call.args.detach === true,
+          detach: call.args["detach"] === true,
           interactive: flagArg("interactive"),
           headless: flagArg("headless"),
           focus: flagArg("focus"),

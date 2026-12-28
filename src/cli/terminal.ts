@@ -5,25 +5,25 @@ const ANSI_PATTERN = /\x1b\[[0-9;]*m/g;
 interface ColorDetectionOptions {
   stream?: { isTTY?: boolean };
   env?: NodeJS.ProcessEnv;
-  colorFlag?: boolean;
-  noColorFlag?: boolean;
+  colorFlag?: boolean | undefined;
+  noColorFlag?: boolean | undefined;
 }
 
 export function supportsColor(options: ColorDetectionOptions = {}): boolean {
   if (options.noColorFlag) return false;
   if (options.colorFlag) return true;
   const env = options.env ?? process.env;
-  if (env.NO_COLOR !== undefined && env.NO_COLOR !== "") return false;
-  if (env.FORCE_COLOR !== undefined) {
-    const v = env.FORCE_COLOR.trim().toLowerCase();
+  if (env["NO_COLOR"] !== undefined && env["NO_COLOR"] !== "") return false;
+  if (env["FORCE_COLOR"] !== undefined) {
+    const v = env["FORCE_COLOR"].trim().toLowerCase();
     if (v === "0" || v === "false") return false;
     return true;
   }
-  if (env.CLICOLOR_FORCE !== undefined) {
-    const v = env.CLICOLOR_FORCE.trim().toLowerCase();
+  if (env["CLICOLOR_FORCE"] !== undefined) {
+    const v = env["CLICOLOR_FORCE"].trim().toLowerCase();
     if (v !== "" && v !== "0" && v !== "false") return true;
   }
-  if (env.TERM === "dumb") return false;
+  if (env["TERM"] === "dumb") return false;
   const stream = options.stream ?? process.stdout;
   return Boolean(stream.isTTY);
 }

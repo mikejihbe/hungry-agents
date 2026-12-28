@@ -23,12 +23,12 @@ describe("quota probes", () => {
     ];
     const answer = JSON.stringify({ command: { data: { groups: [{ name: "Gemini Models", buckets }] } } });
     agy.collector_options.binary = s.fakeCli("agy", script(`console.log(${JSON.stringify(answer)});`));
-    const windows = read(await collectAntigravityQuota(agy, s.paths));
+    const windows = read(await collectAntigravityQuota(agy));
     assert.deepEqual(windows["gemini-5h"], [0.25, Date.parse(RESET)]);
     assert.deepEqual(windows["gemini-weekly"], [0.5, Date.parse(RESET)]);
 
     agy.collector_options.binary = s.fakeCli("agy", script('console.error("please sign in"); process.exit(1);'));
-    assert.equal((await collectAntigravityQuota(agy, s.paths)).status, "auth_err");
+    assert.equal((await collectAntigravityQuota(agy)).status, "auth_err");
   });
 
   it("grok: asks over JSON-RPC, and says when that is gone", async () => {

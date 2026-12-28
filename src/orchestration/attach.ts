@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { HungryPaths } from "../paths.js";
+import type { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
-import { LeaseRecord } from "../types.js";
+import type { LeaseRecord } from "../types.js";
 import { withAgentsStore } from "./db.js";
 import { resolveRootLeaseId } from "./root-lease.js";
 import { childWindowLabel, collectRexAnchorWindows } from "./spawn.js";
@@ -28,7 +28,7 @@ export function resolveResumeParent(
     .listAllLeases()
     .filter((l) => l.harness_session_id === sessionId && l.parent_lease_id)
     .sort((a, b) => b.started_at_ms - a.started_at_ms)[0];
-  for (const id of [previous?.parent_lease_id, env.HUNGRY_AGENTS_LEASE_ID]) {
+  for (const id of [previous?.parent_lease_id, env["HUNGRY_AGENTS_LEASE_ID"]]) {
     const lease = id ? store.getLease(id) : null;
     if (lease && lease.state !== "EXITED") return lease.lease_id;
   }
@@ -49,15 +49,15 @@ export function attachChildSession(
   const parentId = lease.parent_lease_id;
   if (!parentId) return;
   const root = resolveRootLeaseId(store, parentId) ?? parentId;
-  const block = env.REX_BLOCK?.trim();
+  const block = env["REX_BLOCK"]?.trim();
   const windowId =
     block && isInsideRexTerminal(env)
-      ? listRexSessionBlocks(paths, env).find((b) => b.block_id === block)?.window_id
+      ? listRexSessionBlocks(env).find((b) => b.block_id === block)?.window_id
       : undefined;
   withAgentsStore(paths, (agents) => {
     const seq = agents.nextSpawnSeq(root);
     if (windowId) {
-      placeRexWindow(paths, env, {
+      placeRexWindow(env, {
         windowId,
         label: childWindowLabel(store, parentId, seq, lease),
         afterCandidates: collectRexAnchorWindows(agents, root, parentId),

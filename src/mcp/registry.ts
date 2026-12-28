@@ -11,9 +11,9 @@ import { loadConfig } from "../config/schema.js";
 import type { HungryPaths } from "../paths.js";
 import { resolveProjectScope } from "../project/resolve.js";
 import { normalizeTagArray } from "../project/scope.js";
-import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
+import { currentRunner, resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import { SharedOAuth } from "./oauth.js";
-import { loadSharedMcp, saveSharedMcp, SharedMcpServer, SharedMcpServers } from "./shared.js";
+import { loadSharedMcp, readServers, saveSharedMcp, type SharedMcpServer, type SharedMcpServers } from "./shared.js";
 
 export interface SharedEntry {
   key: string;
@@ -44,13 +44,45 @@ export const scopeLabel = (tags: string[]): string =>
 export const authDirFor = (paths: HungryPaths, tags: string[]): string =>
   join(paths.stateDir, "mcp-auth", tags.join("+"));
 
+/** Servers for one launch: the shared ones, plus the probe a smoke run adds. */
+export function launchMcp(
+  paths: HungryPaths,
+  env: NodeJS.ProcessEnv = process.env,
+  accountTags: string[] = [],
+): SharedMcpServers {
+  const extra = env[MCP_EXTRA_ENV];
+  const shared = loadSharedMcp(paths);
+  const mine = serversFor(shared, accountTags);
+  const scopes = new Map(sharedEntries(shared).map((e) => [e.server, e.tags]));
+  const runner = currentRunner(paths.dataDir);
+  return {
+    ...Object.fromEntries(
+      Object.entries(mine).map(([name, s]) => {
+        // Remote servers go through our proxy, so one sign-in serves every agent.
+        if (!s.url || s.headers || s.transport === "sse" || s.auth === "none") return [name, s];
+        return [
+          name,
+          {
+            command: process.execPath,
+            args: [runner.file, "mcp-proxy", "serve", s.url],
+            env: { HUNGRY_AGENTS_MCP_AUTH_DIR: authDirFor(paths, scopes.get(s) ?? []) },
+          } satisfies SharedMcpServer,
+        ];
+      }),
+    ),
+    ...(extra ? readServers(extra) : {}),
+  };
+}
+
+export const MCP_EXTRA_ENV = "HUNGRY_AGENTS_MCP_EXTRA";
+
 /**
  * A new server's tags: the adding account's inside a session, else the project's.
  * A tag no account carries would hide the server from everyone, so it is dropped.
  */
 export function defaultTags(paths: HungryPaths, env: NodeJS.ProcessEnv = process.env, cwd = process.cwd()): string[] {
   const config = loadConfig(paths);
-  const account = config.accounts.find((a) => a.id === env.HUNGRY_AGENTS_ACCOUNT_ID);
+  const account = config.accounts.find((a) => a.id === env["HUNGRY_AGENTS_ACCOUNT_ID"]);
   if (account) return normalizeTagArray(account.tags).sort();
   const used = new Set(config.accounts.flatMap((a) => normalizeTagArray(a.tags)));
   return resolveProjectScope(cwd, config).tags.filter((t) => used.has(t)).sort();
@@ -77,11 +109,11 @@ async function detectAuth(url: string): Promise<"oauth" | "none" | undefined> {
   }
 }
 
-export const proxyScript = (): string => join(resolveDistBundlePaths().mcpMjs, "..", "mcp-proxy.mjs");
+const proxyScript = (): string => join(resolveDistBundlePaths().mcpMjs, "..", "mcp-proxy.mjs");
 
 /** Opens the browser from a process of its own, so no caller waits on a person. */
 export function startSignIn(url: string, authDir: string): boolean {
-  if (process.env.HUNGRY_AGENTS_MCP_NO_BROWSER) return false;
+  if (process.env["HUNGRY_AGENTS_MCP_NO_BROWSER"]) return false;
   mkdirSync(authDir, { recursive: true, mode: 0o700 });
   const pending = join(authDir, `${createHash("sha256").update(url).digest("hex").slice(0, 24)}.pending`);
   try {

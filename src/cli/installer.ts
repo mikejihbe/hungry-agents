@@ -28,7 +28,7 @@ import {
   writeJsonFile,
 } from "../launch/harness-artifacts.js";
 import { agyManagedPath, sharedMcpPath, syncAgyMcp, syncGrokMcp, withoutGrokMcp } from "../mcp/shared.js";
-import { type HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
+import { type HungryPaths, oldShimsDir, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { AccountSpec } from "../types.js";
 
@@ -43,7 +43,7 @@ interface InstallManifest {
 interface InstallOptions {
   /** Link the skill into the home directory. Off for throwaway installs. */
   linkSkill?: boolean;
-  installDaemon?: boolean;
+  installDaemon?: boolean | undefined;
   homeDir?: string;
   platform?: NodeJS.Platform;
 }
@@ -91,8 +91,6 @@ function removeOldShims(change: Change, home: string, paths: HungryPaths): void 
   }
   removeIfPresent(change, shims);
 }
-
-export const oldShimsDir = (paths: HungryPaths) => join(paths.dataDir, "shims");
 
 const SKILL = "hungry-agents";
 /** What the skill used to be called; installing and uninstalling both clean these up. */
@@ -230,7 +228,7 @@ function editJson(change: Change, file: string, edit: (root: Record<string, unkn
 function removeHarnessEntries(change: Change, paths: HungryPaths, accounts: AccountSpec[], home: string): void {
   const profileDir = (a: AccountSpec) => a.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(a.id));
 
-  const agyHomes = accounts.filter((a) => a.cli === "agy").map((a) => a.env.HOME ?? home);
+  const agyHomes = accounts.filter((a) => a.cli === "agy").map((a) => a.env["HOME"] ?? home);
   for (const HOME of new Set([home, ...agyHomes])) {
     const mcpFile = resolveAgyMcpConfigPath({ HOME });
     const managedFile = agyManagedPath(paths);
@@ -239,7 +237,7 @@ function removeHarnessEntries(change: Change, paths: HungryPaths, accounts: Acco
       change(`shared MCP servers in ${mcpFile} (${shared.join(", ")})`, () => syncAgyMcp({}, mcpFile, managedFile));
     }
     editJson(change, mcpFile, (root) => {
-      delete (root.mcpServers as Record<string, unknown> | undefined)?.["hungry-agents"];
+      delete (root["mcpServers"] as Record<string, unknown> | undefined)?.["hungry-agents"];
     });
     editJson(change, resolveAgyHooksJsonPath({ HOME }), (root) => {
       for (const name of OUR_AGY_HOOK_SETS) delete root[name];
@@ -247,14 +245,14 @@ function removeHarnessEntries(change: Change, paths: HungryPaths, accounts: Acco
   }
 
   for (const account of accounts.filter((a) => a.cli === "grok")) {
-    const grokHome = account.env.GROK_HOME ?? join(profileDir(account), "grok");
+    const grokHome = account.env["GROK_HOME"] ?? join(profileDir(account), "grok");
     removeIfPresent(change, join(grokHome, "hooks", "hungry-agents.json"));
     const config = join(grokHome, "config.toml");
     const text = existsSync(config) ? readFileSync(config, "utf8") : "";
     if (withoutGrokMcp(text, grokHome) !== text) change(`shared MCP servers in ${config}`, () => syncGrokMcp({}, grokHome));
   }
   for (const account of accounts.filter((a) => a.cli === "opencode")) {
-    const configDir = account.env.OPENCODE_CONFIG_DIR ?? profileDir(account);
+    const configDir = account.env["OPENCODE_CONFIG_DIR"] ?? profileDir(account);
     removeIfPresent(change, join(configDir, "plugins", "hungry-agents.js"));
   }
 }
@@ -271,11 +269,11 @@ function removeClaudeKeychainEntries(change: Change, { profilesDir }: HungryPath
 export function runUninstall(
   paths: HungryPaths = resolveHungryPaths(),
   opts: {
-    purgeState?: boolean;
-    purgeProfiles?: boolean;
-    purgeConfig?: boolean;
+    purgeState?: boolean | undefined;
+    purgeProfiles?: boolean | undefined;
+    purgeConfig?: boolean | undefined;
     /** Report what would be removed without touching anything. */
-    dryRun?: boolean;
+    dryRun?: boolean | undefined;
     homeDir?: string;
   } = {},
 ): { removed: string[]; preserved: string[] } {

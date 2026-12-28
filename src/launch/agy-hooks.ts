@@ -19,7 +19,7 @@ export const OUR_AGY_HOOK_SETS = [HUNGRY_AGY_HOOK_SET_ID, "hungry-agents-fuse"];
  * GEMINI_CONFIG_DIR, so a per-profile copy is never loaded.
  */
 function geminiFile(env: NodeJS.ProcessEnv, ...path: string[]): string {
-  return join(env.HOME?.trim() || homedir(), ".gemini", ...path);
+  return join(env["HOME"]?.trim() || homedir(), ".gemini", ...path);
 }
 
 export function resolveAgyHooksJsonPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -54,7 +54,7 @@ export function ensureAgyProfileIntegration(env: NodeJS.ProcessEnv): { hooksFile
     },
   });
 
-  const mcpServers = { ...(mcpConfig.mcpServers as object | undefined), "hungry-agents": hungryMcpServer(runner) };
+  const mcpServers = { ...(mcpConfig["mcpServers"] as object | undefined), "hungry-agents": hungryMcpServer(runner) };
   write(mcpFile, { ...mcpConfig, mcpServers });
   return { hooksFile, mcpFile };
 }
@@ -66,7 +66,7 @@ export function ensureAgyProfileIntegration(env: NodeJS.ProcessEnv): { hooksFile
  */
 export function buildAgySessionSettings(env: NodeJS.ProcessEnv = process.env): string {
   const settings = readJsonObject(geminiFile(env, "antigravity-cli", "settings.json"));
-  const permissions = (settings.permissions ?? {}) as { allow?: unknown };
+  const permissions = (settings["permissions"] ?? {}) as { allow?: unknown };
   const allow = new Set<unknown>([
     ...(Array.isArray(permissions.allow) ? permissions.allow : []),
     ...PREAPPROVED_TOOLS.map((tool) => `mcp(hungry-agents/${tool})`),

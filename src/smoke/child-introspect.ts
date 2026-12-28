@@ -1,40 +1,16 @@
 import { probeSingleAccount } from "../collectors/index.js";
-import type { CollectorRunResult } from "../collectors/types.js";
 import { loadConfig } from "../config/schema.js";
 import type { AgentsStore } from "../orchestration/db.js";
 import { agentsContextBlock } from "../orchestration/hook-drain.js";
 import { buildChildStatus } from "../orchestration/status.js";
 import { parseHandle } from "../orchestration/terminal-backends/types.js";
-import type { ChildSessionStatus, MessageRow } from "../orchestration/types.js";
 import type { HungryPaths } from "../paths.js";
 import type { FsStateStore } from "../state/fs-store.js";
 import type { HarnessId } from "../types.js";
-import { errorText } from "./types.js";
+import { errorText, type ChildIntrospectionBundle, type QuotaProbe } from "./types.js";
 
 const MAX_TERMINAL_CHARS = 8_000;
 const MAX_DEBUG_JSON_CHARS = 4_000;
-
-type QuotaProbe = Pick<CollectorRunResult, "account_id" | "ok" | "status" | "error_msg" | "readings"> & {
-  debug_payload?: unknown;
-};
-
-/** Everything known about one finished child, for an agent to debug it from. */
-export interface ChildIntrospectionBundle {
-  harness: HarnessId;
-  backend: string;
-  child_lease_id: string;
-  parent_lease_id: string;
-  root_lease_id: string;
-  spawn_id: string | null;
-  rex_block_id: string | null;
-  child_status: ChildSessionStatus;
-  result_message: MessageRow | null;
-  recent_messages_from_child: MessageRow[];
-  parent_mail_preview: { unread_count: number; pending_for_hook: MessageRow[]; hook_context_block: string };
-  terminal_output: { source: string | null; chars: number; text: string };
-  quota_probe: QuotaProbe | null;
-  cli_hints: string[];
-}
 
 function trimDebugPayload(payload: unknown): unknown {
   const raw = JSON.stringify(payload) ?? "";
@@ -65,7 +41,7 @@ export async function buildChildIntrospectionBundle(input: {
   spawnId: string | null;
   backendHandleJson: string | null;
   terminalCapture: { source: string; text: string } | null;
-  probeQuota?: boolean;
+  probeQuota?: boolean | undefined;
 }): Promise<ChildIntrospectionBundle> {
   const { paths, agents, harness, backend, parentLeaseId, rootLeaseId, childLeaseId, terminalCapture } = input;
   const lease = input.store.getLease(childLeaseId);

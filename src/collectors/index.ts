@@ -1,17 +1,17 @@
 import { writeFileSync } from "node:fs";
+import { applyAutoDiscoveryToAccount } from "./auto-discovery.js";
 import { probeStampPath } from "../scheduler/probe-stamp.js";
-import { applyAutoDiscoveryToAccount } from "../config/mutate.js";
 import { saveConfig } from "../config/schema.js";
-import { HungryPaths, resolveHungryPaths } from "../paths.js";
+import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
-import { AccountSpec, HungryConfig } from "../types.js";
+import type { AccountSpec, HungryConfig } from "../types.js";
 import { collectAntigravityQuota } from "./antigravity.js";
 import { collectClaudeQuota } from "./claude.js";
 import { collectCodexQuota } from "./codex.js";
 import { collectCursorQuota } from "./cursor.js";
 import { collectGrokQuota } from "./grok.js";
 import { collectLocalHttpHealth } from "./local-http.js";
-import { formatRetryCountdown } from "./rate-limit.js";
+import { formatRetryCountdown } from "../state/rate-limit.js";
 import type { CollectedWindowReading, CollectorRunResult } from "./types.js";
 
 export async function probeSingleAccount(
@@ -25,7 +25,7 @@ export async function probeSingleAccount(
     case "grok-stdio":
       return await collectGrokQuota(account, paths);
     case "agy-cli":
-      return await collectAntigravityQuota(account, paths, nowMs);
+      return await collectAntigravityQuota(account, nowMs);
     case "cursor-dashboard":
       return await collectCursorQuota(account, nowMs);
     case "codex-app-server":
@@ -52,7 +52,7 @@ export async function probeAndRecordAccounts(
   filterAccountId?: string,
   opts: {
     persistDiscoveredConfig?: boolean;
-    force?: boolean;
+    force?: boolean | undefined;
     /** The caller chose an overage mode, so what the provider reports must not change it. */
     keepOverageMode?: boolean;
     nowMs?: number;

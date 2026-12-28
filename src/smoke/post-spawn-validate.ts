@@ -4,17 +4,18 @@ import { FALLBACK_HANDOFF_TITLE } from "../handoff/fallback.js";
 import { canaryCode } from "../hooks/canary.js";
 import { readHookReceipts } from "../hooks/receipts.js";
 import { runAgentsTail } from "../orchestration/agents-cli.js";
-import { openAgentsStore, withAgentsStore } from "../orchestration/db.js";
+import { type AgentsStore, openAgentsStore, withAgentsStore } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import type { SpawnResult } from "../orchestration/spawn.js";
 import { rexBackend } from "../orchestration/terminal-backends/rex.js";
 import { parseHandle } from "../orchestration/terminal-backends/types.js";
+import type { SpawnRow } from "../orchestration/types.js";
 import type { HungryPaths } from "../paths.js";
 import { FsStateStore, isProcessAlive } from "../state/fs-store.js";
 import type { HarnessId } from "../types.js";
 import { buildChildIntrospectionBundle } from "./child-introspect.js";
 import { harnessVersion, observe, recordObservation } from "./observations.js";
-import { checksAbout, type SmokeCheck } from "./types.js";
+import { type ChildIntrospectionBundle, checksAbout, type SmokeCheck } from "./types.js";
 
 function smokeMarker(harness: HarnessId): string {
   return `SMOKED-${harness}`;
@@ -36,15 +37,25 @@ const REQUIRED_HOOKS: Partial<Record<HarnessId, Record<"rollover" | "context" | 
   codex: { rollover: "PreToolUse", context: "SessionStart", wake: "Stop" },
 };
 
+/** A child the matrix started, and how long to wait for what it should do. */
+interface SmokeChild {
+  paths: HungryPaths;
+  harness: HarnessId;
+  backend: string;
+  childLeaseId: string;
+  timeoutMs?: number | undefined;
+  pollMs?: number | undefined;
+}
+
 /** Waits for the child's hooks to be seen; the idle ones arrive after its result. */
-export async function checkHookReceipts(
-  paths: HungryPaths,
-  harness: HarnessId,
-  backend: string,
-  childLeaseId: string,
+export async function checkHookReceipts({
+  paths,
+  harness,
+  backend,
+  childLeaseId,
   timeoutMs = 20_000,
   pollMs = 1_000,
-): Promise<SmokeCheck[]> {
+}: SmokeChild): Promise<SmokeCheck[]> {
   const required = Object.entries(REQUIRED_HOOKS[harness] ?? {});
   const check = matrixCheck(harness, backend);
   const readSeen = () => new Set(readHookReceipts(paths, childLeaseId).map((r) => r.event));
@@ -115,6 +126,109 @@ function readChildOutput(
   }
 }
 
+/** What a child was seen to do before we stopped watching. */
+interface WatchedChild {
+  markerFound: boolean;
+  hasResult: boolean;
+  exited: boolean;
+  state: string;
+  output: { source: string; text: string } | null;
+}
+
+/** Polls a child until it has printed the marker and is done, or time runs out. */
+async function watchChild(
+  { paths, harness, childLeaseId, timeoutMs = 180_000, pollMs = 2_500 }: SmokeChild,
+  store: FsStateStore,
+  agents: AgentsStore,
+  rexHandleJson: string | null,
+): Promise<WatchedChild> {
+  const deadline = Date.now() + timeoutMs;
+  const seen: WatchedChild = { markerFound: false, hasResult: false, exited: false, state: "unknown", output: null };
+  while (Date.now() < deadline) {
+    // Read the state first: output seen after an exit is the child's last.
+    const lease = store.getLease(childLeaseId);
+    seen.state = lease?.state ?? "missing";
+    const alreadyExited = seen.exited;
+    seen.exited ||= seen.state === "EXITED" || seen.state === "ROLLING_OVER";
+    seen.hasResult = agents.hasResultForChild(childLeaseId);
+    seen.output = readChildOutput(paths, store, childLeaseId, rexHandleJson);
+    seen.markerFound ||= seen.output?.text.includes(smokeMarker(harness)) ?? false;
+    const died = lease !== null && !isProcessAlive(lease.pid);
+    if (alreadyExited || (seen.markerFound && (seen.exited || seen.hasResult || died))) break;
+    // Once a child has exited, one short pass lets its log flush.
+    await delay(seen.exited ? 300 : pollMs);
+  }
+  return seen;
+}
+
+/** Whether the child did its task: printed the marker, ended or stayed up as it should, and reported. */
+function checkOutcome(
+  { harness, backend, timeoutMs = 180_000 }: SmokeChild,
+  { markerFound, hasResult, exited, state, output }: WatchedChild,
+): SmokeCheck[] {
+  const check = matrixCheck(harness, backend);
+  const marker = smokeMarker(harness);
+  const stillInteractive = isInteractiveBackend(backend) && (hasResult || markerFound);
+  return [
+    markerFound
+      ? check("marker_in_output", "pass", `Found ${marker} via ${output?.source ?? "?"}`, { evidence: tailOf(output) })
+      : check("marker_in_output", "fail", `Timed out after ${timeoutMs}ms without ${marker}`, {
+          hint: "Child may have hit sandbox EPERM or wrong headless flags.",
+          evidence: tailOf(output),
+        }),
+    exited
+      ? check("child_exited", "pass", "Child lease EXITED/ROLLING_OVER")
+      : stillInteractive
+        ? check("child_exited", "pass", `Interactive ${backend} child active (${state})`)
+        : check("child_exited", markerFound ? "warn" : "fail", `Still ${state} after poll (marker=${markerFound})`),
+    // A parent waits on this; the marker can match text the child never ran.
+    hasResult
+      ? check("agents_result_post", "pass", "Child posted kind=result to agents DB")
+      : check("agents_result_post", "fail", "No result message from child (prompt may be ignored in headless mode)", {
+          hint: "Check the child output for a refused permission; its parent would wait for ever.",
+        }),
+  ];
+}
+
+const tailOf = (output: WatchedChild["output"]) =>
+  output ? { source: output.source, tail: output.text.trimEnd().slice(-1200) } : undefined;
+
+/** What the spawn left in the agents store for others to find the child by. */
+function checkSpawnRow(row: SpawnRow | null, harness: HarnessId, backend: string): SmokeCheck[] {
+  const check = matrixCheck(harness, backend);
+  if (!row) {
+    return [
+      check("spawn_db_row", "fail", "No spawns row for child (Rex JSON parse miss or spawn threw before upsert)", {
+        hint: "Check parseRexCreationJson / block_ids.",
+      }),
+    ];
+  }
+  const { spawn_id, terminal_backend, backend_handle_json } = row;
+  const found = check("spawn_db_row", "pass", `spawn_id=${spawn_id} backend=${terminal_backend}`, {
+    evidence: { backend_handle_json, terminal_backend },
+  });
+  if (backend !== "rex") return [found];
+  const blockId = parseHandle(backend_handle_json).block_id;
+  return [found, check("rex_block_id", Boolean(blockId), blockId ?? "backend_handle_json missing block_id")];
+}
+
+function checkBundle(bundle: ChildIntrospectionBundle): SmokeCheck {
+  const { suspicion } = bundle.child_status;
+  const preview = bundle.parent_mail_preview.hook_context_block;
+  return matrixCheck(bundle.harness, bundle.backend)(
+    "child_bundle",
+    suspicion === "ok" || suspicion === "awaiting_result" ? "pass" : "warn",
+    `suspicion=${suspicion}; result=${bundle.result_message?.body.slice(0, 80) ?? "none"}; ` +
+      `parent_hook_preview=${preview.length} chars`,
+    {
+      hint: preview
+        ? "See evidence.bundle.parent_mail_preview.hook_context_block (same shape as hook drain)."
+        : undefined,
+      evidence: { bundle },
+    },
+  );
+}
+
 /** Waits for a spawned child to finish, then checks everything its parent relies on. */
 export async function validatePostSpawn(
   paths: HungryPaths,
@@ -123,16 +237,15 @@ export async function validatePostSpawn(
     backend: string;
     parentLeaseId: string;
     spawn: SpawnResult;
-    timeoutMs?: number;
-    pollMs?: number;
-    childQuotaProbe?: boolean;
+    timeoutMs?: number | undefined;
+    pollMs?: number | undefined;
+    childQuotaProbe?: boolean | undefined;
     /** Seed of the codes hidden in the child's notes. */
     canary?: string;
   },
 ): Promise<SmokeCheck[]> {
-  const { harness, backend, parentLeaseId, spawn, timeoutMs = 180_000, pollMs = 2_500 } = options;
+  const { harness, backend, parentLeaseId, spawn, timeoutMs, pollMs } = options;
   const check = matrixCheck(harness, backend);
-  const marker = smokeMarker(harness);
   const childLeaseId = spawn.child_lease_id;
   const spawnCheck = check(
     "spawn_ok",
@@ -142,83 +255,26 @@ export async function validatePostSpawn(
   );
   if (!spawn.ok || !childLeaseId) return [spawnCheck];
 
+  const child: SmokeChild = { paths, harness, backend, childLeaseId, timeoutMs, pollMs };
   const store = new FsStateStore(paths);
   const agents = openAgentsStore(paths);
   try {
     const row = agents.getSpawnByChild(childLeaseId);
     const handleJson = row?.backend_handle_json ?? null;
+    const watched = await watchChild(child, store, agents, backend === "rex" ? handleJson : null);
+    const unread = agents.countUnread(parentLeaseId);
     const checks = [
       spawnCheck,
-      row
-        ? check("spawn_db_row", "pass", `spawn_id=${row.spawn_id} backend=${row.terminal_backend}`, {
-            evidence: { backend_handle_json: handleJson, terminal_backend: row.terminal_backend },
-          })
-        : check("spawn_db_row", "fail", "No spawns row for child (Rex JSON parse miss or spawn threw before upsert)", {
-            hint: "Check parseRexCreationJson / block_ids.",
-          }),
-    ];
-    if (row && backend === "rex") {
-      const blockId = parseHandle(handleJson).block_id;
-      checks.push(check("rex_block_id", Boolean(blockId), blockId ?? "backend_handle_json missing block_id"));
-    }
-
-    const deadline = Date.now() + timeoutMs;
-    let markerFound = false;
-    let hasResult = false;
-    let exited = false;
-    let state = "unknown";
-    let output: { source: string; text: string } | null = null;
-    while (Date.now() < deadline) {
-      // Read the state first: output seen after an exit is the child's last.
-      const lease = store.getLease(childLeaseId);
-      state = lease?.state ?? "missing";
-      const alreadyExited = exited;
-      exited ||= state === "EXITED" || state === "ROLLING_OVER";
-      hasResult = agents.hasResultForChild(childLeaseId);
-      output = readChildOutput(paths, store, childLeaseId, backend === "rex" ? handleJson : null);
-      markerFound ||= output?.text.includes(marker) ?? false;
-      const died = lease !== null && !isProcessAlive(lease.pid);
-      if (alreadyExited || (markerFound && (exited || hasResult || died))) break;
-      // Once a child has exited, one short pass lets its log flush.
-      await delay(exited ? 300 : pollMs);
-    }
-
-    const stillInteractive = isInteractiveBackend(backend) && (hasResult || markerFound);
-    checks.push(
-      check("child_lease", store.getLease(childLeaseId) !== null, `lease state=${state}`),
-      check(
-        "marker_in_output",
-        markerFound,
-        markerFound ? `Found ${marker} via ${output?.source ?? "?"}` : `Timed out after ${timeoutMs}ms without ${marker}`,
-        {
-          hint: markerFound ? undefined : "Child may have hit sandbox EPERM or wrong headless flags.",
-          evidence: output ? { source: output.source, tail: output.text.trimEnd().slice(-1200) } : undefined,
-        },
-      ),
-      exited
-        ? check("child_exited", "pass", "Child lease EXITED/ROLLING_OVER")
-        : stillInteractive
-          ? check("child_exited", "pass", `Interactive ${backend} child active (${state})`)
-          : check("child_exited", markerFound ? "warn" : "fail", `Still ${state} after poll (marker=${markerFound})`),
-      // A parent waits on this; the marker can match text the child never ran.
-      hasResult
-        ? check("agents_result_post", "pass", "Child posted kind=result to agents DB")
-        : check(
-            "agents_result_post",
-            "fail",
-            "No result message from child (prompt may be ignored in headless mode)",
-            { hint: "Check the child output for a refused permission; its parent would wait for ever." },
-          ),
-    );
-    const unread = agents.countUnread(parentLeaseId);
-    checks.push(
+      ...checkSpawnRow(row, harness, backend),
+      check("child_lease", store.getLease(childLeaseId) !== null, `lease state=${watched.state}`),
+      ...checkOutcome(child, watched),
       check(
         "parent_unread_result",
-        !hasResult ? "skip" : unread > 0 ? "pass" : "warn",
+        !watched.hasResult ? "skip" : unread > 0 ? "pass" : "warn",
         `unread_to_parent=${unread} (hook drain is separate live check)`,
       ),
-      ...(await checkHookReceipts(paths, harness, backend, childLeaseId)),
-    );
+      ...(await checkHookReceipts({ paths, harness, backend, childLeaseId })),
+    ];
     if (options.canary && REQUIRED_HOOKS[harness]) {
       const result = agents.getLatestResultForChild(childLeaseId)?.body ?? "";
       checks.push(...checkCanaries(harness, backend, options.canary, result));
@@ -229,10 +285,9 @@ export async function validatePostSpawn(
       version: harnessVersion(harness),
       receipts: readHookReceipts(paths, childLeaseId),
       checks,
-      output: output?.text ?? "",
+      output: watched.output?.text ?? "",
     });
     checks.push(recordObservation(paths, observation));
-
     const bundle = await buildChildIntrospectionBundle({
       paths,
       store,
@@ -244,26 +299,10 @@ export async function validatePostSpawn(
       childLeaseId,
       spawnId: row?.spawn_id ?? spawn.spawn_id,
       backendHandleJson: handleJson,
-      terminalCapture: output,
+      terminalCapture: watched.output,
       probeQuota: options.childQuotaProbe,
     });
-    const { suspicion } = bundle.child_status;
-    const preview = bundle.parent_mail_preview.hook_context_block;
-    checks.push(
-      check(
-        "child_bundle",
-        suspicion === "ok" || suspicion === "awaiting_result" ? "pass" : "warn",
-        `suspicion=${suspicion}; result=${bundle.result_message?.body.slice(0, 80) ?? "none"}; ` +
-          `parent_hook_preview=${preview.length} chars`,
-        {
-          hint: preview
-            ? "See evidence.bundle.parent_mail_preview.hook_context_block (same shape as hook drain)."
-            : undefined,
-          evidence: { bundle },
-        },
-      ),
-    );
-    return checks;
+    return [...checks, checkBundle(bundle)];
   } finally {
     agents.close();
   }
@@ -291,13 +330,8 @@ export function buildPassthroughSpawnPrompt(harness: HarnessId): string {
 
 /** An interactive child given its own harness args must still get its prompt, and them. */
 export async function validatePassthrough(
-  paths: HungryPaths,
-  harness: HarnessId,
-  backend: string,
-  childLeaseId: string,
+  { paths, harness, backend, childLeaseId, timeoutMs = 180_000, pollMs = 2_500 }: SmokeChild,
   code: string | undefined,
-  timeoutMs = 180_000,
-  pollMs = 2_500,
 ): Promise<SmokeCheck> {
   const latest = () => withAgentsStore(paths, (agents) => agents.getLatestResultForChild(childLeaseId)?.body);
   const deadline = Date.now() + timeoutMs;
@@ -330,12 +364,8 @@ export function buildHandoffSpawnPrompt(harness: HarnessId, scenario: HandoffCas
  * that has reported its result must be left alone.
  */
 export async function validateHandoff(
-  paths: HungryPaths,
-  harness: HarnessId,
+  { paths, harness, backend, childLeaseId, timeoutMs = 180_000, pollMs = 2_500 }: SmokeChild,
   scenario: HandoffCase,
-  childLeaseId: string,
-  timeoutMs = 180_000,
-  pollMs = 2_500,
 ): Promise<SmokeCheck> {
   const store = new FsStateStore(paths);
   const deadline = Date.now() + timeoutMs;
@@ -348,7 +378,7 @@ export async function validateHandoff(
   const wrote = existsSync(file) && !readFileSync(file, "utf8").startsWith(`# ${FALLBACK_HANDOFF_TITLE}`);
   const reported = withAgentsStore(paths, (agents) => agents.hasResultForChild(childLeaseId));
   const ok = exited && (scenario === "unfinished" ? nudged && wrote : reported && !nudged);
-  return matrixCheck(harness, "hooks_only")(
+  return matrixCheck(harness, backend)(
     `handoff_${scenario}`,
     ok,
     `exited=${exited} sent_back=${nudged} handoff_written=${wrote} result_posted=${reported}`,

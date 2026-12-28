@@ -3,7 +3,7 @@ import type { AccountSpec } from "../types.js";
 import { extractClaudeCredentials, readClaudeCredentialStore } from "./claude-credential-store.js";
 import { ensureClaudeOAuthFresh, oauthNeedsRefresh, resolveClaudeConfigDir } from "./claude-oauth-refresh.js";
 import { missingReading, parseTimestamp, ProbeFailure, runProbe } from "./probe.js";
-import { parseRetryAfterMs } from "./rate-limit.js";
+import { parseRetryAfterMs } from "../state/rate-limit.js";
 import type { CollectedWindowReading, CollectorRunResult, DiscoveredWindowMeta } from "./types.js";
 
 interface ClaudeToken {
@@ -15,7 +15,7 @@ interface ClaudeToken {
 }
 
 function resolveClaudeOAuthToken(account: AccountSpec): ClaudeToken {
-  const envToken = account.env.CLAUDE_CODE_OAUTH_TOKEN ?? process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  const envToken = account.env["CLAUDE_CODE_OAUTH_TOKEN"] ?? process.env["CLAUDE_CODE_OAUTH_TOKEN"];
   const fromEnv = envToken ? extractClaudeCredentials(envToken) : null;
   if (fromEnv?.token) return { ...fromEnv, source: "env:CLAUDE_CODE_OAUTH_TOKEN", fixed: true };
   const configDir = resolveClaudeConfigDir(account, homedir());

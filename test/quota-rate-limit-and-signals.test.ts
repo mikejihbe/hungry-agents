@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, it, mock } from "node:test";
 import { probeAndRecordAccounts } from "../src/collectors/index.js";
-import { computeRateLimitCooldownMs, parseRetryAfterMs } from "../src/collectors/rate-limit.js";
+import { computeRateLimitCooldownMs, parseRetryAfterMs } from "../src/state/rate-limit.js";
 import { evaluateHookEvent } from "../src/scheduler/rollover-engine.js";
 import { accountNeedsRoutingProbeRefresh, probeInBackgroundIfStale } from "../src/scheduler/probe-refresh.js";
 import { detectHarnessQuotaExhaustion, parseQuotaResetFromText } from "../src/scheduler/quota-signal.js";
@@ -36,6 +36,15 @@ describe("Rate-limit header parsing & backoff", () => {
       [{ "retry-after": "0" }, null],
       [{ "retry-after": "0", "anthropic-ratelimit-requests-reset": "2026-12-25T18:15:00Z" }, 900_000],
       [{ "x-ratelimit-reset": String((T0 + 240_000) / 1000) }, 240_000],
+      [{ "ratelimit-reset": String(T0 + 240_000) }, 240_000],
+      [{ "ratelimit-reset": "240" }, 240_000],
+      [{ "Anthropic-RateLimit-Unified-Reset": "2026-12-25T18:04:00Z" }, 240_000],
+      // Unusable or past: on to the next header.
+      [{ "retry-after-ms": "soon", "retry-after": "1.5" }, 5_000],
+      [{ "retry-after": "Fri, 25 Dec 2026 17:00:00 GMT", "ratelimit-reset": "9999999" }, 24 * HOUR],
+      [{ "x-ratelimit-reset": String(T0 - 1), "ratelimit-reset": "60" }, 60_000],
+      [{ "x-ratelimit-reset": String(T0 / 1000 - 1), "ratelimit-reset": "0" }, null],
+      [{ "x-ratelimit-reset": "2026-12-25T17:00:00Z", "ratelimit-reset": "later" }, null],
     ];
     for (const [headers, expected] of cases) {
       assert.equal(parseRetryAfterMs(headers, T0), expected, JSON.stringify(headers));
@@ -66,7 +75,7 @@ describe("Non-destructive HTTP 429 probes, cooldown suppression, & fail-open est
     );
     const account = s.account("claude:personal", { included_only: true });
     account.collector_options.base_url = "https://usage-mock.anthropic.test";
-    account.env.CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-oat01-test-token";
+    account.env["CLAUDE_CODE_OAUTH_TOKEN"] = "sk-ant-oat01-test-token";
     s.save();
     const probe = async (nowMs: number) =>
       (await probeAndRecordAccounts(s.config, s.store, s.paths, account.id, { nowMs })).results[0];
@@ -94,7 +103,7 @@ describe("Non-destructive HTTP 429 probes, cooldown suppression, & fail-open est
       const cooling = t429 + 5 * MINUTE;
       assert.equal(needsRefresh(cooling), false);
       assert.equal(
-        probeInBackgroundIfStale(s.config, s.store, s.paths, lease.lease_id, resolve("dist/cli.mjs"), cooling),
+        probeInBackgroundIfStale(s.config, s.store, lease.lease_id, resolve("dist/cli.mjs"), cooling),
         false,
       );
       assert.equal((await probe(cooling))?.status, "rate_limited");
@@ -159,6 +168,32 @@ describe("Non-destructive HTTP 429 probes, cooldown suppression, & fail-open est
     s.store.recordAccountRateLimit(a.id, { now_ms: rolled });
     const window = s.view(a, rolled).windows.find((w) => w.window_id === "5h")!;
     assert.deepEqual([window.probed_utilization, window.optimistic_delta, window.eligible], [0, 0, true]);
+  });
+
+  it("says why a window may not be used, or that it may", () => {
+    type Reading = Parameters<ReturnType<typeof sandbox>["quota"]>;
+    const rows: [id: string, Parameters<ReturnType<typeof sandbox>["account"]>[1], Reading[1][string] | null, Reading[2], RegExp | null][] = [
+      ["claude:a", {}, [0.1, 100], {}, null],
+      ["claude:a", {}, null, {}, /^no quota snapshot yet — run "hungry-agents probe"$/],
+      ["claude:a", { collector: "manual" }, null, {}, null],
+      ["claude:a", { collector: "manual", included_only: true }, null, {}, /set-quota claude:a 7d <pct>/],
+      ["claude:a", {}, [0, null], { status: "auth_err", error: "expired" }, /^auth error: expired — run "hungry-agents login claude:a"$/],
+      ["claude:a", {}, [0, null], { status: "unreachable" }, /^probe unreachable$/],
+      ["claude:a", {}, [0.1, 100], { ageMs: 11 * MINUTE }, null],
+      ["claude:a", { included_only: true }, [0.1, 100], { ageMs: 11 * MINUTE }, /^stale probe \(11m old; max 10m for included-only\)/],
+      ["claude:a", {}, [0.95, 100], {}, /^window "7d" at 95.0% >= hard limit 92.0%$/],
+      ["claude:a", {}, [0.8, 100], {}, /^window "7d" at 80.0% >= pace corridor 51.4% \(elapsed 40%\)$/],
+      ["claude:a", {}, [0.8, -1], {}, null],
+    ];
+    for (const [id, more, reading, how, why] of rows) {
+      const s = sandbox();
+      const account = s.account(id, more);
+      if (reading) s.quota(id, { "7d": reading }, { now: T0, ...how });
+      const [window] = s.view(account, T0, ["7d"]).windows;
+      const name = JSON.stringify([more, reading, how]);
+      assert.equal(window!.eligible, why === null, `${name}: ${window!.disqualify_reason}`);
+      if (why) assert.match(window!.disqualify_reason!, why, name);
+    }
   });
 
   it("reuses one lease scan across multiple windows on the same account", () => {

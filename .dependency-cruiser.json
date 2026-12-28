@@ -1,0 +1,70 @@
+{
+  "forbidden": [
+    {
+      "name": "no-cycles",
+      "comment": "Move what both files need into a third that imports neither.",
+      "severity": "error",
+      "from": {},
+      "to": { "circular": true }
+    },
+    {
+      "name": "entry-points-are-not-imported",
+      "comment": "An entry point runs when it is loaded. Move the shared code into a module beside it and import that from both.",
+      "severity": "error",
+      "from": { "path": "^src/" },
+      "to": {
+        "path": "^src/(cli/main|launch/session-entry|hooks/(hook-entry|opencode-plugin)|mcp/(mcp|proxy)-entry|smoke/mcp-probe|orchestration/terminal-backends/rex-launch)[.]ts$"
+      }
+    },
+    {
+      "name": "leaves-import-only-leaves",
+      "comment": "A leaf knows nothing of accounts on disk or running sessions. Pass the value in, or move the function up to the layer that has it.",
+      "severity": "error",
+      "from": { "path": "^src/((types|paths|jsonl)[.]ts$|(harness|git|project)/)" },
+      "to": { "path": "^src/", "pathNot": "^src/((types|paths|jsonl)[.]ts$|(harness|git|project)/)" }
+    },
+    {
+      "name": "stores-import-only-stores-and-leaves",
+      "comment": "Stores read and write what is on disk. Decide what to write in the caller, and move a helper that a store needs down to a leaf.",
+      "severity": "error",
+      "from": { "path": "^src/(state|config|pricing)/" },
+      "to": { "path": "^src/", "pathNot": "^src/((types|paths|jsonl)[.]ts$|(harness|git|project|state|config|pricing)/)" }
+    },
+    {
+      "name": "policy-does-not-import-sessions",
+      "comment": "Quota policy decides and returns the decision; launch, hooks or the CLI act on it. Take what policy needs as an argument, or move the helper down.",
+      "severity": "error",
+      "from": { "path": "^src/(collectors|overage|scheduler|handoff)/" },
+      "to": {
+        "path": "^src/",
+        "pathNot": "^src/((types|paths|jsonl)[.]ts$|(harness|git|project|state|config|pricing|collectors|overage|scheduler|handoff)/)"
+      }
+    },
+    {
+      "name": "only-cli-imports-cli",
+      "comment": "The CLI parses arguments and prints. Return data and let the command render it, or move the logic out of src/cli so that both can import it.",
+      "severity": "error",
+      "from": { "path": "^src/", "pathNot": "^src/cli/" },
+      "to": { "path": "^src/cli/" }
+    },
+    {
+      "name": "only-commands-import-smoke",
+      "comment": "Smoke checks the product; the product does not depend on its checks. Move what the product needs out of src/smoke and let smoke import it.",
+      "severity": "error",
+      "from": { "path": "^src/", "pathNot": "^src/(smoke|cli/commands)/" },
+      "to": { "path": "^src/smoke/" }
+    },
+    {
+      "name": "src-does-not-import-test",
+      "comment": "Tests are not shipped. Move the helper into src if the product needs it.",
+      "severity": "error",
+      "from": { "path": "^src/" },
+      "to": { "path": "^test/" }
+    }
+  ],
+  "options": {
+    "tsPreCompilationDeps": true,
+    "tsConfig": { "fileName": "tsconfig.json" },
+    "doNotFollow": { "path": "node_modules" }
+  }
+}

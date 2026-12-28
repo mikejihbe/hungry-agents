@@ -4,17 +4,18 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { runDoctor } from "../cli/doctor.js";
+import { runDoctor } from "./doctor.js";
 import { createEmptyConfig, loadConfig } from "../config/schema.js";
-import { CANARY_ENV, SMOKE_DRAIN_ENV } from "../hooks/canary.js";
+import { CANARY_ENV } from "../hooks/canary.js";
 import { closeChild } from "../orchestration/close.js";
-import { runSpawn } from "../orchestration/spawn.js";
+import { runSpawn, type SpawnResult } from "../orchestration/spawn.js";
 import { listTerminalBackends, resolveSpawnTerminalBackend } from "../orchestration/terminal-backends/registry.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { HUNGRY_AGY_HOOK_SET_ID, resolveAgyHooksJsonPath, resolveAgyMcpConfigPath } from "../launch/agy-hooks.js";
 import { harnessArtifactPaths, readJsonObject, resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import { prepareSessionLaunchConfig } from "../launch/profile-setup.js";
-import { findBinary } from "../launch/find-binary.js";
+import { findBinary } from "../harness/find-binary.js";
+import { SMOKE_DRAIN_ENV } from "../scheduler/rollover-engine.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   type AccountSpec,
@@ -24,7 +25,6 @@ import {
   type HarnessId,
   type HungryConfig,
 } from "../types.js";
-import type { ChildIntrospectionBundle } from "./child-introspect.js";
 import { checkMcpRendering, startMcpProbe } from "./mcp.js";
 import { modelListChecks, modelTurnChecks } from "./models.js";
 import {
@@ -37,7 +37,7 @@ import {
   validatePassthrough,
   validatePostSpawn,
 } from "./post-spawn-validate.js";
-import { checksAbout, errorText, type SmokeCheck, type SmokeReport, type SmokeRunOptions } from "./types.js";
+import { checksAbout, errorText, type ChildIntrospectionBundle, type SmokeCheck, type SmokeReport, type SmokeRunOptions } from "./types.js";
 
 const globalCheck = checksAbout("global");
 
@@ -124,7 +124,7 @@ async function harnessChecks(harness: HarnessId, config: HungryConfig, paths: Hu
       // Read-only: a session launch installs these; a smoke check must not.
       const hooks = resolveAgyHooksJsonPath();
       const mcp = resolveAgyMcpConfigPath();
-      const servers = readJsonObject(mcp).mcpServers as Record<string, unknown> | undefined;
+      const servers = readJsonObject(mcp)["mcpServers"] as Record<string, unknown> | undefined;
       return [
         account,
         check("artifacts:session_settings", existsSync(settings) ? "pass" : "warn", settings),
@@ -201,7 +201,7 @@ function backendChecks(paths: HungryPaths, backends: string[], live: boolean): S
       { hint: BACKEND_HINTS[id] },
     );
     if (!live || id !== "rex") return [available];
-    const resolved = resolveSpawnTerminalBackend(paths, id);
+    const resolved = resolveSpawnTerminalBackend(id);
     return [
       available,
       check("resolve", resolved === id ? "pass" : "warn", `resolveSpawnTerminalBackend → ${resolved}`),
@@ -222,12 +222,79 @@ async function withEnv<T>(values: Record<string, string>, run: () => Promise<T>)
   }
 }
 
-/** Starts one real child and, when asked, checks that it did its job. */
+/** One harness on one backend, and the session its children are started from. */
+interface SmokeTarget {
+  paths: HungryPaths;
+  harness: HarnessId;
+  backend: string;
+  parentLeaseId: string;
+  options: SmokeRunOptions;
+  started: string[];
+}
+
+/** Starts a real child of the target's parent, with this environment on top of ours. */
+async function spawnFor(
+  { paths, harness, backend, parentLeaseId, options, started }: SmokeTarget,
+  env: Record<string, string>,
+  request: { prompt: string; interactive?: boolean; extraArgs?: string[] },
+) {
+  const base = {
+    tier: (options.tier ?? "medium") as CapabilityTier,
+    cli: harness,
+    parent_lease_id: parentLeaseId,
+    terminal_backend: backend,
+    detach: true,
+  };
+  const spawned = await withEnv({ HUNGRY_AGENTS_LEASE_ID: parentLeaseId, ...env }, () =>
+    runSpawn({ ...base, ...request }, paths),
+  );
+  if (spawned.ok && spawned.child_lease_id) started.push(spawned.child_lease_id);
+  return spawned;
+}
+
+/** Checks everything a parent relies on, each with a child of its own where one is needed. */
+async function* validateTarget(
+  target: SmokeTarget,
+  spawned: SpawnResult,
+  canary: string,
+  mcp: ReturnType<typeof startMcpProbe> | null,
+): AsyncGenerator<SmokeCheck> {
+  const { paths, harness, backend, parentLeaseId, options } = target;
+  const patience = { timeoutMs: options.spawnTimeoutMs, pollMs: options.spawnPollMs };
+  yield* await validatePostSpawn(paths, {
+    harness,
+    backend,
+    parentLeaseId,
+    spawn: spawned,
+    childQuotaProbe: options.childQuotaProbe,
+    canary,
+    ...patience,
+  });
+  if (mcp && spawned.ok) yield mcp.check(harness, backend);
+
+  const childOf = ({ child_lease_id }: SpawnResult) => ({ paths, harness, backend, childLeaseId: child_lease_id ?? "", ...patience });
+  // Args after `--` only reach an interactive child, and rex is the backend here that has one.
+  const extra = backend === "rex" ? passthroughCase(harness, canary, process.cwd()) : null;
+  if (extra) {
+    const request = { prompt: buildPassthroughSpawnPrompt(harness), interactive: true, extraArgs: extra.args };
+    yield validatePassthrough(childOf(await spawnFor(target, { [CANARY_ENV]: canary }, request)), extra.code);
+  }
+  if (backend !== "hooks_only" || harness === "cursor") return;
+  for (const scenario of HANDOFF_CASES) {
+    const request = { prompt: buildHandoffSpawnPrompt(harness, scenario) };
+    const child = await spawnFor(target, { [CANARY_ENV]: canary, [SMOKE_DRAIN_ENV]: "1" }, request);
+    yield validateHandoff(childOf(child), scenario);
+  }
+}
+
 /** Ends the children that were checked: an interactive CLI stays at its prompt after it reports. */
-async function closeChildren(paths: HungryPaths, parentLeaseId: string, ids: string[]): Promise<string[]> {
+async function closeChildren(target: SmokeTarget, checks: SmokeCheck[]): Promise<SmokeCheck[]> {
+  // Without validation nothing has waited for them, so closing would cut them off.
+  const { paths, harness, backend, parentLeaseId, options, started } = target;
+  if (!options.validateSpawn || (options.keepFailed && checks.some((c) => c.severity === "fail"))) return [];
   const store = new FsStateStore(paths);
   const left: string[] = [];
-  for (const id of ids) {
+  for (const id of started) {
     try {
       const { ok } = await closeChild(store, paths, { child_lease_id: id, actor_lease_id: parentLeaseId, force: true });
       if (!ok) left.push(`${id}: still running`);
@@ -235,83 +302,27 @@ async function closeChildren(paths: HungryPaths, parentLeaseId: string, ids: str
       left.push(`${id}: ${errorText(err)}`);
     }
   }
-  return left;
+  return left.length ? [checksAbout(`live_spawn:${harness}`, { harness, backend })(`${backend}:close`, "warn", left.join("; "))] : [];
 }
 
-async function spawnAndCheck(
-  paths: HungryPaths,
-  harness: HarnessId,
-  backend: string,
-  parentLeaseId: string,
-  options: SmokeRunOptions,
-): Promise<SmokeCheck[]> {
+/** Starts one real child and, when asked, checks that it did its job. */
+async function spawnAndCheck(target: SmokeTarget): Promise<SmokeCheck[]> {
+  const { paths, harness, backend, options } = target;
   const check = checksAbout(`live_spawn:${harness}`, { harness, backend });
   const canary = randomBytes(3).toString("hex");
   // Cursor gets no shared servers, so there is nothing to look for.
   const mcp = options.validateSpawn && harness !== "cursor" ? startMcpProbe(paths) : null;
   const checks: SmokeCheck[] = [];
-  const started: string[] = [];
-  const start = async (env: Record<string, string>, request: Parameters<typeof runSpawn>[0]) => {
-    const spawned = await withEnv(env, () => runSpawn(request, paths));
-    if (spawned.ok && spawned.child_lease_id) started.push(spawned.child_lease_id);
-    return spawned;
-  };
   try {
-    const childEnv = {
-      HUNGRY_AGENTS_LEASE_ID: parentLeaseId,
-      ...(options.validateSpawn ? { [CANARY_ENV]: canary } : {}),
-    };
-    const request = {
-      tier: (options.tier ?? "medium") as CapabilityTier,
-      cli: harness,
-      parent_lease_id: parentLeaseId,
-      terminal_backend: backend,
-      detach: true,
-    };
-    const prompt = buildMatrixSpawnPrompt(harness, backend);
-    const spawned = await start(childEnv, { ...request, prompt });
+    const env: Record<string, string> = options.validateSpawn ? { [CANARY_ENV]: canary } : {};
+    const spawned = await spawnFor(target, env, { prompt: buildMatrixSpawnPrompt(harness, backend) });
     const { ok, child_lease_id, spawn_id, terminal_backend } = spawned;
-    checks.push(
-      check(
-        backend,
-        ok,
-        ok
-          ? `child_lease=${child_lease_id?.slice(0, 8)}… backend=${terminal_backend}`
-          : `spawn failed backend=${terminal_backend}`,
-        { evidence: { child_lease_id, spawn_id, terminal_backend } },
-      ),
-    );
+    const detail = ok
+      ? `child_lease=${child_lease_id?.slice(0, 8)}… backend=${terminal_backend}`
+      : `spawn failed backend=${terminal_backend}`;
+    checks.push(check(backend, ok, detail, { evidence: { child_lease_id, spawn_id, terminal_backend } }));
     if (options.validateSpawn) {
-      checks.push(
-        ...(await validatePostSpawn(paths, {
-          harness,
-          backend,
-          parentLeaseId,
-          spawn: spawned,
-          timeoutMs: options.spawnTimeoutMs,
-          pollMs: options.spawnPollMs,
-          childQuotaProbe: options.childQuotaProbe,
-          canary,
-        })),
-      );
-      if (mcp && ok) checks.push(await mcp.check(harness, backend));
-    }
-    // Args after `--` only reach an interactive child, and rex is the backend here that has one.
-    const extra = passthroughCase(harness, canary, process.cwd());
-    if (options.validateSpawn && backend === "rex" && extra) {
-      const child = await start(childEnv, { ...request, prompt: buildPassthroughSpawnPrompt(harness), interactive: true, extraArgs: extra.args });
-      const id = child.child_lease_id ?? "";
-      const { spawnTimeoutMs, spawnPollMs } = options;
-      checks.push(await validatePassthrough(paths, harness, backend, id, extra.code, spawnTimeoutMs, spawnPollMs));
-    }
-    if (options.validateSpawn && backend === "hooks_only" && harness !== "cursor") {
-      const { spawnTimeoutMs, spawnPollMs } = options;
-      for (const scenario of HANDOFF_CASES) {
-        const prompt = buildHandoffSpawnPrompt(harness, scenario);
-        const child = await start({ ...childEnv, [SMOKE_DRAIN_ENV]: "1" }, { ...request, prompt });
-        const id = child.child_lease_id ?? "";
-        checks.push(await validateHandoff(paths, harness, scenario, id, spawnTimeoutMs, spawnPollMs));
-      }
+      for await (const found of validateTarget(target, spawned, canary, mcp)) checks.push(found);
     }
   } catch (err) {
     const hint = String(err).includes("EPERM") ? "Sandbox blocked config — run smoke unsandboxed." : undefined;
@@ -319,22 +330,15 @@ async function spawnAndCheck(
   } finally {
     mcp?.stop();
   }
-  // Without validation nothing has waited for them, so closing would cut them off.
-  const keep = options.keepFailed && checks.some((c) => c.severity === "fail");
-  if (options.validateSpawn && !keep) {
-    const left = await closeChildren(paths, parentLeaseId, started);
-    if (left.length) checks.push(check(`${backend}:close`, "warn", left.join("; ")));
-  }
+  checks.push(...(await closeChildren(target, checks)));
   return checks;
 }
 
 async function liveSpawnChecks(
   paths: HungryPaths,
   config: HungryConfig,
-  harnesses: HarnessId[],
-  backends: string[],
   parentLeaseId: string | undefined,
-  options: SmokeRunOptions,
+  options: SmokeRunOptions & { harnesses: HarnessId[]; backends: string[] },
 ): Promise<SmokeCheck[]> {
   const parentCheck = checksAbout("live_spawn");
   if (!parentLeaseId) {
@@ -352,7 +356,7 @@ async function liveSpawnChecks(
     ];
   }
   const checks: SmokeCheck[] = [];
-  for (const harness of harnesses) {
+  for (const harness of options.harnesses) {
     const check = checksAbout(`live_spawn:${harness}`, { harness });
     if (!accountFor(config, harness)) {
       // Cursor is not a required target; a silent skip elsewhere reads as covered.
@@ -364,7 +368,7 @@ async function liveSpawnChecks(
     if (harness !== "opencode" && !findBinary(HARNESS_BINARY_NAMES[harness])) {
       checks.push(check("binary", "warn", "Upstream binary not on PATH"));
     }
-    for (const backend of backends) {
+    for (const backend of options.backends) {
       const skip = checksAbout(`live_spawn:${harness}`, { harness, backend });
       const listed = listTerminalBackends(paths).find((b) => b.id === backend);
       if (listed && !listed.available) {
@@ -376,7 +380,7 @@ async function liveSpawnChecks(
           }),
         );
       } else {
-        checks.push(...(await spawnAndCheck(paths, harness, backend, parentLeaseId, options)));
+        checks.push(...(await spawnAndCheck({ paths, harness, backend, parentLeaseId, options, started: [] })));
       }
     }
   }
@@ -421,6 +425,30 @@ function buildAgentFeedback(checks: SmokeCheck[], children: ChildIntrospectionBu
   ].join("\n");
 }
 
+/** What can be learned from the installed CLIs without starting a session. */
+async function liveChecks(
+  paths: HungryPaths,
+  config: HungryConfig,
+  harnesses: HarnessId[],
+  parentLeaseId: string | undefined,
+): Promise<SmokeCheck[]> {
+  const hooks = parentLeaseId
+    ? harnesses.flatMap((harness) => {
+        const account = accountFor(config, harness);
+        return account && harness !== "cursor" ? [sessionStartHookCheck(account, paths, parentLeaseId)] : [];
+      })
+    : [
+        checksAbout("live")(
+          "parent_lease",
+          "warn",
+          "No HUNGRY_AGENTS_LEASE_ID — skipped live hook subprocess probes",
+          { hint: "Start a session with `hungry-agents open` or pass --parent-lease for hook smoke." },
+        ),
+      ];
+  const accounts = config.accounts.filter((a) => a.enabled && harnesses.includes(a.cli));
+  return [...hooks, ...(await Promise.all(accounts.map((a) => modelListChecks(a, paths)))).flat()];
+}
+
 export async function runSmoke(
   paths: HungryPaths = resolveHungryPaths(),
   options: SmokeRunOptions = {},
@@ -429,7 +457,7 @@ export async function runSmoke(
   const live = options.live === true;
   const config = readableConfig(paths);
   const bundles = resolveDistBundlePaths();
-  const parentLeaseId = options.parentLeaseId?.trim() || process.env.HUNGRY_AGENTS_LEASE_ID?.trim();
+  const parentLeaseId = options.parentLeaseId?.trim() || process.env["HUNGRY_AGENTS_LEASE_ID"]?.trim();
 
   const checks = [
     skillLinkCheck(),
@@ -442,35 +470,17 @@ export async function runSmoke(
     ...checkMcpRendering(harnesses),
     ...backendChecks(paths, backends, live),
   ];
-  if (live && parentLeaseId) {
-    for (const harness of harnesses) {
-      const account = accountFor(config, harness);
-      if (account && harness !== "cursor") checks.push(sessionStartHookCheck(account, paths, parentLeaseId));
-    }
-  } else if (live) {
-    checks.push(
-      checksAbout("live")(
-        "parent_lease",
-        "warn",
-        "No HUNGRY_AGENTS_LEASE_ID — skipped live hook subprocess probes",
-        { hint: "Start a session with `hungry-agents open` or pass --parent-lease for hook smoke." },
-      ),
-    );
-  }
-  if (live) {
-    const accounts = config.accounts.filter((a) => a.enabled && harnesses.includes(a.cli));
-    checks.push(...(await Promise.all(accounts.map((a) => modelListChecks(a, paths)))).flat());
-  }
+  if (live) checks.push(...(await liveChecks(paths, config, harnesses, parentLeaseId)));
   if (options.liveSpawn) {
     // One harness at a time: starting every CLI at once is slow enough to time some out.
     for (const harness of harnesses) {
       const account = accountFor(config, harness);
       if (account) checks.push(...(await modelTurnChecks(account)));
     }
-    checks.push(...(await liveSpawnChecks(paths, config, harnesses, backends, parentLeaseId, options)));
+    checks.push(...(await liveSpawnChecks(paths, config, parentLeaseId, { ...options, harnesses, backends })));
   }
 
-  const children = checks.flatMap((c) => (c.evidence?.bundle as ChildIntrospectionBundle | undefined) ?? []);
+  const children = checks.flatMap((c) => (c.evidence?.["bundle"] as ChildIntrospectionBundle | undefined) ?? []);
   const report: SmokeReport = {
     ok: !checks.some((c) => c.severity === "fail" || (options.strict && c.severity === "warn")),
     mode: options.liveSpawn ? "live_spawn" : live ? "live" : "offline",

@@ -51,7 +51,7 @@ export function writeExplicitHandoff(params: {
   lease: LeaseRecord;
   summaryMarkdown: string;
   /** Move the session when this turn ends, even below the drain watermark. */
-  move?: boolean;
+  move?: boolean | undefined;
   nowMs?: number;
 }): { handoffPath: string; next: string } {
   const { store, lease, move, nowMs = Date.now() } = params;

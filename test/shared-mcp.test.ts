@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { parseMcpAdd } from "../src/mcp/add-args.js";
+import { type McpAddArgs, parseMcpAdd } from "../src/mcp/add-args.js";
 import { mcpStatus, mcpWarnings } from "../src/mcp/inspect.js";
 import { checkMcpRendering } from "../src/smoke/mcp.js";
 import { parse } from "smol-toml";
@@ -46,7 +46,7 @@ test("every harness gets the shared servers at launch", () => {
   if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
 
   const grok = launch(s, "grok");
-  const toml = readFileSync(join(grok.env.GROK_HOME!, "config.toml"), "utf8");
+  const toml = readFileSync(join(grok.env["GROK_HOME"]!, "config.toml"), "utf8");
   assert.match(toml, /\[mcp_servers\.web\]\nurl = "https:\/\/example\.invalid\/mcp"/);
   assert.match(toml, /\[mcp_servers\.local\.env\]\nK = "v"/);
 
@@ -55,7 +55,7 @@ test("every harness gets the shared servers at launch", () => {
   assert.deepEqual(Object.keys(agy.mcpServers).sort(), ["hungry-agents", "local", "web"]);
   assert.equal(agy.mcpServers.web.serverUrl, servers.web.url);
 
-  const oc = JSON.parse(launch(s, "opencode").env.OPENCODE_CONFIG_CONTENT!);
+  const oc = JSON.parse(launch(s, "opencode").env["OPENCODE_CONFIG_CONTENT"]!);
   assert.deepEqual(oc.mcp.servers.local.command, ["npx", "-y", "thing"]);
 });
 
@@ -113,6 +113,34 @@ test("accepts a harness's own add syntax", () => {
   assert.throws(() => parseMcpAdd(["only-a-name"]), /No URL or command[\s\S]*Examples/);
 });
 
+test("reads every add flag, and says what is wrong with a bad one", () => {
+  const url = "https://example.invalid/mcp";
+  const accepted: [argv: string[], Partial<McpAddArgs>][] = [
+    [["a", `--url=${url}`, "--force", "--dry-run", "--global"], { server: { url }, force: true, dryRun: true }],
+    [["a", url, "-t", "sse"], { server: { url, transport: "sse" } }],
+    [["a", url, "-H", "K=v", "--header", "Host: h:1", "-e", "A=1"], { server: { url, headers: { K: "v", Host: "h:1" } } }],
+    [["a", "npx", "-H", "K: v", "--", "-y"], { server: { command: "npx", args: ["-y"] } }],
+    [["a", url, "--tags", "work, Home"], { server: { url }, tags: ["home", "work"] }],
+    [["a", url, "--tags", "none"], { server: { url }, tags: [] }],
+  ];
+  for (const [argv, expected] of accepted) {
+    assert.deepEqual(parseMcpAdd(argv), { name: "a", force: false, dryRun: false, ...expected }, argv.join(" "));
+  }
+  for (const [argv, why] of [
+    [[], /No server name/],
+    [["a", "--url"], /--url needs a value/],
+    [["a", url, "--header", "nothing"], /takes "Name: value"/],
+    [["a", "npx", "--env", "A"], /takes KEY=value/],
+    [["a", url, "--bogus"], /Unknown option --bogus/],
+    [["a", url, "-t", "carrier-pigeon"], /Unknown transport "carrier-pigeon"/],
+    [["a b", url], /may only use letters/],
+    [["hungry-agents", url], /reserved/],
+    [["a", "npx", "--url", url], /not both/],
+  ] as const) {
+    assert.throws(() => parseMcpAdd([...argv]), why, argv.join(" "));
+  }
+});
+
 test("mcp command is repeatable and hides secrets", () => {
   const s = sandbox();
   const run = (...args: string[]) => s.cli("mcp", ...args);
@@ -137,7 +165,7 @@ test("tags decide which accounts get a server", () => {
 test("remote servers go through the proxy, with a sign-in kept per scope", () => {
   const s = sandbox();
   saveSharedMcp(s.paths, { linear: { url: "https://a.invalid", auth: "oauth" }, "crm@work": { url: "https://c.invalid" } });
-  const content = JSON.parse(launch(s, "opencode").env.OPENCODE_CONFIG_CONTENT!);
+  const content = JSON.parse(launch(s, "opencode").env["OPENCODE_CONFIG_CONTENT"]!);
   assert.deepEqual(Object.keys(content.mcp.servers), ["linear"]);
   const linear = content.mcp.servers.linear;
   assert.deepEqual(linear.command.slice(2), ["mcp-proxy", "serve", "https://a.invalid"]);
@@ -207,7 +235,7 @@ test("the smoke probe answers like an MCP server, and every harness config rende
   assert.match(out, /smoke_probe/);
   assert.match(readFileSync(log, "utf8"), /tools\/list/);
   assert.deepEqual(
-    checkMcpRendering(["claude", "agy", "grok", "opencode"]).map((c) => c.severity),
-    ["pass", "pass", "pass", "pass"],
+    checkMcpRendering(["claude", "agy", "grok", "opencode", "codex"]).map((c) => c.severity),
+    ["pass", "pass", "pass", "pass", "pass"],
   );
 });

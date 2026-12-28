@@ -7,8 +7,6 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { dirname, join } from "node:path";
 import { parse, stringify } from "smol-toml";
 import type { HungryPaths } from "../paths.js";
-import { currentRunner } from "../launch/harness-artifacts.js";
-import { authDirFor, serversFor, sharedEntries } from "./registry.js";
 
 export interface SharedMcpServer {
   url?: string;
@@ -48,41 +46,13 @@ export function readJson(file: string): Record<string, unknown> {
   }
 }
 
+export function readServers(file: string): SharedMcpServers {
+  return (readJson(file)["mcpServers"] ?? {}) as SharedMcpServers;
+}
+
 export function loadSharedMcp(paths: HungryPaths): SharedMcpServers {
-  return (readJson(sharedMcpPath(paths)).mcpServers ?? {}) as SharedMcpServers;
+  return readServers(sharedMcpPath(paths));
 }
-
-/** Servers for one launch: the shared ones, plus the probe a smoke run adds. */
-export function launchMcp(
-  paths: HungryPaths,
-  env: NodeJS.ProcessEnv = process.env,
-  accountTags: string[] = [],
-): SharedMcpServers {
-  const extra = env[MCP_EXTRA_ENV];
-  const shared = loadSharedMcp(paths);
-  const mine = serversFor(shared, accountTags);
-  const scopes = new Map(sharedEntries(shared).map((e) => [e.server, e.tags]));
-  const runner = currentRunner(paths.dataDir);
-  return {
-    ...Object.fromEntries(
-      Object.entries(mine).map(([name, s]) => {
-        // Remote servers go through our proxy, so one sign-in serves every agent.
-        if (!s.url || s.headers || s.transport === "sse" || s.auth === "none") return [name, s];
-        return [
-          name,
-          {
-            command: process.execPath,
-            args: [runner.file, "mcp-proxy", "serve", s.url],
-            env: { HUNGRY_AGENTS_MCP_AUTH_DIR: authDirFor(paths, scopes.get(s) ?? []) },
-          } satisfies SharedMcpServer,
-        ];
-      }),
-    ),
-    ...(extra ? ((readJson(extra).mcpServers ?? {}) as SharedMcpServers) : {}),
-  };
-}
-
-export const MCP_EXTRA_ENV = "HUNGRY_AGENTS_MCP_EXTRA";
 
 export const agyManagedPath = (paths: HungryPaths): string =>
   join(paths.stateDir, "agy-shared-mcp.json");
@@ -128,7 +98,7 @@ export function openCodeConfigContent(
       return existing;
     }
   }
-  const mcp = (config.mcp ?? {}) as { servers?: Record<string, unknown> };
+  const mcp = (config["mcp"] ?? {}) as { servers?: Record<string, unknown> };
   const added = mapServers(servers, (s) =>
     s.url
       ? { type: "remote", url: s.url, headers: s.headers }
@@ -162,7 +132,7 @@ export function withoutGrokMcp(toml: string, grokHome: string): string {
   const written = new Set(existsSync(record) ? (JSON.parse(readFileSync(record, "utf8")) as string[]) : []);
   // Only we set the sign-in folder, which finds entries stranded before there was a record.
   const ours = Object.entries(config.mcp_servers ?? {}).filter(
-    ([name, s]) => written.has(name) || s.env?.HUNGRY_AGENTS_MCP_AUTH_DIR,
+    ([name, s]) => written.has(name) || s.env?.["HUNGRY_AGENTS_MCP_AUTH_DIR"],
   );
   if (ours.length === 0) return rest;
   for (const [name] of ours) delete config.mcp_servers![name];
@@ -230,7 +200,7 @@ export function syncAgyMcp(servers: SharedMcpServers, mcpFile: string, managedFi
   } catch {
     return;
   }
-  const current = { ...(root.mcpServers as Record<string, unknown> | undefined) };
+  const current = { ...(root["mcpServers"] as Record<string, unknown> | undefined) };
   for (const name of managed) delete current[name];
   Object.assign(current, originals);
   const added = mapServers(servers, (s) =>

@@ -36,7 +36,7 @@ describe("Cursor", () => {
       spendLimitUsage: { limitType: "team" },
     });
     const res = await collectCursorQuota(signedIn(), Date.now(), (url, init) => {
-      requests.push([url, init.headers.Authorization]);
+      requests.push([url, init.headers["Authorization"]]);
       return answer();
     });
     assert.deepEqual([res.ok, res.status], [true, "ok"]);

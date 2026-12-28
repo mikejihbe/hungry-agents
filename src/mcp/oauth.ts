@@ -18,7 +18,7 @@ const LOCK_STALE_MS = 30_000;
 interface Saved {
   client?: OAuthClientInformationMixed;
   tokens?: OAuthTokens;
-  expires_at_ms?: number;
+  expires_at_ms?: number | undefined;
   redirect_uri?: string;
 }
 
@@ -111,7 +111,7 @@ export class SharedOAuth implements OAuthClientProvider {
   }
 
   /** Refreshes ahead of expiry, once across all processes. */
-  async refreshIfExpiring(fetchFn?: typeof fetch): Promise<void> {
+  async refreshIfExpiring(): Promise<void> {
     if (!this.expiring()) return;
     const lock = `${this.file}.lock`;
     for (;;) {
@@ -129,7 +129,7 @@ export class SharedOAuth implements OAuthClientProvider {
     }
     try {
       // Another process may have refreshed while we waited.
-      if (this.expiring()) await auth(this, { serverUrl: this.serverUrl, fetchFn });
+      if (this.expiring()) await auth(this, { serverUrl: this.serverUrl });
     } finally {
       rmSync(lock, { recursive: true, force: true });
     }

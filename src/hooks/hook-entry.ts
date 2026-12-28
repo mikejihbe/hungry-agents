@@ -5,6 +5,8 @@ import { captureNativeAdd, nativeMcpAdd } from "../mcp/capture.js";
 import { resolveHungryPaths } from "../paths.js";
 import { probeInBackgroundIfStale } from "../scheduler/probe-refresh.js";
 import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
+import type { HookVerdict } from "../scheduler/rollover-types.js";
+import { isQuotaSpent } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   applyHookIo,
@@ -40,6 +42,12 @@ async function watchMail(leaseId: string): Promise<never> {
   }
 }
 
+/** Nothing can wake an idle codex, so its turn stays open until a child reports. */
+async function holdTurnOpen(verdict: HookVerdict, session: Parameters<typeof watchForChildMail>[0]): Promise<void> {
+  if (verdict.continueWith || isQuotaSpent(verdict.leaseState)) return;
+  verdict.continueWith = await watchForChildMail(session);
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: { harness: { type: "string" }, event: { type: "string" } },
@@ -47,7 +55,7 @@ async function main(): Promise<void> {
   });
   const harness = String(values.harness ?? "claude") as HookHarness;
   const explicitEvent = typeof values.event === "string" ? values.event : undefined;
-  const leaseId = process.env.HUNGRY_AGENTS_LEASE_ID;
+  const leaseId = process.env["HUNGRY_AGENTS_LEASE_ID"];
   if (!leaseId) return applyHookIo(renderNoLeaseOutcome(harness, explicitEvent));
 
   const receipt = (stdin: string, reply: string, tool?: string): void =>
@@ -81,15 +89,11 @@ async function main(): Promise<void> {
     if (harness === "codex" && input.event === "StopFailure" && !input.failureError) return process.exit(0);
     const verdict = runManagedHookPipeline({ leaseId, input, paths, store, harness });
     try {
-      probeInBackgroundIfStale(loadConfig(paths), store, paths, leaseId, resolveDistBundlePaths().cliMjs);
+      probeInBackgroundIfStale(loadConfig(paths), store, leaseId, resolveDistBundlePaths().cliMjs);
     } catch {
       // A failed refresh must never change the quota verdict.
     }
-    // Nothing can wake an idle codex, so its turn stays open until a child reports.
-    const spent = verdict.leaseState === "ROLLING_OVER" || verdict.leaseState === "WRAPPING_UP";
-    if (harness === "codex" && input.event === "Stop" && !verdict.continueWith && !spent) {
-      verdict.continueWith = await watchForChildMail({ leaseId, store, paths });
-    }
+    if (harness === "codex" && input.event === "Stop") await holdTurnOpen(verdict, { leaseId, store, paths });
     const outcome = renderHookOutcome(harness, input, verdict);
     receipt(stdin, outcome.stdout, input.toolName);
     applyHookIo(outcome);

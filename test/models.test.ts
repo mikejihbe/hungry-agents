@@ -62,7 +62,7 @@ describe("an account's model", () => {
     };
     const refresh = (script: string) => {
       s.fakeCli("grok", `#!/bin/sh\n${script}\n`);
-      return withEnv({ PATH: s.env.PATH! }, () => refreshModelLists([account], s.paths));
+      return withEnv({ PATH: s.env["PATH"]! }, () => refreshModelLists([account], s.paths));
     };
     expire();
     await refresh(`cat <<'EOF'\n${GROK_LIST("grok-5.1", "grok-4.7")}EOF`);
@@ -119,7 +119,7 @@ it("smoke fails a tier whose model is gone and warns about one we have not seen"
   const account = s.account("grok:work");
   account.models.low!.model = "composer-2.5";
   s.fakeCli("grok", `#!/bin/sh\ncat <<'EOF'\n${GROK_LIST("grok-9.9", "grok-4.7")}EOF\n`);
-  const checks = await withEnv({ PATH: s.env.PATH! }, () => modelListChecks(account, s.paths));
+  const checks = await withEnv({ PATH: s.env["PATH"]! }, () => modelListChecks(account, s.paths));
   const found = Object.fromEntries(checks.map((c) => [c.id.split(":").pop(), `${c.severity} ${c.detail}`]));
   assert.deepEqual(found, {
     max: "pass grok-* → grok-9.9",

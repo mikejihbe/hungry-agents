@@ -23,11 +23,11 @@ export function findBinary(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): string | null {
-  const searchDirs = (env.PATH ?? "").split(delimiter).filter(Boolean);
+  const searchDirs = (env["PATH"] ?? "").split(delimiter).filter(Boolean);
 
   const extensions =
     platform === "win32"
-      ? (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
+      ? (env["PATHEXT"] ?? ".COM;.EXE;.BAT;.CMD")
           .split(";")
           .filter(Boolean)
       : [""];

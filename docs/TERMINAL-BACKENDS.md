@@ -18,7 +18,7 @@ Default backend id: **`hooks_only`** — you launch the child yourself (`open`, 
 
 ## Optional add-ons
 
-`cmux` and `orca` remain stubs. **`rex`** has an in-tree implementation (see table below). Other ids can still be registered via `registerTerminalBackend()` from optional packages.
+`cmux` and `orca` remain stubs. **`rex`** has an in-tree implementation (see table below).
 
 | Id | Host | Notes |
 |----|------|-------|
@@ -40,15 +40,6 @@ See `src/orchestration/terminal-backends/types.ts`:
 - **`available(paths)`** — doctor / spawn checks
 - **`deliverNudge(paths, handle, { body, submit })`** — must fail closed with `{ delivered: false, detail }` when not installed
 - **`handle_json`** — stored in `spawns.backend_handle_json`; core HA never parses vendor-specific fields except for status display
-
-Register at process start (future optional package):
-
-```typescript
-import { registerTerminalBackend } from "hungry-agents/orchestration/terminal-backends/registry";
-registerTerminalBackend(myRexBackend);
-```
-
-(Export path may change; add-ons are not wired in npm yet.)
 
 ## Built-in `internal` flow
 

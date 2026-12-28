@@ -19,7 +19,7 @@ interface ContextEvent extends SessionEvent {
 type Hook<E> = (name: string, callback: (event: E) => Promise<void>) => Promise<unknown>;
 
 /** The parts of OpenCode's plugin context used here. */
-export interface OpenCodeContext {
+interface OpenCodeContext {
   tool: { hook: Hook<ToolEvent> };
   session: {
     hook: Hook<ContextEvent>;
@@ -36,7 +36,7 @@ interface HookReply {
   allow: boolean;
   reason?: string;
   notice?: string;
-  continueWith?: string;
+  continueWith?: string | undefined;
 }
 
 const HOOK_SCRIPT = fileURLToPath(new URL("./hook.mjs", import.meta.url));
@@ -49,7 +49,7 @@ function runHookScript(
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(
-      process.env.HUNGRY_AGENTS_NODE || "node",
+      process.env["HUNGRY_AGENTS_NODE"] || "node",
       [HOOK_SCRIPT, "--harness", "opencode", "--event", event],
       { timeout: timeoutMs },
     );
@@ -79,11 +79,11 @@ async function runHook(event: string, payload: unknown): Promise<HookReply> {
 
 async function setup(ctx: OpenCodeContext): Promise<void> {
   // A shared server's lease belongs to whoever started it, not to its sessions.
-  if (!process.env.HUNGRY_AGENTS_LEASE_ID || process.argv.includes("--service")) {
+  if (!process.env["HUNGRY_AGENTS_LEASE_ID"] || process.argv.includes("--service")) {
     return;
   }
   // `opencode run` exits at idle, so there the turn has to be held open.
-  const headless = process.env.HUNGRY_AGENTS_OPENCODE_MODE === "run";
+  const headless = process.env["HUNGRY_AGENTS_OPENCODE_MODE"] === "run";
   /** What each session has been told. OpenCode keeps none of it between model calls. */
   const told = new Map<string, string[]>();
   const subagents = new Map<string, boolean>();

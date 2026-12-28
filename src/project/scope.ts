@@ -1,5 +1,17 @@
 import type { AccountSpec, DefaultsConfig, UntaggedProjectPolicy } from "../types.js";
-import type { ProjectScope } from "./resolve.js";
+
+export interface ProjectScope {
+  cwd: string;
+  is_git_repo: boolean;
+  toplevel: string | null;
+  common_dir: string | null;
+  origin_url: string | null;
+  origin_id: string | null;
+  upstream_url: string | null;
+  tags: string[];
+  tag_sources: string[];
+  path_fallback: boolean;
+}
 
 export const UNTAGGED_PROJECT_POLICIES: readonly UntaggedProjectPolicy[] = [
   "untagged_accounts_only",

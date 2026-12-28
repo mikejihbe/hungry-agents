@@ -79,7 +79,7 @@ export function sandbox() {
     ...process.env,
     ...dirs,
     HOME: tmp,
-    PATH: `${bin}${delimiter}${process.env.PATH}`,
+    PATH: `${bin}${delimiter}${process.env["PATH"]}`,
   };
   const paths = resolveHungryPaths(dirs, process.platform, tmp);
   const store = new FsStateStore(paths);
@@ -146,7 +146,7 @@ export function sandbox() {
     quota(
       accountId: string,
       windows: Record<string, [used: number, resetsInHours: number | null]>,
-      more: { now?: number; ageMs?: number; status?: ProbeStatus; error?: string } = {},
+      more: { now?: number | undefined; ageMs?: number; status?: ProbeStatus; error?: string } = {},
     ) {
       const now = more.now ?? Date.now();
       store.recordAccountQuotes(

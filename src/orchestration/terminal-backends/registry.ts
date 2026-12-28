@@ -25,11 +25,11 @@ const internalBackend: TerminalBackend = {
   id: "internal",
   label: "Hungry Agents supervisor (PTY)",
   available(paths) {
-    const root = process.env.HUNGRY_AGENTS_ROOT_LEASE_ID;
+    const root = process.env["HUNGRY_AGENTS_ROOT_LEASE_ID"];
     return Boolean(root) && isSupervisorAlive(paths, root!);
   },
   async deliverNudge(paths, handle, input) {
-    const root = process.env.HUNGRY_AGENTS_ROOT_LEASE_ID;
+    const root = process.env["HUNGRY_AGENTS_ROOT_LEASE_ID"];
     if (!root) return { delivered: false, detail: "HUNGRY_AGENTS_ROOT_LEASE_ID unset" };
     return supervisorNudge(paths, root, { ...input, child_lease_id: handle.child_lease_id ?? input.child_lease_id });
   },
@@ -41,21 +41,15 @@ function addonStub(id: string, label: string): TerminalBackend {
   return { id, label, available: () => false, deliverNudge: async () => ({ delivered: false, detail }) };
 }
 
-const byId = new Map<string, TerminalBackend>();
-
-export function registerTerminalBackend(backend: TerminalBackend): void {
-  byId.set(backend.id, backend);
-}
-
-for (const backend of [
-  hooksOnlyBackend,
-  internalBackend,
-  rexBackend,
-  addonStub("cmux", "cmux (community backend stub)"),
-  addonStub("orca", "Orca terminal integration (optional)"),
-]) {
-  registerTerminalBackend(backend);
-}
+const byId = new Map<string, TerminalBackend>(
+  [
+    hooksOnlyBackend,
+    internalBackend,
+    rexBackend,
+    addonStub("cmux", "cmux (community backend stub)"),
+    addonStub("orca", "Orca terminal integration (optional)"),
+  ].map((backend) => [backend.id, backend]),
+);
 
 export function resolveTerminalBackend(id: string): TerminalBackend {
   return byId.get(id) ?? hooksOnlyBackend;
@@ -66,14 +60,13 @@ export function resolveTerminalBackend(id: string): TerminalBackend {
  * is running inside a Rex block and the Rex server answers `rex ls`.
  */
 export function resolveSpawnTerminalBackend(
-  paths: HungryPaths,
   explicit?: string | null,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const chosen = explicit?.trim() || env.HUNGRY_AGENTS_TERMINAL_BACKEND?.trim();
+  const chosen = explicit?.trim() || env["HUNGRY_AGENTS_TERMINAL_BACKEND"]?.trim();
   if (chosen) return chosen;
   if (!isInsideRexTerminal(env)) return DEFAULT_TERMINAL_BACKEND_ID;
-  if (rexServerReachable(paths, env)) return "rex";
+  if (rexServerReachable(env)) return "rex";
   throw new Error(
     "Inside Rex (REX_BLOCK + REX_SERVER) but `rex ls` failed — often agy command sandbox blocking ~/Library. " +
       "Re-run spawn from an unsandboxed shell, pass --terminal-backend hooks_only, or set HUNGRY_AGENTS_TERMINAL_BACKEND=hooks_only.",

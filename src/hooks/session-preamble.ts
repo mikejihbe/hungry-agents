@@ -1,5 +1,5 @@
 import { FsStateStore } from "../state/fs-store.js";
-import { HungryConfig } from "../types.js";
+import type { HungryConfig } from "../types.js";
 import { waitInstruction } from "./mail-watch.js";
 import { canaryNote } from "./canary.js";
 import { isInsideRexTerminal } from "../orchestration/terminal-backends/rex-cli.js";

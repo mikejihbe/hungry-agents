@@ -6,7 +6,7 @@ import {
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { runInstall, runUninstall } from "../src/cli/installer.js";
-import { runDoctor } from "../src/cli/doctor.js";
+import { runDoctor } from "../src/smoke/doctor.js";
 import { saveSharedMcp } from "../src/mcp/shared.js";
 import { type Sandbox, sandbox, withEnv, writeJson } from "./helpers.js";
 
@@ -159,14 +159,14 @@ const filesIn = (s: Sandbox) =>
 /** Starts one session on each harness we support, so that each gets what a launch writes. */
 function useEveryHarness(s: Sandbox) {
   s.fakeCli("security", `#!/bin/sh\necho "$@" >> "${join(s.tmp, "bin", "security-calls")}"\n`);
-  for (const cli of ["claude", "grok", "agy", "opencode"]) {
+  for (const cli of ["claude", "grok", "agy", "opencode", "codex"]) {
     s.fakeCli(cli, "#!/bin/sh\nexit 0\n");
     s.account(`${cli}:a`, { collector: "manual", windows: [] });
   }
   s.save();
   saveSharedMcp(s.paths, { files: { command: "npx", args: ["files"] } });
   assert.equal(s.cli("install").status, 0);
-  for (const cli of ["claude", "grok", "agy", "opencode"]) {
+  for (const cli of ["claude", "grok", "agy", "opencode", "codex"]) {
     const res = s.run("session", ["--cli", cli, "--", "hi"], { env: { HUNGRY_AGENTS_FORCE_ACCOUNT: `${cli}:a` } });
     assert.equal(res.status, 0, `${cli}: ${res.stderr}`);
   }
@@ -200,7 +200,7 @@ test("uninstall takes our entries out of files that are the user's, and keeps th
   useEveryHarness(s);
   const json = (name: string) => JSON.parse(readFileSync(join(config, name), "utf8")) as Record<string, object>;
   assert.deepEqual(Object.keys(json("hooks.json")), ["my-hooks", "hungry-agents"]);
-  assert.deepEqual(Object.keys(json("mcp_config.json").mcpServers!).sort(), ["files", "hungry-agents", "mine"]);
+  assert.deepEqual(Object.keys(json("mcp_config.json")["mcpServers"]!).sort(), ["files", "hungry-agents", "mine"]);
 
   assert.equal(s.cli("uninstall").status, 0);
   assert.deepEqual(json("hooks.json"), { "my-hooks": { enabled: true } });

@@ -1,4 +1,4 @@
-import { WindowEvaluation } from "../types.js";
+import type { WindowEvaluation } from "../types.js";
 
 /**
  * True when subscription windows are pinned at or past 100% included utilization,

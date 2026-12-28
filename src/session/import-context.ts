@@ -10,7 +10,7 @@ const MAX_IMPORT_INJECT_CHARS = 7_000;
 export function importContextHookNotice(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const path = env.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE?.trim();
+  const path = env["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"]?.trim();
   if (!path || !existsSync(path)) return undefined;
   let body = readFileSync(path, "utf8").trim();
   if (!body) return undefined;

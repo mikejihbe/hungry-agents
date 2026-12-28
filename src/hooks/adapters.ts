@@ -35,10 +35,9 @@ type Renderer = (event: NormalizedHookInput["event"], verdict: HookVerdict) => H
 
 /**
  * Claude and Codex read injected text only from hookSpecificOutput. On Stop it
- * would also force another turn, so nothing is sent there. Codex fails a hook
- * that says "allow" without rewriting the call.
+ * would also force another turn, so nothing is sent there.
  */
-function claudeStyle(sayAllow: boolean): Renderer {
+function claudeStyle(withNoteOnTool: object): Renderer {
   return (event, { allow, reason, systemNotice, continueWith }) => {
     const preTool = event === "PreToolUse";
     if (preTool && !allow) return { ...SILENT, exitCode: 2, stderr: (reason ?? DEFAULT_BLOCK_REASON) + "\n" };
@@ -47,7 +46,7 @@ function claudeStyle(sayAllow: boolean): Renderer {
     return reply({
       hookSpecificOutput: {
         hookEventName: event,
-        ...(preTool && sayAllow ? { permissionDecision: "allow" } : {}),
+        ...(preTool ? withNoteOnTool : {}),
         additionalContext: systemNotice,
       },
     });
@@ -55,8 +54,9 @@ function claudeStyle(sayAllow: boolean): Renderer {
 }
 
 const RENDERERS: Record<HookHarness, Renderer> = {
-  claude: claudeStyle(true),
-  codex: claudeStyle(false),
+  claude: claudeStyle({ permissionDecision: "allow" }),
+  // Codex fails a hook that says "allow" without rewriting the call.
+  codex: claudeStyle({}),
 
   agy(event, { allow, reason, systemNotice, continueWith }) {
     if (event === "PreToolUse") return allow ? SILENT : reply(deny(reason));

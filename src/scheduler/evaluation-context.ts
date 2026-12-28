@@ -1,4 +1,4 @@
-import { AccountQuotaFile, LeaseRecord, StoredWindowQuote } from "../types.js";
+import type { AccountQuotaFile, LeaseRecord, StoredWindowQuote } from "../types.js";
 import { FsStateStore } from "../state/fs-store.js";
 
 /**

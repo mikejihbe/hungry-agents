@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type HungryPaths, toSafeFileSlug } from "../paths.js";
-import { parseJsonLines } from "../session/jsonl.js";
+import { parseJsonLines } from "../jsonl.js";
 
 /**
  * Proof that a harness really called our hooks, and what it sent. Files on disk
@@ -15,7 +15,7 @@ export interface HookReceipt {
   payload_keys: string[];
   /** Field paths we answered with. */
   reply_keys: string[];
-  tool?: string;
+  tool?: string | undefined;
 }
 
 function receiptFile(paths: HungryPaths, leaseId: string): string {

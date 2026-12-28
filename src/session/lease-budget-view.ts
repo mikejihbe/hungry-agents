@@ -1,4 +1,4 @@
-import { HungryConfig } from "../types.js";
+import type { HungryConfig } from "../types.js";
 import { evaluateAccountWindows } from "../scheduler/engine.js";
 import { FsStateStore } from "../state/fs-store.js";
 

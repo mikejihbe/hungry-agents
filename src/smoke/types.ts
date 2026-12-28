@@ -1,5 +1,6 @@
+import type { CollectorRunResult } from "../collectors/types.js";
+import type { ChildSessionStatus, MessageRow } from "../orchestration/types.js";
 import type { HarnessId } from "../types.js";
-import type { ChildIntrospectionBundle } from "./child-introspect.js";
 
 export type SmokeSeverity = "pass" | "warn" | "fail" | "skip";
 
@@ -11,8 +12,8 @@ export interface SmokeCheck {
   severity: SmokeSeverity;
   detail: string;
   /** Actionable fix for humans / agents */
-  hint?: string;
-  evidence?: Record<string, unknown>;
+  hint?: string | undefined;
+  evidence?: Record<string, unknown> | undefined;
 }
 
 /** Makes checks about one subject; a check that is just true or false passes or fails. */
@@ -37,24 +38,46 @@ export function errorText(err: unknown): string {
 
 export interface SmokeRunOptions {
   harnesses?: HarnessId[];
-  backends?: string[];
+  backends?: string[] | undefined;
   /** Probe hook subprocesses and backend reachability (no child spawns). */
-  live?: boolean;
+  live?: boolean | undefined;
   /** Run real `spawn --detach` per harness × backend (requires parent lease). */
-  liveSpawn?: boolean;
+  liveSpawn?: boolean | undefined;
   /** Poll child output / agents DB after each live spawn. */
-  validateSpawn?: boolean;
+  validateSpawn?: boolean | undefined;
   /** Leave the children of a failed check running, to look at. */
-  keepFailed?: boolean;
-  spawnTimeoutMs?: number;
-  spawnPollMs?: number;
-  matrixOutput?: string;
-  tier?: string;
-  parentLeaseId?: string;
+  keepFailed?: boolean | undefined;
+  spawnTimeoutMs?: number | undefined;
+  spawnPollMs?: number | undefined;
+  matrixOutput?: string | undefined;
+  tier?: string | undefined;
+  parentLeaseId?: string | undefined;
   /** Treat warnings as exit failure. */
-  strict?: boolean;
+  strict?: boolean | undefined;
   /** After validate-spawn, probe child account quota (agy usage, etc.). */
   childQuotaProbe?: boolean;
+}
+
+export type QuotaProbe = Pick<CollectorRunResult, "account_id" | "ok" | "status" | "error_msg" | "readings"> & {
+  debug_payload?: unknown;
+};
+
+/** Everything known about one finished child, for an agent to debug it from. */
+export interface ChildIntrospectionBundle {
+  harness: HarnessId;
+  backend: string;
+  child_lease_id: string;
+  parent_lease_id: string;
+  root_lease_id: string;
+  spawn_id: string | null;
+  rex_block_id: string | null;
+  child_status: ChildSessionStatus;
+  result_message: MessageRow | null;
+  recent_messages_from_child: MessageRow[];
+  parent_mail_preview: { unread_count: number; pending_for_hook: MessageRow[]; hook_context_block: string };
+  terminal_output: { source: string | null; chars: number; text: string };
+  quota_probe: QuotaProbe | null;
+  cli_hints: string[];
 }
 
 export interface SmokeReport {
@@ -66,5 +89,5 @@ export interface SmokeReport {
   /** Paste into agent chats for iteration */
   agent_feedback: string;
   /** Populated when --validate-spawn / --matrix runs post-spawn checks */
-  child_sessions?: ChildIntrospectionBundle[];
+  child_sessions?: ChildIntrospectionBundle[] | undefined;
 }

@@ -7,30 +7,30 @@ import { buildImportSeedPrompt } from "../session/import-context.js";
 import { routeWorkForTier, runSessionSync } from "../session/routed-launcher.js";
 import { EXIT_QUOTA_ROLLOVER } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
-import type { CapabilityTier, HarnessId } from "../types.js";
+import type { CandidateEvaluation, CapabilityTier, HarnessId, HungryConfig } from "../types.js";
 import { leaseNotFound } from "./errors.js";
 
 export interface DispatchOptions {
   tier?: CapabilityTier;
-  cli?: HarnessId;
-  prompt?: string;
-  specFile?: string;
-  resumeLeaseId?: string;
-  maxRollovers?: number;
+  cli?: HarnessId | undefined;
+  prompt?: string | undefined;
+  specFile?: string | undefined;
+  resumeLeaseId?: string | undefined;
+  maxRollovers?: number | undefined;
   extraArgs?: string[];
   /** Markdown file seeded into an interactive TUI launch (does not claim a parent lease). */
   importContextFile?: string;
   interactiveSeed?: string;
   /** Run this model and effort instead of the tier's. */
-  modelOverride?: { cli: HarnessId; model: string; effort?: string };
+  modelOverride?: { cli: HarnessId; model: string; effort?: string | undefined } | undefined;
   /** Register the launched session under `parentLeaseId` as a child. */
   attachAsChild?: boolean;
   /** New lease is a child of this orchestration parent (see spawn --parent-lease). */
-  parentLeaseId?: string;
+  parentLeaseId?: string | undefined;
   /** Harness to use while it has quota; unlike `cli`, others are used when it has none. */
   preferredCli?: HarnessId;
   /** Account to use while it has quota, e.g. the one that owns a resumed session. */
-  preferredAccountId?: string;
+  preferredAccountId?: string | undefined;
 }
 
 interface DispatchAttempt {
@@ -60,12 +60,8 @@ function sessionArgs(cli: HarnessId, opts: DispatchOptions, prompt: string, stor
   return buildHeadlessArgs(cli, withHandoff(prompt || CONTINUE_HANDOFF, handoffFile), extraArgs);
 }
 
-export async function runDispatch(
-  opts: DispatchOptions,
-  paths: HungryPaths = resolveHungryPaths(),
-): Promise<{ ok: boolean; attempts: DispatchAttempt[] }> {
-  const config = loadConfig(paths);
-  const store = new FsStateStore(paths);
+/** Fails on options that contradict each other or name a lease that is gone. */
+function checkOptions(opts: DispatchOptions, store: FsStateStore): void {
   if (opts.importContextFile && !opts.cli && !opts.preferredCli) {
     throw new Error("dispatch with imported session context requires an explicit harness (--cli)");
   }
@@ -75,6 +71,43 @@ export async function runDispatch(
   if (opts.parentLeaseId && !store.getLease(opts.parentLeaseId)) {
     throw leaseNotFound(opts.parentLeaseId, "Parent lease");
   }
+}
+
+/**
+ * One attempt per account the session ran on. One that gave up while waiting
+ * never left its last account.
+ */
+function listAttempts(
+  config: HungryConfig,
+  store: FsStateStore,
+  candidate: CandidateEvaluation,
+  { status, leaseId }: ReturnType<typeof runSessionSync>,
+): DispatchAttempt[] {
+  const ended = leaseId ? store.getLease(leaseId) : null;
+  const handoffFile = leaseId ? store.handoffFilePath(leaseId) : null;
+  const attempt = (account_id: string, cli: HarnessId | undefined, exit_code: number): DispatchAttempt => ({
+    account_id,
+    cli: cli ?? candidate.cli,
+    lease_id: leaseId,
+    exit_code,
+    handoff_file: handoffFile && existsSync(handoffFile) ? handoffFile : null,
+  });
+  const lastAccount = ended?.account_id ?? candidate.account_id;
+  const left = (ended?.left_accounts ?? []).map((l) => l.account_id).filter((id) => id !== lastAccount);
+  const cliOf = (accountId: string) => config.accounts.find((a) => a.id === accountId)?.cli;
+  return [
+    ...left.map((id) => attempt(id, cliOf(id), EXIT_QUOTA_ROLLOVER)),
+    attempt(lastAccount, ended?.cli, status ?? 1),
+  ];
+}
+
+export async function runDispatch(
+  opts: DispatchOptions,
+  paths: HungryPaths = resolveHungryPaths(),
+): Promise<{ ok: boolean; attempts: DispatchAttempt[] }> {
+  const config = loadConfig(paths);
+  const store = new FsStateStore(paths);
+  checkOptions(opts, store);
   const tier = opts.tier ?? config.defaults.default_tier;
   const prompt = opts.specFile ? readFileSync(opts.specFile, "utf8") : (opts.prompt ?? "");
 
@@ -104,7 +137,7 @@ export async function runDispatch(
   }
 
   // The session moves between accounts by itself.
-  const { status, leaseId } = runSessionSync({
+  const session = runSessionSync({
     cli: candidate.cli,
     accountId: candidate.account_id,
     tier,
@@ -115,26 +148,5 @@ export async function runDispatch(
     attachAsChild: opts.attachAsChild,
     maxRollovers: opts.maxRollovers,
   });
-
-  const ended = leaseId ? store.getLease(leaseId) : null;
-  const handoffFile = leaseId ? store.handoffFilePath(leaseId) : null;
-  const attempt = (account_id: string, cli: HarnessId | undefined, exit_code: number): DispatchAttempt => ({
-    account_id,
-    cli: cli ?? candidate.cli,
-    lease_id: leaseId,
-    exit_code,
-    handoff_file: handoffFile && existsSync(handoffFile) ? handoffFile : null,
-  });
-  const lastAccount = ended?.account_id ?? candidate.account_id;
-  // One attempt per account the session ran on. One that gave up while waiting
-  // never left its last account.
-  const left = (ended?.left_accounts ?? []).map((l) => l.account_id).filter((id) => id !== lastAccount);
-  const cliOf = (accountId: string) => config.accounts.find((a) => a.id === accountId)?.cli;
-  return {
-    ok: status === 0,
-    attempts: [
-      ...left.map((id) => attempt(id, cliOf(id), EXIT_QUOTA_ROLLOVER)),
-      attempt(lastAccount, ended?.cli, status ?? 1),
-    ],
-  };
+  return { ok: session.status === 0, attempts: listAttempts(config, store, candidate, session) };
 }

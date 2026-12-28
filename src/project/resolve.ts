@@ -7,25 +7,12 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
-import { HungryConfig } from "../types.js";
+import type { HungryConfig } from "../types.js";
 import { gitConfigGet, gitOutput } from "../git/exec.js";
 import { normalizeOriginUrl } from "./origin.js";
-import { normalizeTagArray, parseTagList } from "./scope.js";
+import { normalizeTagArray, parseTagList, type ProjectScope } from "./scope.js";
 
 export const REPO_SCOPE_FILENAME = ".hungry-agents.toml";
-
-export interface ProjectScope {
-  cwd: string;
-  is_git_repo: boolean;
-  toplevel: string | null;
-  common_dir: string | null;
-  origin_url: string | null;
-  origin_id: string | null;
-  upstream_url: string | null;
-  tags: string[];
-  tag_sources: string[];
-  path_fallback: boolean;
-}
 
 function parseTagsField(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -37,7 +24,7 @@ function loadRepoScopeFile(toplevel: string): string[] {
   if (!existsSync(path)) return [];
   try {
     const parsed = parseToml(readFileSync(path, "utf8")) as Record<string, unknown>;
-    return parseTagsField(parsed.tags);
+    return parseTagsField(parsed["tags"]);
   } catch {
     return [];
   }

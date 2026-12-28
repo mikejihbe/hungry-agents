@@ -10,19 +10,19 @@ import {
 } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
+import { type HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
 import {
   computeRateLimitCooldownMs,
   DEFAULT_RATE_LIMIT_BACKOFF_MS,
-} from "../collectors/rate-limit.js";
-import {
-  AccountQuotaFile,
-  AccountRateLimitState,
-  CapabilityTier,
-  HarnessId,
-  LeaseRecord,
-  ProbeStatus,
-  StoredWindowQuote,
+} from "./rate-limit.js";
+import type {
+    AccountQuotaFile,
+    AccountRateLimitState,
+    CapabilityTier,
+    HarnessId,
+    LeaseRecord,
+    ProbeStatus,
+    StoredWindowQuote,
 } from "../types.js";
 
 const LEASE_RETENTION_MS = 7 * 24 * 3600 * 1000;
@@ -60,12 +60,12 @@ export interface RecordWindowQuoteInput {
   probed_at_ms: number;
   utilization: number;
   resets_at_ms: number | null;
-  duration_hours_hint?: number;
+  duration_hours_hint?: number | undefined;
   raw_used?: number | null;
   raw_limit?: number | null;
   status: ProbeStatus;
   latency_ms: number;
-  error_msg?: string | null;
+  error_msg?: string | null | undefined;
 }
 
 export interface CreateLeaseInput {
@@ -74,7 +74,7 @@ export interface CreateLeaseInput {
   account_id: string;
   cli: HarnessId;
   tier: CapabilityTier;
-  model_id?: string | null;
+  model_id?: string | null | undefined;
   pid: number;
   host?: string;
   worktree_path: string;
@@ -205,7 +205,7 @@ export class FsStateStore {
 
   recordAccountRateLimit(
     accountId: string,
-    params: { now_ms?: number; retry_after_ms?: number | null; error_msg?: string | null } = {},
+    params: { now_ms?: number; retry_after_ms?: number | null | undefined; error_msg?: string | null } = {},
   ): AccountRateLimitState {
     const nowMs = params.now_ms ?? Date.now();
     const file = this.quotaFile(accountId);
@@ -403,7 +403,7 @@ export class FsStateStore {
     worktreePath: string;
     nowMs: number;
     cacheTtlMs: number;
-    cli?: HarnessId;
+    cli?: HarnessId | undefined;
   }): { accountId: string; cachedTokens: number; idleMs: number } | null {
     const idleMs = (lease: LeaseRecord) => Math.max(0, params.nowMs - lease.heartbeat_at_ms);
     const [warmest] = this.listAllLeases()
