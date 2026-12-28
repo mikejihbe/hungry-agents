@@ -260,7 +260,7 @@ describe("Harness over-quota detection & quota state updates across claude, grok
     assert.equal(s.pick({ cli: "claude", tier: "high" }).chosen, null);
   });
 
-  it("ignores transient RPM/TPM 429s, 529 overloaded, and already-recovered transcript errors", () => {
+  it("ignores transient 429s, 529 overloaded, a model the account may not use, and recovered errors", () => {
     const s = sandbox();
     const account = s.account("claude:personal", { included_only: true });
     const now = Date.now();
@@ -279,6 +279,8 @@ describe("Harness over-quota detection & quota state updates across claude, grok
       },
       { event: "StopFailure", failureError: "overloaded", failureDetails: "Anthropic API overloaded (529)" },
       { event: "Stop", transcriptPath: recovered },
+      // Claude Code reports this as a 429, but the account's other models still work.
+      { event: "StopFailure", failureError: "rate_limit", failureDetails: "Fable 5.2 requires usage credits." },
     ] as const;
     for (const signal of signals) {
       const input = { ...signal, leaseId: lease.lease_id, cwd: s.tmp };

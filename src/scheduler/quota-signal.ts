@@ -18,6 +18,9 @@ const NON_QUOTA_ERROR_CODES = new Set([
 const TRANSIENT_OR_CONTEXT_RE =
   /\b(requests? per (?:minute|second)|tokens? per (?:minute|second)|input tokens per minute|output tokens per minute|rpm|tpm|itpm|otpm|overloaded|529|context (?:length|window)|max[_\s-]?output[_\s-]?tokens|prompt is too long)\b/i;
 
+/** One model the account may not use. Claude Code sends it as a 429, but the other models still work. */
+const MODEL_REFUSED_RE = /requires usage credits/i;
+
 const QUOTA_EXHAUSTION_PATTERNS: RegExp[] = [
   /you(?:'ve| have) hit your (?:[\w-]+ )?limit/i,
   /out of (?:extra )?usage/i,
@@ -69,7 +72,9 @@ function readTerminalError(transcriptPath: string): { errorCode: string; detail:
 function isOverQuotaFailure(errorCode: string, detail: string): boolean {
   const code = errorCode.toLowerCase();
   const combined = `${errorCode} ${detail}`.trim();
-  if (NON_QUOTA_ERROR_CODES.has(code) || TRANSIENT_OR_CONTEXT_RE.test(combined)) return false;
+  if (NON_QUOTA_ERROR_CODES.has(code) || TRANSIENT_OR_CONTEXT_RE.test(combined) || MODEL_REFUSED_RE.test(combined)) {
+    return false;
+  }
   return (
     code === "billing_error" ||
     code === "rate_limit" ||
