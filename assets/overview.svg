@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 430" width="1000" height="430" role="img" aria-labelledby="title desc">
+  <title id="title">Hungry Agents overview</title>
+  <desc id="desc">You, a script or a parent agent start a session. Hungry Agents picks an account and starts the real CLI on it. When that account runs low, the session moves to another account.</desc>
+  <style>text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #cbd5e1; font-size: 15px; } .h { font-size: 18px; font-weight: 700; fill: #f8fafc; } .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 600; fill: #e2e8f0; }</style>
+  <rect width="1000" height="430" rx="12" fill="#0f172a"/>
+  <text x="36" y="42" class="h" text-anchor="start">You start a session</text>
+  <text x="342" y="42" class="h" text-anchor="start">Hungry Agents</text>
+  <text x="700" y="42" class="h" text-anchor="start">The real CLI, on your accounts</text>
+  <rect x="36" y="66" width="226" height="84" rx="8" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <text x="52" y="100" text-anchor="start">Your terminal</text>
+  <text x="52" y="127" text-anchor="start">claude, grok, agy, opencode</text>
+  <path d="M 262 108 C 302 108, 302 200, 334 200" fill="none" stroke="#64748b" stroke-width="2"/>
+  <path d="M 333 195 L 342 200 L 333 205 Z" fill="#64748b"/>
+  <rect x="36" y="178" width="226" height="84" rx="8" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <text x="52" y="212" text-anchor="start">A script</text>
+  <text x="52" y="239" class="m" text-anchor="start">hungry-agents dispatch</text>
+  <path d="M 262 220 C 302 220, 302 220, 334 220" fill="none" stroke="#64748b" stroke-width="2"/>
+  <path d="M 333 215 L 342 220 L 333 225 Z" fill="#64748b"/>
+  <rect x="36" y="290" width="226" height="84" rx="8" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <text x="52" y="324" text-anchor="start">Another agent</text>
+  <text x="52" y="351" class="m" text-anchor="start">hungry-agents spawn</text>
+  <path d="M 262 332 C 302 332, 302 240, 334 240" fill="none" stroke="#64748b" stroke-width="2"/>
+  <path d="M 333 235 L 342 240 L 333 245 Z" fill="#64748b"/>
+  <rect x="342" y="66" width="266" height="308" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>
+  <rect x="358" y="85" width="4" height="42" rx="2" fill="#10b981"/>
+  <text x="374" y="100" class="h" text-anchor="start">Schedule</text>
+  <text x="374" y="123" text-anchor="start">Spend the quota that expires first</text>
+  <rect x="358" y="157" width="4" height="42" rx="2" fill="#f59e0b"/>
+  <text x="374" y="172" class="h" text-anchor="start">Roll over</text>
+  <text x="374" y="195" text-anchor="start">Move before an account runs out</text>
+  <rect x="358" y="229" width="4" height="42" rx="2" fill="#38bdf8"/>
+  <text x="374" y="244" class="h" text-anchor="start">Message</text>
+  <text x="374" y="267" text-anchor="start">Parents and children stay in touch</text>
+  <rect x="358" y="301" width="4" height="42" rx="2" fill="#64748b"/>
+  <text x="374" y="316" class="h" text-anchor="start">Share</text>
+  <text x="374" y="339" text-anchor="start">One list of MCP servers</text>
+  <rect x="700" y="66" width="264" height="68" rx="8" fill="#1e293b" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="716" y="93" class="m" text-anchor="start">claude:personal</text>
+  <text x="716" y="118" text-anchor="start" style="fill:#fcd34d">90%: rolling over</text>
+  <rect x="858" y="107" width="90" height="10" rx="5" fill="#0f172a"/><rect x="858" y="107" width="81" height="10" rx="5" fill="#f59e0b"/>
+  <path d="M 608 220 C 654 220, 654 100, 692 100" fill="none" stroke="#f59e0b" stroke-width="2"/>
+  <path d="M 691 95 L 700 100 L 691 105 Z" fill="#f59e0b"/>
+  <rect x="700" y="146" width="264" height="68" rx="8" fill="#1e293b" stroke="#10b981" stroke-width="1.5"/>
+  <text x="716" y="173" class="m" text-anchor="start">claude:work</text>
+  <text x="716" y="198" text-anchor="start">42% used</text>
+  <rect x="858" y="187" width="90" height="10" rx="5" fill="#0f172a"/><rect x="858" y="187" width="37" height="10" rx="5" fill="#10b981"/>
+  <path d="M 608 220 C 654 220, 654 180, 692 180" fill="none" stroke="#10b981" stroke-width="2"/>
+  <path d="M 691 175 L 700 180 L 691 185 Z" fill="#10b981"/>
+  <rect x="700" y="226" width="264" height="68" rx="8" fill="#1e293b" stroke="#10b981" stroke-width="1.5"/>
+  <text x="716" y="253" class="m" text-anchor="start">grok:personal</text>
+  <text x="716" y="278" text-anchor="start">18% used</text>
+  <rect x="858" y="267" width="90" height="10" rx="5" fill="#0f172a"/><rect x="858" y="267" width="16" height="10" rx="5" fill="#10b981"/>
+  <path d="M 608 220 C 654 220, 654 260, 692 260" fill="none" stroke="#10b981" stroke-width="2"/>
+  <path d="M 691 255 L 700 260 L 691 265 Z" fill="#10b981"/>
+  <rect x="700" y="306" width="264" height="68" rx="8" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <text x="716" y="333" class="m" text-anchor="start">opencode:studio</text>
+  <text x="716" y="358" text-anchor="start">local, no quota</text>
+  <path d="M 608 220 C 654 220, 654 340, 692 340" fill="none" stroke="#64748b" stroke-width="2"/>
+  <path d="M 691 335 L 700 340 L 691 345 Z" fill="#64748b"/>
+  <path d="M 964 100 C 992 100, 992 180, 973 180" fill="none" stroke="#f59e0b" stroke-width="2" stroke-dasharray="5,4"/><path d="M 973 175 L 964 180 L 973 185 Z" fill="#f59e0b"/>
+  <text x="700" y="408" text-anchor="start" style="fill:#fcd34d">Same terminal, same task, new account</text>
+</svg>
