@@ -5,14 +5,14 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { HungryPaths, toSafeFileSlug } from "../paths.js";
 import { resolveAgyMcpConfigPath } from "../launch/agy-hooks.js";
 import { codexHome } from "../launch/codex.js";
 import type { AccountSpec, HarnessId } from "../types.js";
 import { serversFor, sharedEntries } from "./registry.js";
-import { agyManagedPath, loadSharedMcp, withoutGrokBlock } from "./shared.js";
+import { agyManagedPath, loadSharedMcp, withoutGrokMcp } from "./shared.js";
 
 interface NativeServer {
   name: string;
@@ -76,7 +76,7 @@ function nativeServers(
   }
   if (account.cli === "grok") {
     const file = join(account.env.GROK_HOME ?? join(profile, "grok"), "config.toml");
-    const tables = read(file, (text) => parseToml(withoutGrokBlock(text))).mcp_servers;
+    const tables = read(file, (text) => parseToml(withoutGrokMcp(text, dirname(file)))).mcp_servers;
     // Grok also reads Claude's and the project's files.
     const claude = join(home, ".claude.json");
     return [
