@@ -34,6 +34,31 @@ function clampRetryMs(ms: number): number {
   );
 }
 
+const positive = (ms: number): number | null => (Number.isFinite(ms) && ms > 0 ? ms : null);
+
+const untilDate = (raw: string, nowMs: number): number | null => positive(Date.parse(raw) - nowMs);
+
+/** A reset is a date, epoch ms, epoch seconds or plain seconds. */
+function untilReset(raw: string, nowMs: number): number | null {
+  if (!/^\d+(\.\d+)?$/.test(raw)) return untilDate(raw, nowMs);
+  const num = Number(raw);
+  if (num >= 1e12) return positive(num - nowMs);
+  return positive(num >= 1e9 ? num * 1000 - nowMs : num * 1000);
+}
+
+/** How to read the wait from each header, the most exact first. */
+const WAIT_HEADERS: [name: string, read: (raw: string, nowMs: number) => number | null][] = [
+  ["retry-after-ms", (raw) => positive(Number(raw))],
+  [
+    "retry-after",
+    (raw, nowMs) => (/^[+-]?\d+(\.\d+)?$/.test(raw) ? positive(Number(raw) * 1000) : untilDate(raw, nowMs)),
+  ],
+  ["anthropic-ratelimit-requests-reset", untilReset],
+  ["anthropic-ratelimit-Unified-reset", untilReset],
+  ["x-ratelimit-reset", untilReset],
+  ["ratelimit-reset", untilReset],
+];
+
 /**
  * Extracts a positive retry wait duration (in ms) from HTTP 429 response headers.
  * Returns `null` when headers are missing, unparseable, or non-positive (such as
@@ -43,57 +68,11 @@ export function parseRetryAfterMs(
   headers: HeaderBag,
   nowMs: number = Date.now(),
 ): number | null {
-  const retryAfterMsRaw = readHeader(headers, "retry-after-ms");
-  if (retryAfterMsRaw !== null) {
-    const ms = Number(retryAfterMsRaw);
-    if (Number.isFinite(ms) && ms > 0) {
-      return clampRetryMs(ms);
-    }
+  for (const [name, read] of WAIT_HEADERS) {
+    const raw = readHeader(headers, name);
+    const waitMs = raw === null ? null : read(raw, nowMs);
+    if (waitMs !== null) return clampRetryMs(waitMs);
   }
-
-  const retryAfterRaw = readHeader(headers, "retry-after");
-  if (retryAfterRaw !== null) {
-    if (/^[+-]?\d+(\.\d+)?$/.test(retryAfterRaw)) {
-      const sec = Number(retryAfterRaw);
-      if (Number.isFinite(sec) && sec > 0) {
-        return clampRetryMs(sec * 1000);
-      }
-      // `retry-after: 0` or negative gives no usable window; check other reset headers.
-    } else {
-      const parsedDate = Date.parse(retryAfterRaw);
-      if (!Number.isNaN(parsedDate) && parsedDate > nowMs) {
-        return clampRetryMs(parsedDate - nowMs);
-      }
-    }
-  }
-
-  for (const resetHeader of [
-    "anthropic-ratelimit-requests-reset",
-    "anthropic-ratelimit-Unified-reset",
-    "x-ratelimit-reset",
-    "ratelimit-reset",
-  ]) {
-    const raw = readHeader(headers, resetHeader);
-    if (raw === null) continue;
-    if (/^\d+(\.\d+)?$/.test(raw)) {
-      const num = Number(raw);
-      if (!Number.isFinite(num) || num <= 0) continue;
-      if (num >= 1e12) {
-        if (num > nowMs) return clampRetryMs(num - nowMs);
-      } else if (num >= 1e9) {
-        const atMs = num * 1000;
-        if (atMs > nowMs) return clampRetryMs(atMs - nowMs);
-      } else {
-        return clampRetryMs(num * 1000);
-      }
-    } else {
-      const parsed = Date.parse(raw);
-      if (!Number.isNaN(parsed) && parsed > nowMs) {
-        return clampRetryMs(parsed - nowMs);
-      }
-    }
-  }
-
   return null;
 }
 

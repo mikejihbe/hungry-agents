@@ -3,7 +3,7 @@ import { attributeOverageTurn } from "../overage/attribution.js";
 import { loadOverageLedger } from "../overage/ledger.js";
 import type { HungryPaths } from "../paths.js";
 import type { FsStateStore } from "../state/fs-store.js";
-import type { HungryConfig, LeaseState } from "../types.js";
+import type { AccountSpec, HungryConfig, LeaseRecord, LeaseState } from "../types.js";
 import { evaluateAccountQuota } from "./account-quota-view.js";
 import { StoreEvaluationContext } from "./evaluation-context.js";
 import {
@@ -13,11 +13,22 @@ import {
   decidePreToolUseVerdict,
   resolveLeaseStateTransition,
 } from "./rollover-policy.js";
-import type { HookVerdict, NormalizedHookInput } from "./rollover-types.js";
+import type { HookVerdict, LeaseStateTransition, NormalizedHookInput } from "./rollover-types.js";
 import { detectHarnessQuotaExhaustion } from "./quota-signal.js";
 
 /** Set by the smoke matrix to have a child's lease treated as draining. */
 export const SMOKE_DRAIN_ENV = "HUNGRY_AGENTS_SMOKE_DRAIN";
+
+/** A hook event of a session we manage, and what it is judged by. */
+interface ManagedEvent {
+  config: HungryConfig;
+  store: FsStateStore;
+  input: NormalizedHookInput;
+  paths: HungryPaths;
+  nowMs: number;
+  lease: LeaseRecord;
+  account: AccountSpec;
+}
 
 /** Records what a hook event says about quota use, and decides whether the session goes on. */
 export function evaluateHookEvent(
@@ -34,11 +45,16 @@ export function evaluateHookEvent(
     maxUtilization: 0,
   });
   if (!input.leaseId) return unmanaged("ACTIVE", config.defaults.wrap_up_grace_calls);
-  let lease = store.getLease(input.leaseId);
+  const lease = store.getLease(input.leaseId);
   if (!lease || lease.state === "EXITED") return unmanaged(lease?.state ?? "ACTIVE", 0);
-  const account = config.accounts.find((a) => a.id === lease!.account_id);
+  const account = config.accounts.find((a) => a.id === lease.account_id);
   if (!account) return unmanaged(lease.state, lease.grace_remaining);
+  return judgeManagedEvent({ config, store, input, paths, nowMs, lease, account });
+}
 
+function judgeManagedEvent(managed: ManagedEvent): HookVerdict {
+  const { config, store, input, paths, nowMs, account } = managed;
+  let { lease } = managed;
   const leaseId = lease.lease_id;
   const modelSpec = account.models[lease.tier];
   const windowIds = modelSpec?.windows ?? account.windows.map((w) => w.id);
@@ -47,15 +63,23 @@ export function evaluateHookEvent(
   const evaluateQuota = () =>
     evaluateAccountQuota(account, config.defaults, new StoreEvaluationContext(store), nowMs, modelSpec?.windows);
 
-  const setLeaseState = (state: LeaseState, graceRemaining: number): void => {
+  const settle = (verdict: HookVerdict): HookVerdict => {
     store.updateLease(leaseId, (l) => {
-      l.state = state;
-      l.grace_remaining = graceRemaining;
+      l.state = verdict.leaseState;
+      l.grace_remaining = verdict.graceRemaining;
       l.heartbeat_at_ms = nowMs;
       if (turnEnded) l.turn_ended_at_ms = nowMs;
       else delete l.turn_ended_at_ms;
     });
+    return verdict;
   };
+  const withNotice = (transition: LeaseStateTransition, maxUtilization: number, summary: string): HookVerdict => ({
+    allow: transition.nextState !== "ROLLING_OVER",
+    leaseState: transition.nextState,
+    graceRemaining: transition.graceRemaining,
+    maxUtilization,
+    systemNotice: buildPostHookNotice({ accountId: account.id, handoffTarget, transition, summary }),
+  });
 
   const exhausted = detectHarnessQuotaExhaustion({ account, activeWindowIds: windowIds, input, nowMs });
   if (exhausted) {
@@ -69,19 +93,7 @@ export function evaluateHookEvent(
         now_ms: nowMs,
       });
     }
-    setLeaseState("ROLLING_OVER", 0);
-    return {
-      allow: false,
-      leaseState: "ROLLING_OVER",
-      graceRemaining: 0,
-      maxUtilization: 1,
-      systemNotice: buildPostHookNotice({
-        accountId: account.id,
-        handoffTarget,
-        transition: { nextState: "ROLLING_OVER", graceRemaining: 0 },
-        summary: exhausted.summary,
-      }),
-    };
+    return settle(withNotice({ nextState: "ROLLING_OVER", graceRemaining: 0 }, 1, exhausted.summary));
   }
 
   if ((input.event === "PostToolUse" || input.event === "Stop") && modelSpec) {
@@ -114,29 +126,15 @@ export function evaluateHookEvent(
   const forceDrain = process.env[SMOKE_DRAIN_ENV] === "1" && lease.state === "ACTIVE";
   const state = forceDrain ? "DRAINING" : lease.state;
   const transition = resolveLeaseStateTransition(state, lease.grace_remaining, thresholds);
-
-  const verdict: HookVerdict =
-    input.event === "PreToolUse"
-      ? decidePreToolUseVerdict({
-          accountId: account.id,
-          handoffTarget,
-          allowGitNoVerify: config.defaults.allow_git_commit_no_verify,
-          input,
-          transition,
-          thresholds,
-        })
-      : {
-          allow: transition.nextState !== "ROLLING_OVER",
-          leaseState: transition.nextState,
-          graceRemaining: transition.graceRemaining,
-          maxUtilization: thresholds.maxUtil,
-          systemNotice: buildPostHookNotice({
-            accountId: account.id,
-            handoffTarget,
-            transition,
-            summary: thresholds.summary,
-          }),
-        };
-  setLeaseState(verdict.leaseState, verdict.graceRemaining);
-  return verdict;
+  if (input.event !== "PreToolUse") return settle(withNotice(transition, thresholds.maxUtil, thresholds.summary));
+  return settle(
+    decidePreToolUseVerdict({
+      accountId: account.id,
+      handoffTarget,
+      allowGitNoVerify: config.defaults.allow_git_commit_no_verify,
+      input,
+      transition,
+      thresholds,
+    }),
+  );
 }

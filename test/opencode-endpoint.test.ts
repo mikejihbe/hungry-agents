@@ -24,6 +24,31 @@ describe("detectOpenCodeEndpoint", () => {
     assert.equal(detectOpenCodeEndpoint({ configPath }), null);
   });
 
+  it("passes over a config that names no usable endpoint, for the next one", () => {
+    const home = tempDir();
+    const provider = { a: { options: { baseURL: " http://a/v1/ ", apiKey: "" } } };
+    writeJson(join(home, ".config", "opencode", "opencode.jsonc"), { model: "a/m/x", provider });
+    for (const unusable of [
+      { provider },
+      { model: "a/m" },
+      { model: "a", provider },
+      { model: "a/", provider },
+      { model: "b/m", provider },
+      { model: 1, provider },
+      { model: "a/m", provider: { a: {} } },
+      { model: "a/m", provider: { a: { options: { baseURL: " " } } } },
+    ]) {
+      const explicit = writeJson(join(home, "mine.json"), unusable);
+      assert.deepEqual(
+        detectOpenCodeEndpoint({ env: { OPENCODE_CONFIG: explicit }, home }),
+        { baseUrl: "http://a", apiKey: undefined, model: "a/m/x" },
+        JSON.stringify(unusable),
+      );
+    }
+    writeFileSync(join(home, "mine.json"), "{ broken");
+    assert.equal(detectOpenCodeEndpoint({ configPath: join(home, "mine.json") }), null);
+  });
+
   it("prefers XDG_CONFIG_HOME candidates under a fake home", () => {
     const home = tempDir();
     const xdg = join(home, "xdg");

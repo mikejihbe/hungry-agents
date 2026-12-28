@@ -12,6 +12,7 @@ import {
   writeRexEnvFile,
 } from "../src/orchestration/terminal-backends/rex-cli.js";
 import { rexBackend, spawnChildInRex } from "../src/orchestration/terminal-backends/rex.js";
+import { withAgentsStore } from "../src/orchestration/db.js";
 import type { SpawnRow } from "../src/orchestration/types.js";
 import { runSpawn } from "../src/orchestration/spawn.js";
 import { resolveDistBundlePaths } from "../src/launch/harness-artifacts.js";
@@ -79,6 +80,51 @@ test("spawnChildInRex focuses by default, names the window and places it after i
   assert.ok(!call("run").includes("--keep-open"));
   assert.ok(call("window", "rename").includes("↳ #1 claude (claude:work)"));
   assert.ok(call("window", "move", "--after").includes("window:parent"));
+});
+
+test("spawnChildInRex takes focus and keep-open from the caller, then the environment", () => {
+  const { paths, tmp, env } = sandbox();
+  const log = join(tmp, "rex-calls.jsonl");
+  const spawnWith = (more: object, vars: NodeJS.ProcessEnv = {}) => {
+    const handle = spawnChildInRex(paths, {
+      argv: ["true"],
+      env: { ...env, ...useFakeRex, REX_BLOCK: "block:parent", FAKE_REX_LOG: log, ...vars },
+      cwd: tmp,
+      label: "ha-test",
+      candidateAfterWindowIds: ["window:gone"],
+      ...more,
+    });
+    assert.equal(handle["window_label"], "ha-test");
+    const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
+    const run = calls.findLast((c) => c.includes("run"))!;
+    return [run.includes("--focus=true"), run.includes("--keep-open"), run.includes("-s")];
+  };
+  const vars = { HUNGRY_AGENTS_REX_FOCUS: "no", HUNGRY_AGENTS_REX_KEEP_OPEN: "1", REX_SESSION: "session:a" };
+  assert.deepEqual(spawnWith({}), [true, false, false]);
+  assert.deepEqual(spawnWith({}, vars), [false, true, true]);
+  assert.deepEqual(spawnWith({ focus: true, keepOpen: false }, vars), [true, false, true]);
+  assert.throws(() => spawnWith({}, { HUNGRY_AGENTS_REX_BIN: "/nonexistent/rex" }), /Rex is not available/);
+});
+
+test("a child in Rex is recorded with its window, and its pane stays open when it is headless", async () => {
+  const s = sandbox();
+  const account = s.account("claude:work");
+  s.save();
+  s.quota(account.id, { "5h": [0.1, 1], "7d": [0.05, 100] });
+  const parent = s.lease(account.id).lease_id;
+  const log = join(s.tmp, "rex-calls.jsonl");
+  const result = await withEnv({ ...s.dirs, ...useFakeRex, FAKE_REX_LOG: log, HUNGRY_AGENTS_QUIET: "1" }, () =>
+    runSpawn({ parent_lease_id: parent, terminal_backend: "rex", prompt: "hi", headless: true, label: " eng-1 " }, s.paths),
+  );
+  assert.deepEqual([result.ok, result.detached, result.interactive, result.pid], [true, true, false, null]);
+  const row = withAgentsStore(s.paths, (agents) => agents.getSpawnByChild(result.child_lease_id!))!;
+  const handle = JSON.parse(row.backend_handle_json!);
+  assert.deepEqual(
+    [handle.mode, handle.window_id, handle.label, handle.window_label, handle.child_lease_id],
+    ["rex-block", "window:fake-rex-child", "eng-1", "↳ #1 eng-1", result.child_lease_id],
+  );
+  assert.equal(row.tail_log_path, null);
+  assert.match(readFileSync(log, "utf8"), /"--keep-open"/);
 });
 
 test("rex-launch gives the command our environment and deletes the file", () => {

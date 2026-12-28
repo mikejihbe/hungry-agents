@@ -58,6 +58,28 @@ describe("Scheduler Engine (FsStateStore + Auto-Discovery + Cache TTL Stickiness
     assert.equal(work.included_only, false);
   });
 
+  it("skips discovered windows nobody has used, and keeps Gemini models off agy's third-party ones", () => {
+    const { account, config } = sandbox();
+    const agy = account("agy:a");
+    agy.models.low!.model = "claude-x";
+    const found = (id: string, more: object = {}) => ({ id, duration_hours: 5, utilization: 0, resets_at_ms: null, ...more });
+    const discover = (...discovered_windows: object[]) =>
+      applyAutoDiscoveryToAccount({
+        account: agy,
+        probeResult: probed(agy.id, { extra_usage_enabled: false, discovered_windows: discovered_windows as never }),
+        defaults: config.defaults,
+      });
+    const first = discover(found("idle"), found("gemini-5h"), found("3p-5h", { always_register: true }), found("3p-weekly", { utilization: 0.1 }));
+    assert.deepEqual(first, {
+      changed: true,
+      notes: ['discovered window "3p-5h" (5h)', 'discovered window "3p-weekly" (5h)'],
+    });
+    assert.deepEqual(agy.windows.map((w) => w.id), ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]);
+    assert.deepEqual(agy.models.high!.windows, ["gemini-5h", "gemini-weekly"]);
+    assert.equal(agy.models.low!.windows, undefined);
+    assert.deepEqual(discover(found("idle")), { changed: false, notes: [] });
+  });
+
   it("applies warm prompt-cache stickiness within 5m TTL and drops it to 0 once cache expires", () => {
     const s = sandbox();
     s.account("claude:work", { included_only: true });

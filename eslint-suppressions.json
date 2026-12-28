@@ -1,0 +1,237 @@
+{
+  "src/cli/commands/account.ts": {
+    "complexity": {
+      "count": 3
+    }
+  },
+  "src/cli/commands/login.ts": {
+    "complexity": {
+      "count": 3
+    }
+  },
+  "src/cli/commands/session.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/cli/commands/telemetry.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/cli/installer.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/cli/session-tree-view.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/cli/status-view.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/cli/terminal.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/collectors/claude-credential-store.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/collectors/claude.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/collectors/cursor.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/collectors/grok.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/collectors/index.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/config/mutate.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/config/opencode-endpoint.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/config/schema.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/harness/find-binary.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/hooks/hook-entry.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/hooks/managed-pipeline.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/hooks/normalize.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/hooks/opencode-plugin.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/launch/profile-setup.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/launch/session-entry.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/mcp/add-args.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/mcp/capture.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/mcp/inspect.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/mcp/registry.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/mcp/shared.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/mcp/stdio-transport.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/orchestration/agents-cli.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/orchestration/close.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/orchestration/session-list.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/orchestration/spawn.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/orchestration/status.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/orchestration/terminal-backends/rex.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/scheduler/account-quota-view.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/scheduler/engine.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/scheduler/quota-signal.ts": {
+    "complexity": {
+      "count": 3
+    }
+  },
+  "src/scheduler/recovery.ts": {
+    "complexity": {
+      "count": 3
+    }
+  },
+  "src/scheduler/rollover-engine.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/scheduler/rollover-policy.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/session/cross-provider-resume.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/session/rotation.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/smoke/doctor.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/smoke/post-spawn-validate.ts": {
+    "complexity": {
+      "count": 4
+    }
+  },
+  "src/smoke/runner.ts": {
+    "complexity": {
+      "count": 3
+    }
+  },
+  "src/state/fs-store.ts": {
+    "complexity": {
+      "count": 2
+    }
+  }
+}

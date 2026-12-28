@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { loadConfig } from "../config/schema.js";
 import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { ATTACH_CHILD_ENV, attachChildSession } from "../orchestration/attach.js";
-import { resolveHungryPaths } from "../paths.js";
+import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { describeCandidates, waitForAccount } from "../scheduler/recovery.js";
 import { refreshModelLists } from "../collectors/models.js";
 import { withCurrentModel } from "../config/models.js";
@@ -22,6 +22,7 @@ import {
   readSessionTask,
   rotatedArgs,
   rotationPrompt,
+  type SessionTask,
   droppedFlags,
   withDroppedFlags,
 } from "../session/rotation.js";
@@ -146,6 +147,82 @@ function openLease(
   return lease;
 }
 
+/** Whether a session whose harness has exited goes on elsewhere, or is over. */
+function hasMoreToDo(lease: LeaseRecord, stopped: boolean, task: SessionTask, paths: HungryPaths): boolean {
+  const requested = lease.move_requested === true;
+  if (!stopped && !isQuotaSpent(lease.state) && !(task.headless && requested)) return false;
+  return requested || !hasReported(paths, lease.lease_id);
+}
+
+/** A session whose harness has exited, and the task it was given. */
+interface MovingSession {
+  config: HungryConfig;
+  store: FsStateStore;
+  tier: CapabilityTier;
+  task: SessionTask;
+  lease: LeaseRecord;
+  graceCalls: number;
+}
+
+interface NextRun {
+  placement: Placement;
+  binary: string;
+  argv: string[];
+  transcript: string | null;
+}
+
+/** Moves the session to another account, waiting for one if need be. Null when there is nowhere to go. */
+async function moveSession({ config, store, tier, task, lease, graceCalls }: MovingSession): Promise<NextRun | null> {
+  const { paths } = store;
+  const leaseId = lease.lease_id;
+  const handoffPath = store.handoffFilePath(leaseId);
+  const spent = isQuotaSpent(lease.state);
+  const transcript = exportTranscript(config, paths, lease);
+  const prompt = rotationPrompt(task, handoffPath, transcript, spent);
+  const left = leaveAccount(store, leaseId) ?? lease;
+  log(`Handing off from "${left.account_id}"; moving this session to another account.`);
+
+  const route = () => routeWorkForTier(config, store, paths, { tier, emitScope: false });
+  const waitForQuota = () =>
+    waitForAccount({
+      config,
+      route,
+      pick: (eligible) => eligible.find((c) => c.cli === left.cli),
+      heldUntil: heldAccounts(left),
+      log,
+      onWait: (recovery) =>
+        notifyParent(
+          paths,
+          leaseId,
+          `Out of quota and waiting; next check at ${new Date(recovery.atMs).toISOString()}. Not finished and not hung.`,
+        ),
+    });
+  const candidate =
+    lease.move_requested === true && !spent
+      ? pickRequestedMove((await route()).candidates, left, heldAccounts(left))
+      : (await waitForQuota()).candidate;
+  const binary = candidate && findBinary(HARNESS_BINARY_NAMES[candidate.cli]);
+  if (!binary) {
+    log(`Cannot move this session; the handoff is at ${handoffPath}. Run "hungry-agents status" to see why.`);
+    return null;
+  }
+
+  const account = config.accounts.find((a) => a.id === candidate.account_id)!;
+  moveLease(store, leaseId, candidate, graceCalls);
+  const dropped = droppedFlags(task, candidate.cli);
+  const warning = dropped.length
+    ? ` Not enforced on ${candidate.cli}: \`${dropped.join(" ")}\`, from its ${task.cli} launch.`
+    : "";
+  if (warning) log(warning.trim());
+  notifyParent(paths, leaseId, `Moved to ${account.id}.${warning}`);
+  return {
+    placement: { account, modelSpec: candidate.model_spec },
+    binary,
+    argv: rotatedArgs(task, candidate.cli, withDroppedFlags(prompt, task, candidate.cli)),
+    transcript,
+  };
+}
+
 async function runSession(): Promise<void> {
   const { cli, userArgs } = parseArgv(process.argv.slice(2));
   process.title = `ha:${cli}`;
@@ -254,58 +331,15 @@ async function runSession(): Promise<void> {
     const { code, stopped } = await runHarness(binary, argv, task.headless);
     if (stopped) restoreTerminal();
     const latest = store.getLease(leaseId) ?? lease;
-    const spent = isQuotaSpent(latest);
-    const requested = latest.move_requested === true;
-    const move =
-      !stoppedBySignal &&
-      (stopped || spent || (task.headless && requested)) &&
-      (requested || !hasReported(paths, leaseId));
+    const move = !stoppedBySignal && hasMoreToDo(latest, stopped, task, paths);
     ensureFallbackHandoffOnExit(store, latest);
     if (!move) return finish(code ?? 0);
     if (moves >= maxMoves) return finish(EXIT_QUOTA_ROLLOVER);
 
-    const transcript = exportTranscript(config, paths, latest);
-    const prompt = rotationPrompt(task, handoffPath, transcript, spent);
-    const left = leaveAccount(store, leaseId) ?? latest;
-    log(`Handing off from "${left.account_id}"; moving this session to another account.`);
-
-    const route = () => routeWorkForTier(config, store, paths, { tier, emitScope: false });
-    const waitForQuota = () =>
-      waitForAccount({
-        config,
-        route,
-        pick: (eligible) => eligible.find((c) => c.cli === left.cli),
-        heldUntil: heldAccounts(left),
-        log,
-        onWait: (recovery) =>
-          notifyParent(
-            paths,
-            leaseId,
-            `Out of quota and waiting; next check at ${new Date(recovery.atMs).toISOString()}. Not finished and not hung.`,
-          ),
-      });
-    const candidate =
-      requested && !spent
-        ? pickRequestedMove((await route()).candidates, left, heldAccounts(left))
-        : (await waitForQuota()).candidate;
-    const nextBinary = candidate && findBinary(HARNESS_BINARY_NAMES[candidate.cli]);
-    if (!nextBinary) {
-      log(`Cannot move this session; the handoff is at ${handoffPath}. Run "hungry-agents status" to see why.`);
-      return finish(EXIT_QUOTA_ROLLOVER);
-    }
-
-    const account = config.accounts.find((a) => a.id === candidate.account_id)!;
-    placement = { account, modelSpec: candidate.model_spec };
-    moveLease(store, leaseId, candidate, graceCalls);
-    const dropped = droppedFlags(task, candidate.cli);
-    const warning = dropped.length
-      ? ` Not enforced on ${candidate.cli}: \`${dropped.join(" ")}\`, from its ${task.cli} launch.`
-      : "";
-    if (warning) log(warning.trim());
-    notifyParent(paths, leaseId, `Moved to ${account.id}.${warning}`);
-    binary = nextBinary;
-    argv = rotatedArgs(task, candidate.cli, withDroppedFlags(prompt, task, candidate.cli));
-    if (transcript) sessionEnv["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"] = transcript;
+    const next = await moveSession({ config, store, tier, task, lease: latest, graceCalls });
+    if (!next) return finish(EXIT_QUOTA_ROLLOVER);
+    ({ placement, binary, argv } = next);
+    if (next.transcript) sessionEnv["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"] = next.transcript;
     else delete sessionEnv["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"];
   }
 }

@@ -76,11 +76,11 @@ export async function ensureFreshProbesForRouting(
 export function probeInBackgroundIfStale(
   config: HungryConfig,
   store: FsStateStore,
-  paths: HungryPaths,
   leaseId: string,
   cliMjs: string,
   nowMs: number = Date.now(),
 ): boolean {
+  const { paths } = store;
   const lease = store.getLease(leaseId);
   const account = config.accounts.find((a) => a.id === lease?.account_id);
   if (!account) return false;

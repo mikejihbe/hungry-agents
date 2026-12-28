@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
+import { runDispatch } from "../src/cli/dispatch.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import { waitForAccount } from "../src/scheduler/recovery.js";
 import { droppedFlags, readSessionTask, rotatedArgs, withDroppedFlags } from "../src/session/rotation.js";
@@ -31,6 +32,15 @@ fs.writeFileSync(file, JSON.stringify(quota));`;
 const ASK_TO_MOVE = `execFileSync(process.execPath, [${JSON.stringify(resolve("dist/cli.mjs"))},
   "handoff", "--move", "--summary", "half done"]);`;
 
+/** An agy that runs `beforeStop`, then ends its turn through the real Stop hook. */
+const agyScript = (beforeStop: string, afterStop = "") => `#!${process.execPath}
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+${beforeStop}
+execFileSync(process.execPath, [${JSON.stringify(resolve("dist/hook.mjs"))}, "--harness", "agy", "--event", "Stop"], { input: "{}" });
+${afterStop}
+`;
+
 /**
  * Runs agy in a session. This agy runs `beforeStop`, ends its turn through
  * the real Stop hook and then sits there like an idle TUI; claude records its argv.
@@ -42,17 +52,8 @@ function runAgy(
   beforeStop = SPEND_QUOTA,
 ) {
   const ran = (name: string) => JSON.stringify(join(t.tmp, `${name}-ran`));
-  t.fakeCli(
-    "agy",
-    `#!${process.execPath}
-const { execFileSync } = require("node:child_process");
-const fs = require("node:fs");
-${beforeStop}
-execFileSync(process.execPath, [${JSON.stringify(resolve("dist/hook.mjs"))}, "--harness", "agy", "--event", "Stop"], { input: "{}" });
-fs.writeFileSync(${ran("agy")}, process.env.HUNGRY_AGENTS_LEASE_ID);
-setInterval(() => {}, 1000);
-`,
-  );
+  const idle = `fs.writeFileSync(${ran("agy")}, process.env.HUNGRY_AGENTS_LEASE_ID);\nsetInterval(() => {}, 1000);`;
+  t.fakeCli("agy", agyScript(beforeStop, idle));
   t.fakeCli(
     "claude",
     `#!${process.execPath}
@@ -76,6 +77,34 @@ describe("a session that runs out of quota", () => {
     assert.match(next.argv.at(-1)!, /## Original task\n\nfix the bug[\s\S]*## Handoff/);
     const lease = t.store.getLease(leaseId)!;
     assert.deepEqual([lease.account_id, lease.state], ["claude:default", "EXITED"]);
+  });
+
+  it("is reported by dispatch with every account it ran on, and ends at --max-rollovers", () => {
+    for (const [limit, expected] of [
+      [[], [["agy:default", "agy", 75], ["claude:default", "claude", 9]]],
+      [["--max-rollovers", "0"], [["agy:default", "agy", 75]]],
+    ] as const) {
+      const t = workspace();
+      t.fakeCli("agy", agyScript(SPEND_QUOTA));
+      t.fakeCli("claude", "#!/bin/sh\nexit 9\n");
+      const res = t.cli("dispatch", "--cli", "agy", "--prompt", "fix the bug", "--json", ...limit);
+      assert.equal(res.status, 1, res.stderr);
+      const { ok, attempts } = JSON.parse(res.stdout) as Awaited<ReturnType<typeof runDispatch>>;
+      assert.equal(ok, false);
+      assert.deepEqual(attempts.map((a) => [a.account_id, a.cli, a.exit_code]), expected);
+      assert.ok(attempts[0]!.handoff_file, "the fallback handoff is written");
+    }
+  });
+
+  it("refuses a dispatch that cannot start", async () => {
+    const t = workspace();
+    for (const [opts, why] of [
+      [{ importContextFile: "x.md" }, /requires an explicit harness/],
+      [{ parentLeaseId: "a", resumeLeaseId: "b" }, /cannot combine/],
+      [{ parentLeaseId: "nope" }, /Parent lease/],
+    ] as const) {
+      await assert.rejects(runDispatch(opts, t.paths), why);
+    }
   });
 
   it("moves before that when the agent runs handoff --move", () => {
@@ -128,6 +157,27 @@ describe("carrying a session's arguments to the next account", () => {
     const task = readSessionTask("claude", ["--resume", "abc", "--verbose", "-p", "do it"]);
     assert.equal(task.headless, true);
     assert.deepEqual(rotatedArgs(task, "claude", "next"), ["--verbose", "-p", "next"]);
+  });
+
+  it("finds the prompt, and whether the run is headless, in each harness's own syntax", () => {
+    for (const [cli, args, headless, prompt] of [
+      ["claude", ["hi", "--verbose"], false, "hi"],
+      ["claude", ["--model", "opus", "x", "hi"], false, "hi"],
+      ["claude", ["--model", "opus"], false, undefined],
+      ["claude", ["--print"], true, undefined],
+      ["claude", [], false, undefined],
+      ["agy", ["-i", "hi"], false, "hi"],
+      ["agy", ["hi"], false, undefined],
+      ["opencode", ["run", "hi"], true, "hi"],
+      ["opencode", ["run"], true, undefined],
+      ["opencode", ["--prompt", "hi"], false, "hi"],
+      ["opencode", ["project"], false, undefined],
+    ] as const) {
+      const task = readSessionTask(cli, [...args]);
+      assert.deepEqual([task.headless, task.args[task.promptAt]], [headless, prompt], `${cli} ${args.join(" ")}`);
+    }
+    // A resume flag takes the next word only when that is not another flag.
+    assert.deepEqual(readSessionTask("claude", ["--resume", "--verbose", "--session=a", "-c", "-r", "id"]).args, ["--verbose"]);
   });
 
   it("tells another harness which flags it is not enforcing", () => {

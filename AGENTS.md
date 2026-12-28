@@ -83,6 +83,11 @@ feature intact. These are the habits that had let it grow.
   validation from the definition they describe.
 - **Search, then write.** Look for an existing helper before adding one. When a
   second copy of something appears, move it to a shared place in the same change.
+- **Limits are checked.** ESLint holds `src` to 500 lines a file and, per
+  function, 60 statements, 5 parameters and a complexity of 10.
+  `eslint-suppressions.json` counts the older functions over the limit, and only
+  shrinks. Never add to it: split the new function with a table or early returns.
+  After simplifying an old one, run `npx eslint . --prune-suppressions`.
 - **Imports point down.** `docs/principles.md` lists the layers in `src`, and
   `npm run check` fails on an import that points up. Its message says what to do
   instead.

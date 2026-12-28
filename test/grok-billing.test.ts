@@ -76,6 +76,21 @@ describe("extractGrokBillingMetrics", () => {
     assert.equal(metrics.resetsAtMs, Date.parse("2026-12-10T00:00:00Z"));
   });
 
+  it("reads each legacy spelling of use and reset time", () => {
+    const at = Date.parse("2026-12-10T00:00:00Z");
+    for (const [usage, usedFraction, resetsAtMs] of [
+      [{ weekly: { used_percent: 25, resets_at: at / 1000 } }, 0.25, at],
+      [{ utilization: 0.4, resetTime: at }, 0.4, at],
+      [{ utilization: 40, reset_time: "2026-12-10T00:00:00Z" }, 0.4, at],
+      [{ remaining_fraction: 0.75, resetsAt: 0 }, 0.25, null],
+      [{ remainingPercent: 75 }, 0.25, null],
+      [{ primary: {}, usedPercent: 10 }, null, null],
+    ] as const) {
+      assert.deepEqual(extractGrokBillingMetrics({ usage }), { usedFraction, resetsAtMs }, JSON.stringify(usage));
+    }
+    assert.deepEqual(extractGrokBillingMetrics({}), { usedFraction: null, resetsAtMs: null });
+  });
+
   it("reports unknown usage for the real free-tier payload", () => {
     // Exact shape returned by grok 1.0.100 for a Free-tier account.
     const metrics = extractGrokBillingMetrics({

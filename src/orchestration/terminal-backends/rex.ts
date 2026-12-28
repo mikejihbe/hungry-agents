@@ -43,6 +43,13 @@ function envFlag(raw: string | undefined): boolean | undefined {
   return undefined;
 }
 
+/** The first of these windows that is still there, else the one we run in. */
+function findAnchorWindow(env: NodeJS.ProcessEnv, windowIds: string[]): string | undefined {
+  const blocks = listRexSessionBlocks(env);
+  const live = windowIds.find((id) => blocks.some((b) => b.window_id === id));
+  return live ?? blocks.find((b) => b.block_id === env["REX_BLOCK"]?.trim())?.window_id;
+}
+
 /**
  * Start a child under a new Rex terminal window/block (`rex run --json`),
  * name its leftnav entry clearly, and position it right beneath its parent/sibling window.
@@ -76,10 +83,7 @@ export function spawnChildInRex(
   const keepOpen = input.keepOpen ?? envFlag(env["HUNGRY_AGENTS_REX_KEEP_OPEN"]) ?? false;
 
   // Look before spawning, while the parent's block is easy to tell from the new one.
-  const blocks = listRexSessionBlocks(env);
-  const parentWindow = blocks.find((b) => b.block_id === env["REX_BLOCK"]?.trim())?.window_id;
-  const anchor =
-    input.candidateAfterWindowIds?.find((id) => blocks.some((b) => b.window_id === id)) ?? parentWindow;
+  const anchor = findAnchorWindow(env, input.candidateAfterWindowIds ?? []);
 
   const envFile = writeRexEnvFile(paths, env);
   const { nodeExecPath, rexLaunchMjs } = resolveDistBundlePaths();
