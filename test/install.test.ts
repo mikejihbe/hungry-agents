@@ -159,14 +159,14 @@ const filesIn = (s: Sandbox) =>
 /** Starts one session on each harness we support, so that each gets what a launch writes. */
 function useEveryHarness(s: Sandbox) {
   s.fakeCli("security", `#!/bin/sh\necho "$@" >> "${join(s.tmp, "bin", "security-calls")}"\n`);
-  for (const cli of ["claude", "grok", "agy", "opencode"]) {
+  for (const cli of ["claude", "grok", "agy", "opencode", "codex"]) {
     s.fakeCli(cli, "#!/bin/sh\nexit 0\n");
     s.account(`${cli}:a`, { collector: "manual", windows: [] });
   }
   s.save();
   saveSharedMcp(s.paths, { files: { command: "npx", args: ["files"] } });
   assert.equal(s.cli("install").status, 0);
-  for (const cli of ["claude", "grok", "agy", "opencode"]) {
+  for (const cli of ["claude", "grok", "agy", "opencode", "codex"]) {
     const res = s.run("session", ["--cli", cli, "--", "hi"], { env: { HUNGRY_AGENTS_FORCE_ACCOUNT: `${cli}:a` } });
     assert.equal(res.status, 0, `${cli}: ${res.stderr}`);
   }

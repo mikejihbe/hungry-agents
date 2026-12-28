@@ -41,6 +41,7 @@ describe("buildInteractiveArgs", () => {
       ["cursor", ["hi"]],
       ["agy", ["-i", "hi"]],
       ["opencode", ["--prompt", "hi"]],
+      ["codex", ["hi"]],
     ] as const) {
       assert.deepEqual(buildInteractiveArgs(cli, "hi"), args);
       assert.deepEqual(buildInteractiveArgs(cli, ""), []);
@@ -126,6 +127,7 @@ describe("prepareSessionLaunchConfig", () => {
       ["agy", ["--model", "mine", "hi"]],
       ["grok", ["-m", "mine", "hi"]],
       ["opencode", ["run", "--model", "mine", "hi"]],
+      ["codex", ["exec", "-m", "mine", "hi"]],
     ] as const) {
       const { finalArgv } = launch(`${cli}:a`, { model: { model: "tiers" }, argv: [...argv] });
       assert.ok(!finalArgv.includes("tiers"), `${cli} ${argv.join(" ")}`);

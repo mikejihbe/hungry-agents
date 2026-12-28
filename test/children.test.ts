@@ -35,7 +35,7 @@ const until = async (what: string, done: () => boolean) => {
 };
 
 describe("a child session", () => {
-  for (const cli of ["claude", "agy", "grok", "opencode"] as const) {
+  for (const cli of ["claude", "agy", "grok", "opencode", "codex"] as const) {
     it(`starts, reports, can be read and is closed: ${cli}`, async () => {
       const s = parentOf(cli);
       const spawned = s.as(s.parent, "spawn", "--cli", cli, "--prompt", "write a poem", "--detach", "--json");
