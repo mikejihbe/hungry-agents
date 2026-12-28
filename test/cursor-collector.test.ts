@@ -17,10 +17,10 @@ describe("Cursor", () => {
     assert.equal(collector, "cursor-dashboard");
     assert.deepEqual(windows.map((w) => w.id), ["billing-cycle", "billing-cycle-auto", "billing-cycle-api"]);
     for (const [tier, model] of [
-      ["max", "grok-4.7-xhigh"],
-      ["high", "grok-4.7-high"],
-      ["medium", "composer-2.5"],
-      ["low", "composer-2.5"],
+      ["max", "grok-*-xhigh"],
+      ["high", "grok-*-high"],
+      ["medium", "composer-*"],
+      ["low", "composer-*"],
     ] as const) {
       assert.equal(models[tier]?.model, model);
       assert.deepEqual(models[tier]?.windows, ["billing-cycle", "billing-cycle-auto"]);

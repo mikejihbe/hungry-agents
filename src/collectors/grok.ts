@@ -68,13 +68,27 @@ export function extractGrokBillingMetrics(result: Json): {
   };
 }
 
+const grokProfileDir = (account: AccountSpec, paths: HungryPaths): string =>
+  account.profile_dir ?? join(paths.profilesDir, account.id);
+
+/** GROK_HOME isolates sign-in and sessions while HOME keeps ~/.gitconfig and ~/.ssh. */
+export function grokAccountEnv(account: AccountSpec, paths: HungryPaths) {
+  const GROK_HOME = account.env.GROK_HOME ?? join(grokProfileDir(account, paths), "grok");
+  return { GROK_HOME, GROK_AUTH_PATH: account.env.GROK_AUTH_PATH ?? join(GROK_HOME, "auth.json") };
+}
+
+/** Keeps a check off the default ~/.grok/leader.sock. */
+export const grokProbeArgs = (account: AccountSpec, paths: HungryPaths): string[] => [
+  "--leader-socket",
+  join(grokProfileDir(account, paths), "leader-probe.sock"),
+];
+
 /** Asks a private `grok agent stdio` for the account's billing over JSON-RPC. */
-function requestGrokBilling(account: AccountSpec, binary: string, socket: string, env: NodeJS.ProcessEnv): Promise<Json> {
+function requestGrokBilling(account: AccountSpec, binary: string, socketArgs: string[], env: NodeJS.ProcessEnv): Promise<Json> {
   const timeoutMs = account.collector_options.timeout_ms ?? 7000;
   const manually = `via: hungry-agents set-quota ${account.id} <window> <pct>`;
   return new Promise((resolve, reject) => {
-    // `--leader-socket` keeps the probe off the default ~/.grok/leader.sock.
-    const child = spawn(binary, ["agent", "stdio", "--leader-socket", socket], {
+    const child = spawn(binary, ["agent", "stdio", ...socketArgs], {
       env,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -154,11 +168,9 @@ export function collectGrokQuota(account: AccountSpec, paths: HungryPaths): Prom
     const binary = account.collector_options.binary ?? findBinary("grok");
     if (!binary) throw new ProbeFailure("unreachable", "grok binary not found on PATH");
 
-    const profileDir = account.profile_dir ?? join(paths.profilesDir, account.id);
-    mkdirSync(profileDir, { recursive: true });
-    // GROK_HOME isolates sign-in and sessions while HOME keeps ~/.gitconfig and ~/.ssh.
-    const grokHome = account.env.GROK_HOME ?? join(profileDir, "grok");
-    const authFile = account.env.GROK_AUTH_PATH ?? join(grokHome, "auth.json");
+    mkdirSync(grokProfileDir(account, paths), { recursive: true });
+    const signIn = grokAccountEnv(account, paths);
+    const authFile = signIn.GROK_AUTH_PATH;
     if (!existsSync(authFile) && !account.env.GROK_OAUTH_TOKEN && !account.env.XAI_API_KEY) {
       throw new ProbeFailure(
         "auth_err",
@@ -166,10 +178,9 @@ export function collectGrokQuota(account: AccountSpec, paths: HungryPaths): Prom
       );
     }
 
-    const billing = await requestGrokBilling(account, binary, join(profileDir, "leader-probe.sock"), {
+    const billing = await requestGrokBilling(account, binary, grokProbeArgs(account, paths), {
       ...process.env,
-      GROK_HOME: grokHome,
-      GROK_AUTH_PATH: authFile,
+      ...signIn,
       ...account.env,
     });
     const { usedFraction, resetsAtMs } = extractGrokBillingMetrics(billing);

@@ -30,6 +30,24 @@ To check this against the real CLIs, run `npm run test:smoke:matrix` from a
 managed session. Unit tests and offline smoke cannot show that a harness loaded
 our hooks.
 
+## When a new model appears
+
+Accounts name a model family, and each CLI's own list fills in the version, so a
+new version needs no release. `*` in a model name is the version: `grok-*`,
+`gemini-*-neon-high`. Claude's aliases (`opus`) do the same job.
+
+`npm run test:smoke:live` compares each account's models with what its CLI lists,
+and warns `<account>:models:new` when the CLI lists one we have not seen. Then:
+
+1. Add the ids to `src/config/known-models.json`. It stands in for a CLI's list
+   when that can't be read. Remove ids the CLI no longer lists.
+2. If it is a new family, or a name whose version moved, decide whether a tier in
+   `HARNESS_DEFAULTS` (`src/config/mutate.ts`) should use it. Never put an exact
+   version there.
+3. Add its price to `src/pricing/fallback.json`.
+4. Run `npm run test:smoke:matrix`. Its `model_turn` checks run a turn on every
+   tier, because a CLI can refuse a name that looks right.
+
 ## CLI commands are usable by agents
 
 Agents run this CLI as much as people do.

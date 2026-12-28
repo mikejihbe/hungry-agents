@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { expandTilde, type HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
+import { replaceOldDefaultModels } from "./mutate.js";
 import { normalizeOriginUrl } from "../project/origin.js";
 import { normalizeTagArray, UNTAGGED_PROJECT_POLICIES } from "../project/scope.js";
 import {
@@ -345,7 +346,10 @@ export function loadConfigFromTomlString(
       `Invalid TOML syntax: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  return validateConfigObject(parsed, paths);
+  const config = validateConfigObject(parsed, paths);
+  // Without the mark, the file was saved when defaults still named one version.
+  if ((parsed as { model_patterns?: unknown }).model_patterns !== true) replaceOldDefaultModels(config.accounts);
+  return config;
 }
 
 export function loadConfig(paths: HungryPaths = resolveHungryPaths()): HungryConfig {
@@ -368,7 +372,7 @@ export function saveConfig(
   const header =
     "# hungry-agents configuration (managed via CLI: `hungry-agents login`, `hungry-agents config`, `hungry-agents account`)";
   const tmpPath = `${paths.configFile}.${process.pid}.tmp`;
-  writeFileSync(tmpPath, `${header}\n${stringifyToml(withoutUndefined(validated))}\n`, "utf8");
+  writeFileSync(tmpPath, `${header}\n${stringifyToml({ model_patterns: true, ...withoutUndefined(validated) })}\n`, "utf8");
   renameSync(tmpPath, paths.configFile);
 }
 

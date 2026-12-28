@@ -1,3 +1,4 @@
+import { withCurrentModel } from "../config/models.js";
 import { accountMaxOverageUsd } from "../overage/account.js";
 import { loadOverageLedger } from "../overage/ledger.js";
 import { resolveProjectScope } from "../project/resolve.js";
@@ -83,7 +84,7 @@ export function selectAccount(
     cli: account.cli,
     role: modelSpec.role,
     tier,
-    model_spec: modelSpec,
+    model_spec: withCurrentModel(account, modelSpec, store.paths),
     active_leases: store.getActiveLeases(account.id).length,
     max_concurrency: account.max_concurrency ?? null,
     warm_cache_tokens: 0,

@@ -63,7 +63,7 @@ function printRouting(res: ReturnType<typeof selectAccount>): void {
     : "NONE";
   say(`  Selected: ${picked}\n`);
   for (const c of res.candidates) {
-    const who = `${c.account_id.padEnd(20)} cli=${c.cli.padEnd(8)} role=${c.role.padEnd(8)}`;
+    const who = `${c.account_id.padEnd(20)} cli=${c.cli.padEnd(8)} role=${c.role.padEnd(8)} model=${c.model_spec.model ?? "(CLI default)"}`;
     if (!c.eligible) {
       say(`  [SKIP]     ${who} — ${c.disqualify_reason ?? "ineligible"}`);
       continue;
