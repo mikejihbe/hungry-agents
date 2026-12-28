@@ -184,7 +184,7 @@ test("the smoke probe answers like an MCP server, and every harness config rende
   assert.match(out, /smoke_probe/);
   assert.match(readFileSync(log, "utf8"), /tools\/list/);
   assert.deepEqual(
-    checkMcpRendering(["claude", "agy", "grok", "opencode"]).map((c) => c.severity),
-    ["pass", "pass", "pass", "pass"],
+    checkMcpRendering(["claude", "agy", "grok", "opencode", "codex"]).map((c) => c.severity),
+    ["pass", "pass", "pass", "pass", "pass"],
   );
 });
