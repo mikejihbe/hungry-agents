@@ -7,6 +7,7 @@ import { buildInteractiveArgs } from "../src/harness/argv.js";
 import { sharedMcpPath } from "../src/mcp/shared.js";
 import { childPrompt, childWindowLabel } from "../src/orchestration/spawn.js";
 import { buildShimLaunchEnv } from "../src/session/routed-launcher.js";
+import { readSessionTask, rotatedArgs } from "../src/session/rotation.js";
 import { ensureHarnessPluginArtifacts } from "../src/shims/harness-artifacts.js";
 import { prepareSessionLaunchConfig } from "../src/shims/profile-setup.js";
 import type { AccountSpec, ModelTierSpec } from "../src/types.js";
@@ -43,6 +44,29 @@ describe("buildInteractiveArgs", () => {
     ] as const) {
       assert.deepEqual(buildInteractiveArgs(cli, "hi"), args);
       assert.deepEqual(buildInteractiveArgs(cli, ""), []);
+    }
+  });
+});
+
+describe("interactive launches with the caller's own harness args", () => {
+  it("keeps them, after the prompt so that a flag taking many values cannot swallow it", () => {
+    const extra = ["--resume", "abc", "--disallowedTools", "Bash"];
+    assert.deepEqual(buildInteractiveArgs("claude", "hi", extra), ["hi", ...extra]);
+    assert.deepEqual(buildInteractiveArgs("agy", "hi", extra), ["-i", "hi", ...extra]);
+    assert.deepEqual(buildInteractiveArgs("claude", "", extra), extra);
+  });
+
+  it("lets a permission flag stand in place of the bypass", () => {
+    const argv = buildInteractiveArgs("claude", "hi", ["--permission-mode", "plan"]);
+    const { finalArgv } = launch("claude:personal", { argv });
+    assert.ok(!finalArgv.includes("--dangerously-skip-permissions"));
+    assert.equal(finalArgv[finalArgv.indexOf("--permission-mode") + 1], "plan");
+  });
+
+  it("replaces the prompt, not adds a second one, when the session moves accounts", () => {
+    for (const cli of ["claude", "grok"] as const) {
+      const task = readSessionTask(cli, buildInteractiveArgs(cli, "old", ["--permission-mode", "plan"]));
+      assert.deepEqual(rotatedArgs(task, cli, "new"), ["new", "--permission-mode", "plan"]);
     }
   });
 });

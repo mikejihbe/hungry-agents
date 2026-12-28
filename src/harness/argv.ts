@@ -1,10 +1,14 @@
 import type { HarnessId } from "../types.js";
 
-/** Args that open a CLI's interactive TUI, optionally seeded with a first prompt. */
-export function buildInteractiveArgs(cli: HarnessId, prompt: string): string[] {
-  if (!prompt) return [];
-  if (cli === "agy") return ["-i", prompt];
-  return cli === "opencode" ? ["--prompt", prompt] : [prompt];
+/**
+ * Args that open a CLI's interactive TUI, optionally seeded with a first prompt,
+ * then the caller's own. The prompt comes first: a flag such as claude's
+ * `--disallowedTools` takes every value after it.
+ */
+export function buildInteractiveArgs(cli: HarnessId, prompt: string, extraArgs: string[] = []): string[] {
+  if (!prompt) return [...extraArgs];
+  if (cli === "agy") return ["-i", prompt, ...extraArgs];
+  return [...(cli === "opencode" ? ["--prompt"] : []), prompt, ...extraArgs];
 }
 
 /** Args that run one prompt and exit; the caller's own flags replace ours. */

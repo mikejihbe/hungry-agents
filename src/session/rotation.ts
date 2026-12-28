@@ -102,6 +102,8 @@ export function readSessionTask(cli: HarnessId, args: string[]): SessionTask {
   let promptAt = kept.findIndex((a) => ["-p", "--print", "-i", "--prompt"].includes(a));
   if (promptAt !== -1) {
     promptAt = kept[promptAt + 1] === undefined ? -1 : promptAt + 1;
+  } else if ((cli === "claude" || cli === "grok" || cli === "cursor") && kept[0] && !kept[0].startsWith("-")) {
+    promptAt = 0;
   } else if (cli !== "agy") {
     const last = kept.length - 1;
     const positional =

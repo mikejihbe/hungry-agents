@@ -61,3 +61,28 @@ process.exit(42);
     assert.deepEqual(argv.slice(-2), ["--foo", "bar"]);
   });
 });
+
+describe("hungry-agents spawn", () => {
+  it("hands args after -- to an interactive child, and adds no bypass over a permission flag", () => {
+    const s = sandbox();
+    const account = s.account("claude:personal");
+    s.save();
+    s.quota(account.id, { "5h": [0.15, 3], "7d": [0.05, 120] });
+    const captured = join(s.tmp, "captured.json");
+    s.fakeCli(
+      "claude",
+      `#!${process.execPath}
+require("node:fs").writeFileSync(${JSON.stringify(captured)}, JSON.stringify(process.argv.slice(2)));
+`,
+    );
+    const parent = s.lease(account.id);
+    const res = s.cli(
+      "spawn", "--parent-lease", parent.lease_id, "--terminal-backend", "hooks_only",
+      "--interactive", "--prompt", "hi", "--", "--resume", "abc", "--permission-mode", "plan",
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const argv = JSON.parse(readFileSync(captured, "utf8")) as string[];
+    assert.deepEqual(argv.slice(argv.indexOf("hi")), ["hi", "--resume", "abc", "--permission-mode", "plan"]);
+    assert.ok(!argv.includes("--dangerously-skip-permissions"), argv.join(" "));
+  });
+});
