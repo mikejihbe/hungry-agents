@@ -2,10 +2,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { launchMcp, MCP_EXTRA_ENV } from "../mcp/registry.js";
 import {
   agyManagedPath,
-  launchMcp,
-  MCP_EXTRA_ENV,
   openCodeConfigContent,
   syncAgyMcp,
   syncGrokMcp,

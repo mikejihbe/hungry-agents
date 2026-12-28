@@ -6,9 +6,9 @@ import { loadConfig } from "../config/schema.js";
 import { permissionBypassFlag } from "../harness/permissions.js";
 import { buildHungryAgentsSessionPreamble } from "../hooks/session-preamble.js";
 import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
+import { launchMcp } from "../mcp/registry.js";
 import {
   agyManagedPath,
-  launchMcp,
   openCodeConfigContent,
   type SharedMcpServers,
   syncAgyMcp,

@@ -24,7 +24,6 @@ import {
   type HarnessId,
   type HungryConfig,
 } from "../types.js";
-import type { ChildIntrospectionBundle } from "./child-introspect.js";
 import { checkMcpRendering, startMcpProbe } from "./mcp.js";
 import { modelListChecks, modelTurnChecks } from "./models.js";
 import {
@@ -37,7 +36,7 @@ import {
   validatePassthrough,
   validatePostSpawn,
 } from "./post-spawn-validate.js";
-import { checksAbout, errorText, type SmokeCheck, type SmokeReport, type SmokeRunOptions } from "./types.js";
+import { checksAbout, errorText, type ChildIntrospectionBundle, type SmokeCheck, type SmokeReport, type SmokeRunOptions } from "./types.js";
 
 const globalCheck = checksAbout("global");
 
