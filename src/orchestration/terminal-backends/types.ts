@@ -1,19 +1,22 @@
-import { HungryPaths } from "../../paths.js";
+import type { HungryPaths } from "../../paths.js";
 
-/** Stable id for a terminal/session integration (`internal`, `hooks_only`, or an add-on). */
-export type TerminalBackendId = string;
-
+/** Where a child runs. Only the backend that made it knows what else is in it. */
 export interface TerminalSpawnHandle {
-  backend_id: TerminalBackendId;
-  /** Opaque to hungry-agents core; interpreted only by the owning backend. */
-  handle_json: Record<string, unknown>;
-  tail_log_path?: string | null;
+  block_id?: string;
+  window_id?: string | null;
+  child_lease_id?: string;
+  /** The user's own terminal, which closing the child must leave open. */
+  borrowed?: boolean;
+  [field: string]: unknown;
 }
 
-export interface TerminalNudgeInput {
-  child_lease_id: string;
-  body: string;
-  submit?: boolean;
+/** The handle on a spawn row; empty when there is none. */
+export function parseHandle(json: string | null): TerminalSpawnHandle {
+  try {
+    return (JSON.parse(json ?? "{}") as TerminalSpawnHandle | null) ?? {};
+  } catch {
+    return {};
+  }
 }
 
 export interface TerminalNudgeResult {
@@ -21,34 +24,23 @@ export interface TerminalNudgeResult {
   detail?: string;
 }
 
-export interface TerminalActivityUpdate {
-  state: string | null;
-  at_ms: number;
-}
-
 /**
  * Optional integration that owns where a child CLI runs (PTY, multiplexer pane, etc.).
  * Core orchestration (SQLite IPC + hooks) works without any backend (`hooks_only`).
  */
 export interface TerminalBackend {
-  id: TerminalBackendId;
+  /** Stable id (`internal`, `hooks_only`, or an add-on's own). */
+  id: string;
   /** Shown in doctor / `agents status`. */
   label: string;
   /** When false, spawn falls back or refuses PTY features only — IPC still works. */
   available(paths: HungryPaths): boolean;
-  /**
-   * Future: start child under this backend. Not required for `hooks_only`.
-   */
-  spawn?(): Promise<TerminalSpawnHandle>;
   /** Inject a short wake line (nudge). No-op when unavailable. */
   deliverNudge(
     paths: HungryPaths,
     handle: TerminalSpawnHandle,
-    input: TerminalNudgeInput,
+    input: { child_lease_id: string; body: string; submit?: boolean },
   ): Promise<TerminalNudgeResult>;
   /** Optional tail/scrollback for supervisor fallback; primary UX may live in the host UI. */
-  readTail?(
-    handle: TerminalSpawnHandle,
-    lines: number,
-  ): Promise<{ text: string; source: string } | null>;
+  readTail?(paths: HungryPaths, handle: TerminalSpawnHandle, lines: number): string | null;
 }

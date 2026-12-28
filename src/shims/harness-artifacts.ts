@@ -1,299 +1,123 @@
-import { ensureRunner, type Runner } from "./runner.js";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HungryPaths } from "../paths.js";
+import type { HungryPaths } from "../paths.js";
+import { ensureRunner, type Runner } from "./runner.js";
 
 export interface DistBundlePaths {
   nodeExecPath: string;
+  distDir: string;
   cliMjs: string;
   shimMjs: string;
   hookMjs: string;
   mcpMjs: string;
   rexLaunchMjs: string;
-  opencodePluginMjs: string;
 }
 
 export function resolveDistBundlePaths(): DistBundlePaths {
-  const thisFile = fileURLToPath(import.meta.url);
-  let distDir = dirname(thisFile);
-  if (!existsSync(join(distDir, "shim.mjs"))) {
-    const candidateSibling = resolve(join(distDir, "..", "dist"));
-    if (existsSync(join(candidateSibling, "shim.mjs"))) {
-      distDir = candidateSibling;
-    }
-  }
+  const here = dirname(fileURLToPath(import.meta.url));
+  // Tests are bundled next to `dist`, not in it.
+  const distDir = [here, resolve(here, "..", "dist")].find((dir) => existsSync(join(dir, "shim.mjs"))) ?? here;
   return {
     nodeExecPath: process.execPath,
-    cliMjs: resolve(join(distDir, "cli.mjs")),
-    shimMjs: resolve(join(distDir, "shim.mjs")),
-    hookMjs: resolve(join(distDir, "hook.mjs")),
-    mcpMjs: resolve(join(distDir, "mcp.mjs")),
-    rexLaunchMjs: resolve(join(distDir, "rex-launch.mjs")),
-    opencodePluginMjs: resolve(join(distDir, "opencode-plugin.mjs")),
+    distDir,
+    cliMjs: join(distDir, "cli.mjs"),
+    shimMjs: join(distDir, "shim.mjs"),
+    hookMjs: join(distDir, "hook.mjs"),
+    mcpMjs: join(distDir, "mcp.mjs"),
+    rexLaunchMjs: join(distDir, "rex-launch.mjs"),
   };
 }
 
-export function buildCrossPlatformHookCommand(
-  bundles: DistBundlePaths,
-  runner: Runner,
+export function writeJsonFile(file: string, value: unknown): void {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(value, null, 2) + "\n", "utf8");
+}
+
+/** A JSON object from disk; empty when the file is missing or not readable as one. */
+export function readJsonObject(file: string): Record<string, unknown> {
+  try {
+    return Object(JSON.parse(readFileSync(file, "utf8"))) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+/** The script that harness settings name instead of this build; see `runner.ts`. */
+export function currentRunner(dataDir: string, options?: { install?: boolean }): Runner {
+  return ensureRunner(dataDir, resolveDistBundlePaths().distDir, options);
+}
+
+export function hookCommand(
+  { file }: Runner,
   harness: "claude" | "grok" | "agy",
-  event:
-    | "PreToolUse"
-    | "PostToolUse"
-    | "PreInvocation"
-    | "Stop"
-    | "StopFailure"
-    | "SessionStart"
-    | "MailWatch",
-): string {
-  return `"${bundles.nodeExecPath}" "${runner.file}" hook --harness ${harness} --event ${event}`;
+  event: string,
+  timeout = 5,
+): { type: "command"; command: string; timeout: number } {
+  const command = `"${process.execPath}" "${file}" hook --harness ${harness} --event ${event}`;
+  return { type: "command", command, timeout };
+}
+
+/** Our hooks in the `hooks.json` format that Claude Code and Grok share. */
+export function claudeFormatHooks(runner: Runner, harness: "claude" | "grok", timeout?: number) {
+  const hook = (event: string) => hookCommand(runner, harness, event, timeout);
+  return {
+    PreToolUse: [{ matcher: ".*", hooks: [hook("PreToolUse")] }],
+    PostToolUse: [{ matcher: ".*", hooks: [hook("PostToolUse")] }],
+    Stop: [{ hooks: [hook("Stop")] }],
+    StopFailure: [{ hooks: [hook("StopFailure")] }],
+  };
+}
+
+export function hungryMcpServer({ file }: Runner): { command: string; args: string[] } {
+  return { command: process.execPath, args: [file, "mcp"] };
+}
+
+/** Where `install` puts the files that sessions load. */
+export function harnessArtifactPaths(paths: HungryPaths) {
+  return {
+    claudePluginDir: join(paths.pluginsDir, "claude-plugin"),
+    grokCompatConfigDir: join(paths.pluginsDir, "grok-compat"),
+    agySettingsFile: join(paths.pluginsDir, "agy", "session-settings.json"),
+    opencodePluginStub: join(paths.pluginsDir, "opencode", "hungry-agents.js"),
+  };
 }
 
 export function ensureHarnessPluginArtifacts(
   paths: HungryPaths,
-  bundles: DistBundlePaths = resolveDistBundlePaths(),
   options: { install?: boolean } = {},
-): {
-  claudePluginDir: string;
-  grokCompatConfigDir: string;
-  agySettingsFile: string;
-} {
-  const runner = ensureRunner(paths.dataDir, dirname(bundles.hookMjs), options);
-  const claudePluginDir = join(paths.pluginsDir, "claude-plugin");
-  mkdirSync(join(claudePluginDir, ".claude-plugin"), { recursive: true });
-  mkdirSync(join(claudePluginDir, "hooks"), { recursive: true });
-
-  writeFileSync(
-    join(claudePluginDir, ".claude-plugin", "plugin.json"),
-    JSON.stringify(
-      {
-        name: "hungry-agents",
-        version: "0.4.0",
-        description:
-          "Quota-paced 85% drain warning, 90% wrap-up fuse, and budget MCP tools",
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
-
+): ReturnType<typeof harnessArtifactPaths> {
+  const runner = currentRunner(paths.dataDir, options);
+  const artifacts = harnessArtifactPaths(paths);
+  writeJsonFile(join(artifacts.claudePluginDir, ".claude-plugin", "plugin.json"), {
+    name: "hungry-agents",
+    version: "0.4.0",
+    description: "Quota-paced 85% drain warning, 90% wrap-up fuse, and budget MCP tools",
+  });
   // Stays running while the session is idle, so a child's result can start a turn.
-  const mailWatch = {
-    type: "command",
-    command: buildCrossPlatformHookCommand(bundles, runner, "claude", "MailWatch"),
-    asyncRewake: true,
-    timeout: 86_400,
-  };
+  const mailWatch = { ...hookCommand(runner, "claude", "MailWatch", 86_400), asyncRewake: true };
+  writeJsonFile(join(artifacts.claudePluginDir, "hooks", "hooks.json"), {
+    hooks: {
+      ...claudeFormatHooks(runner, "claude"),
+      Stop: [{ hooks: [hookCommand(runner, "claude", "Stop"), mailWatch] }],
+      SessionStart: [{ hooks: [hookCommand(runner, "claude", "SessionStart"), mailWatch] }],
+    },
+  });
+  writeJsonFile(join(artifacts.claudePluginDir, ".mcp.json"), {
+    mcpServers: { "hungry-agents": hungryMcpServer(runner) },
+  });
 
-  writeFileSync(
-    join(claudePluginDir, "hooks", "hooks.json"),
-    JSON.stringify(
-      {
-        hooks: {
-          PreToolUse: [
-            {
-              matcher: ".*",
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    runner,
-                    "claude",
-                    "PreToolUse",
-                  ),
-                  timeout: 5,
-                },
-              ],
-            },
-          ],
-          PostToolUse: [
-            {
-              matcher: ".*",
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    runner,
-                    "claude",
-                    "PostToolUse",
-                  ),
-                  timeout: 5,
-                },
-              ],
-            },
-          ],
-          Stop: [
-            {
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    runner,
-                    "claude",
-                    "Stop",
-                  ),
-                  timeout: 5,
-                },
-                mailWatch,
-              ],
-            },
-          ],
-          StopFailure: [
-            {
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    runner,
-                    "claude",
-                    "StopFailure",
-                  ),
-                  timeout: 5,
-                },
-              ],
-            },
-          ],
-          SessionStart: [
-            {
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    runner,
-                    "claude",
-                    "SessionStart",
-                  ),
-                  timeout: 5,
-                },
-                mailWatch,
-              ],
-            },
-          ],
-        },
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
+  writeJsonFile(join(artifacts.grokCompatConfigDir, "settings.json"), {
+    hooks: claudeFormatHooks(runner, "grok", 4),
+  });
 
-  writeFileSync(
-    join(claudePluginDir, ".mcp.json"),
-    JSON.stringify(
-      {
-        mcpServers: {
-          "hungry-agents": {
-            command: bundles.nodeExecPath,
-            args: [runner.file, "mcp"],
-          },
-        },
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
-
-  const grokCompatConfigDir = join(paths.pluginsDir, "grok-compat");
-  mkdirSync(grokCompatConfigDir, { recursive: true });
-  writeFileSync(
-    join(grokCompatConfigDir, "settings.json"),
-    JSON.stringify(
-      {
-        hooks: {
-          PreToolUse: [
-            {
-              matcher: ".*",
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    runner,
-                    "grok",
-                    "PreToolUse",
-                  ),
-                  timeout: 4,
-                },
-              ],
-            },
-          ],
-          PostToolUse: [
-            {
-              matcher: ".*",
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    runner,
-                    "grok",
-                    "PostToolUse",
-                  ),
-                  timeout: 4,
-                },
-              ],
-            },
-          ],
-          Stop: [
-            {
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    runner,
-                    "grok",
-                    "Stop",
-                  ),
-                  timeout: 4,
-                },
-              ],
-            },
-          ],
-          StopFailure: [
-            {
-              hooks: [
-                {
-                  type: "command",
-                  command: buildCrossPlatformHookCommand(
-                    bundles,
-                    runner,
-                    "grok",
-                    "StopFailure",
-                  ),
-                  timeout: 4,
-                },
-              ],
-            },
-          ],
-        },
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
-
-  const agyDir = join(paths.pluginsDir, "agy");
-  mkdirSync(agyDir, { recursive: true });
-  const agySettingsFile = join(agyDir, "session-settings.json");
   // agy hooks live in ~/.gemini/config/hooks.json (see agy-hooks.ts), not here.
-  writeFileSync(agySettingsFile, "{}\n", "utf8");
+  writeJsonFile(artifacts.agySettingsFile, {});
 
-  const opencodeDir = join(paths.pluginsDir, "opencode");
-  mkdirSync(opencodeDir, { recursive: true });
   // OpenCode ignores `.mjs` files in its plugins folder.
-  const opencodePluginStub = join(opencodeDir, "hungry-agents.js");
+  mkdirSync(dirname(artifacts.opencodePluginStub), { recursive: true });
   writeFileSync(
-    opencodePluginStub,
+    artifacts.opencodePluginStub,
     `import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -305,23 +129,5 @@ export default (await import(pathToFileURL(plugin).href)).default;
 `,
     "utf8",
   );
-
-  return { claudePluginDir, grokCompatConfigDir, agySettingsFile };
-}
-
-export interface HarnessArtifactPaths {
-  claudePluginDir: string;
-  grokCompatConfigDir: string;
-  agySettingsFile: string;
-  opencodePluginStub: string;
-}
-
-/** Install-time paths only (no writes). Session prep reads these after `install`. */
-export function harnessArtifactPaths(paths: HungryPaths): HarnessArtifactPaths {
-  return {
-    claudePluginDir: join(paths.pluginsDir, "claude-plugin"),
-    grokCompatConfigDir: join(paths.pluginsDir, "grok-compat"),
-    agySettingsFile: join(paths.pluginsDir, "agy", "session-settings.json"),
-    opencodePluginStub: join(paths.pluginsDir, "opencode", "hungry-agents.js"),
-  };
+  return artifacts;
 }

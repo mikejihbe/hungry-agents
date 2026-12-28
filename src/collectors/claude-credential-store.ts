@@ -5,7 +5,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { expandTilde } from "../paths.js";
@@ -15,13 +15,8 @@ export function computeClaudeKeychainServiceName(
   home: string = homedir(),
 ): string {
   const defaultDir = resolve(join(home, ".claude"));
-  if (!claudeConfigDir) {
-    return "Claude Code-credentials";
-  }
-  const resolved = resolve(expandTilde(claudeConfigDir, home));
-  if (resolved === defaultDir) {
-    return "Claude Code-credentials";
-  }
+  const resolved = claudeConfigDir ? resolve(expandTilde(claudeConfigDir, home)) : defaultDir;
+  if (resolved === defaultDir) return "Claude Code-credentials";
   const suffix = createHash("sha256").update(resolved).digest("hex").slice(0, 8);
   return `Claude Code-credentials-${suffix}`;
 }
@@ -44,7 +39,33 @@ const readKeychain: KeychainReader = (service) => {
   }
 };
 
-export interface StoredClaudeCredentials {
+export interface ClaudeCredentials {
+  token: string | null;
+  expiresAtMs: number | null;
+}
+
+/** Reads Claude Code's credentials JSON, or a bare `sk-ant-` token. */
+export function extractClaudeCredentials(rawText: string): ClaudeCredentials {
+  const text = rawText.trim();
+  try {
+    const parsed = JSON.parse(text) as {
+      claudeAiOauth?: { accessToken?: unknown; expiresAt?: unknown };
+      accessToken?: unknown;
+    };
+    const token = parsed?.claudeAiOauth?.accessToken ?? parsed?.accessToken;
+    const expiresAt = parsed?.claudeAiOauth?.expiresAt;
+    const validExpiry = typeof expiresAt === "number" && Number.isFinite(expiresAt) && expiresAt > 0;
+    return {
+      token: typeof token === "string" && token ? token : null,
+      // Claude Code writes milliseconds; tolerate seconds just in case.
+      expiresAtMs: !validExpiry ? null : expiresAt < 1e12 ? expiresAt * 1000 : expiresAt,
+    };
+  } catch {
+    return { token: text.startsWith("sk-ant-") ? text : null, expiresAtMs: null };
+  }
+}
+
+export interface StoredClaudeCredentials extends ClaudeCredentials {
   text: string;
   store: "keychain" | "file";
   source: string;
@@ -61,38 +82,24 @@ export function readClaudeCredentialStore(
   home: string = homedir(),
   keychain: KeychainReader = readKeychain,
 ): StoredClaudeCredentials | null {
-  let unreadable = false;
+  let refreshable = true;
   if (platform === "darwin") {
     const service = computeClaudeKeychainServiceName(configDir, home);
     const entry = keychain(service);
-    if (entry === "unreadable") unreadable = true;
-    else if (entry && hasToken(entry.text)) {
-      return { text: entry.text, store: "keychain", source: `keychain:${service}`, refreshable: true };
+    if (entry === "unreadable") {
+      refreshable = false;
+    } else if (entry) {
+      const found = extractClaudeCredentials(entry.text);
+      if (found.token) return { ...found, text: entry.text, store: "keychain", source: `keychain:${service}`, refreshable };
     }
   }
   const file = join(configDir, ".credentials.json");
-  if (existsSync(file)) {
-    try {
-      const text = readFileSync(file, "utf8");
-      if (hasToken(text)) {
-        return { text, store: "file", source: `file:${file}`, refreshable: !unreadable };
-      }
-    } catch {
-      // unreadable file: no credentials
-    }
+  try {
+    const text = readFileSync(file, "utf8");
+    const found = extractClaudeCredentials(text);
+    if (found.token) return { ...found, text, store: "file", source: `file:${file}`, refreshable };
+  } catch {
+    // missing or unreadable file: no credentials
   }
   return null;
-}
-
-function hasToken(text: string): boolean {
-  try {
-    const parsed = JSON.parse(text.trim()) as {
-      claudeAiOauth?: { accessToken?: unknown };
-      accessToken?: unknown;
-    };
-    const token = parsed?.claudeAiOauth?.accessToken ?? parsed?.accessToken;
-    return typeof token === "string" && token.length > 0;
-  } catch {
-    return text.trim().startsWith("sk-ant-");
-  }
 }

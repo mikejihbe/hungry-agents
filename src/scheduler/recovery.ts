@@ -13,7 +13,7 @@ const RESET_PADDING_MS = 30_000;
 /** Longest single sleep, so a laptop that slept through the wake time notices. */
 const SLICE_MS = 30_000;
 
-export interface Recovery {
+interface Recovery {
   atMs: number;
   accountId: string;
   /** False when we can only look again, not say that quota will be back. */
@@ -88,7 +88,7 @@ function accountRecovery(
  * The first moment some account should be usable again, or null if waiting
  * cannot help. `heldUntil` keeps an account out even if its meter looks fine.
  */
-export function nextRecovery(
+function nextRecovery(
   routing: RoutingResult,
   config: HungryConfig,
   nowMs: number,
@@ -106,7 +106,7 @@ export function nextRecovery(
   return best;
 }
 
-export function formatDuration(ms: number): string {
+function formatDuration(ms: number): string {
   const minutes = Math.max(1, Math.ceil(ms / 60_000));
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;
@@ -114,7 +114,7 @@ export function formatDuration(ms: number): string {
 }
 
 /** `10:56PM PDT`, with the weekday when that is not today. */
-export function formatClock(atMs: number, nowMs: number, timeZone?: string): string {
+function formatClock(atMs: number, nowMs: number, timeZone?: string): string {
   const format = (ms: number, options: Intl.DateTimeFormatOptions): string =>
     new Intl.DateTimeFormat("en-US", { timeZone, ...options }).format(ms);
   const time = format(atMs, {
@@ -128,7 +128,7 @@ export function formatClock(atMs: number, nowMs: number, timeZone?: string): str
     : `${format(atMs, { weekday: "short" })} ${time}`;
 }
 
-export function waitMessage(recovery: Recovery, nowMs: number): string {
+function waitMessage(recovery: Recovery, nowMs: number): string {
   const when = `checking again in ${formatDuration(recovery.atMs - nowMs)} at ${formatClock(recovery.atMs, nowMs)}`;
   return recovery.expected
     ? `no quota available, ${when} when ${recovery.accountId} regains quota`

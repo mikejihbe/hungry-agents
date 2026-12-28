@@ -1,15 +1,9 @@
 import { accountMaxOverageUsd } from "../overage/account.js";
 import { loadOverageLedger } from "../overage/ledger.js";
-import { FsStateStore } from "../state/fs-store.js";
-import { evaluateAccountQuota } from "./account-quota-view.js";
-import { StoreEvaluationContext } from "./evaluation-context.js";
-import {
-  anyAccountTagged,
-  evaluateAccountScope,
-  formatScopeWarning,
-} from "../project/scope.js";
 import { resolveProjectScope } from "../project/resolve.js";
-import {
+import { anyAccountTagged, formatScopeWarning, scopeConflict } from "../project/scope.js";
+import type { FsStateStore } from "../state/fs-store.js";
+import type {
   AccountSpec,
   CandidateEvaluation,
   CapabilityTier,
@@ -17,40 +11,29 @@ import {
   HarnessId,
   HungryConfig,
   ModelTierSpec,
-  RoutingProjectScope,
   RoutingResult,
   WindowEvaluation,
 } from "../types.js";
-
-export type { ComputedTiming } from "./window-math.js";
-export { computeCorridorCeiling, computeWindowTiming } from "./window-math.js";
+import { evaluateAccountQuota } from "./account-quota-view.js";
+import { StoreEvaluationContext } from "./evaluation-context.js";
 
 const MIN_REMAINING_HOURS = 0.25;
 const MIN_CACHE_STICKY_HEADROOM = 0.03;
 const FULL_WARM_CACHE_TOKENS = 80_000;
 
 /**
- * Feature #3 (inspired by QuotaMax): Computes prompt-cache stickiness bonus scaled by
- * warm cached tokens (`0..80k+`) and time remaining before the 5-minute provider cache TTL expires.
- * Returns 0 once the cache TTL has expired (`idleMs > cacheTtlMs`).
+ * How much to favour the account whose prompt cache is still warm here: more
+ * for more cached tokens and a fresher cache, nothing once the cache expired.
  */
-export function computeCacheStickinessBonus(params: {
-  cachedTokens: number;
-  idleMs: number;
-  cacheTtlMs: number;
-  maxBonus: number;
-}): number {
-  if (
-    params.cacheTtlMs <= 0 ||
-    params.maxBonus <= 0 ||
-    params.cachedTokens <= 0 ||
-    params.idleMs > params.cacheTtlMs
-  ) {
-    return 0;
-  }
-  const tokenFactor = Math.min(1.0, params.cachedTokens / FULL_WARM_CACHE_TOKENS);
-  const freshnessFactor = 1.0 - 0.5 * (params.idleMs / params.cacheTtlMs);
-  return params.maxBonus * tokenFactor * freshnessFactor;
+function cacheStickinessBonus(
+  warm: { cachedTokens: number; idleMs: number },
+  cacheTtlMs: number,
+  maxBonus: number,
+): number {
+  if (cacheTtlMs <= 0 || warm.idleMs > cacheTtlMs) return 0;
+  const tokenFactor = Math.min(1.0, warm.cachedTokens / FULL_WARM_CACHE_TOKENS);
+  const freshnessFactor = 1.0 - 0.5 * (warm.idleMs / cacheTtlMs);
+  return maxBonus * tokenFactor * freshnessFactor;
 }
 
 export function evaluateAccountWindows(
@@ -59,374 +42,175 @@ export function evaluateAccountWindows(
   store: FsStateStore,
   nowMs: number,
   filterWindowIds?: string[],
-  ctx?: StoreEvaluationContext,
 ): WindowEvaluation[] {
-  const evaluationCtx = ctx ?? new StoreEvaluationContext(store);
-  return evaluateAccountQuota(
-    account,
-    defaults,
-    evaluationCtx,
-    nowMs,
-    filterWindowIds,
-  ).windows;
+  return evaluateAccountQuota(account, defaults, new StoreEvaluationContext(store), nowMs, filterWindowIds).windows;
 }
 
 function maxWindowRatio(windows: WindowEvaluation[]): number {
-  return windows.reduce(
-    (acc, w) => Math.max(acc, w.effective_utilization / w.hard_limit),
-    0,
-  );
-}
-
-interface CandidateVerdict {
-  activeLeases: number;
-  warmCacheTokens: number;
-  cacheStickinessBonus: number;
-  eligible: boolean;
-  disqualifyReason?: string;
-  score: number;
-  maxWindowRatio: number;
-  windows: WindowEvaluation[];
-}
-
-function buildCandidate(
-  account: AccountSpec,
-  modelSpec: ModelTierSpec,
-  tier: CapabilityTier,
-  verdict: CandidateVerdict,
-): CandidateEvaluation {
-  const candidate: CandidateEvaluation = {
-    account_id: account.id,
-    cli: account.cli,
-    role: modelSpec.role,
-    tier,
-    model_spec: modelSpec,
-    active_leases: verdict.activeLeases,
-    max_concurrency: account.max_concurrency ?? null,
-    warm_cache_tokens: verdict.warmCacheTokens,
-    cache_stickiness_bonus: verdict.cacheStickinessBonus,
-    eligible: verdict.eligible,
-    score: verdict.score,
-    max_window_ratio: verdict.maxWindowRatio,
-    windows: verdict.windows,
-  };
-  if (verdict.disqualifyReason !== undefined) {
-    candidate.disqualify_reason = verdict.disqualifyReason;
-  }
-  return candidate;
-}
-
-export interface SelectAccountOptions {
-  tier?: CapabilityTier;
-  cli?: HarnessId;
-  worktreePath?: string;
-  nowMs?: number;
+  return Math.max(0, ...windows.map((w) => w.effective_utilization / w.hard_limit));
 }
 
 export function selectAccount(
   config: HungryConfig,
   store: FsStateStore,
-  options: SelectAccountOptions = {},
+  options: { tier?: CapabilityTier; cli?: HarnessId; worktreePath?: string; nowMs?: number } = {},
 ): RoutingResult {
   const nowMs = options.nowMs ?? Date.now();
-  const tier = options.tier ?? config.defaults.default_tier;
-  const reqCli = options.cli;
-  const cacheTtlMs = config.defaults.cache_ttl_sec * 1000;
+  const { defaults } = config;
+  const tier = options.tier ?? defaults.default_tier;
+  const cacheTtlMs = defaults.cache_ttl_sec * 1000;
 
   store.reapDeadLeases(nowMs);
-  const evalCtx = new StoreEvaluationContext(store);
-
-  const scopeCwd = options.worktreePath ?? ".";
-  const projectScope = resolveProjectScope(scopeCwd, config);
+  const ctx = new StoreEvaluationContext(store);
+  const scope = resolveProjectScope(options.worktreePath ?? ".", config);
   const taggedAccountsExist = anyAccountTagged(config.accounts);
-  const scopeWarning = formatScopeWarning(
-    projectScope,
-    config.defaults,
-    taggedAccountsExist,
-  );
-  const routingProjectScope: RoutingProjectScope = {
-    is_git_repo: projectScope.is_git_repo,
-    origin_id: projectScope.origin_id,
-    origin_url: projectScope.origin_url,
-    tags: projectScope.tags,
-    tag_sources: projectScope.tag_sources,
-    path_fallback: projectScope.path_fallback,
-  };
-
   const warmCache = options.worktreePath
     ? store.getWarmCacheContextForWorktree({
         worktreePath: options.worktreePath,
         nowMs,
         cacheTtlMs,
-        cli: reqCli,
+        cli: options.cli,
       })
     : null;
 
-  const candidates: CandidateEvaluation[] = [];
+  /** The candidate as rejected; the caller overrides what it finds out. */
+  const candidate = (
+    account: AccountSpec,
+    modelSpec: ModelTierSpec,
+    found: Partial<CandidateEvaluation>,
+  ): CandidateEvaluation => ({
+    account_id: account.id,
+    cli: account.cli,
+    role: modelSpec.role,
+    tier,
+    model_spec: modelSpec,
+    active_leases: store.getActiveLeases(account.id).length,
+    max_concurrency: account.max_concurrency ?? null,
+    warm_cache_tokens: 0,
+    cache_stickiness_bonus: 0,
+    eligible: false,
+    score: -1,
+    max_window_ratio: 1,
+    windows: [],
+    ...found,
+  });
 
-  for (const account of config.accounts) {
-    if (!account.enabled) continue;
-    if (reqCli && account.cli !== reqCli) continue;
-
-    const modelSpec = account.models[tier];
-    if (!modelSpec) continue;
+  const evaluate = (account: AccountSpec, modelSpec: ModelTierSpec): CandidateEvaluation => {
+    const conflict = scopeConflict(account, scope, defaults, taggedAccountsExist);
+    if (conflict) return candidate(account, modelSpec, { disqualify_reason: conflict });
 
     const activeLeases = store.getActiveLeases(account.id).length;
-
-    const scopeGate = evaluateAccountScope(
-      account,
-      projectScope,
-      config.defaults,
-      taggedAccountsExist,
-    );
-    if (!scopeGate.eligible) {
-      candidates.push(
-        buildCandidate(account, modelSpec, tier, {
-          activeLeases,
-          warmCacheTokens: 0,
-          cacheStickinessBonus: 0,
-          eligible: false,
-          disqualifyReason: scopeGate.reason ?? "project scope",
-          score: -1,
-          maxWindowRatio: 1,
-          windows: [],
-        }),
-      );
-      continue;
+    const limit = account.max_concurrency;
+    const windows =
+      account.windows.length > 0
+        ? evaluateAccountQuota(account, defaults, ctx, nowMs, modelSpec.windows).windows
+        : [];
+    const warm = warmCache?.accountId === account.id ? warmCache : null;
+    const measured = { windows, warm_cache_tokens: warm?.cachedTokens ?? 0 };
+    if (limit !== undefined && activeLeases >= limit) {
+      return candidate(account, modelSpec, {
+        ...measured,
+        disqualify_reason: `active leases (${activeLeases}) >= max_concurrency (${limit})`,
+      });
     }
-
-    const warmContext =
-      warmCache && warmCache.accountId === account.id ? warmCache : null;
-    const warmTokens = warmContext ? warmContext.cachedTokens : 0;
-    const rawCacheBonus = warmContext
-      ? computeCacheStickinessBonus({
-          cachedTokens: warmTokens,
-          idleMs: warmContext.idleMs,
-          cacheTtlMs,
-          maxBonus: config.defaults.max_cache_stickiness_bonus,
-        })
-      : 0;
-
-    if (
-      account.max_concurrency !== undefined &&
-      activeLeases >= account.max_concurrency
-    ) {
-      const windows = evaluateAccountWindows(
-        account,
-        config.defaults,
-        store,
-        nowMs,
-        modelSpec.windows,
-        evalCtx,
-      );
-      candidates.push(
-        buildCandidate(account, modelSpec, tier, {
-          activeLeases,
-          warmCacheTokens: warmTokens,
-          cacheStickinessBonus: 0,
-          eligible: false,
-          disqualifyReason: `active leases (${activeLeases}) >= max_concurrency (${account.max_concurrency})`,
-          score: -1,
-          maxWindowRatio: 1,
-          windows,
-        }),
-      );
-      continue;
-    }
+    const bonus = warm ? cacheStickinessBonus(warm, cacheTtlMs, defaults.max_cache_stickiness_bonus) : 0;
 
     if (account.windows.length === 0) {
-      if (account.collector === "local-http") {
-        const healthSnap = store.getWindowQuote(account.id, "__health__");
-        if (!healthSnap || healthSnap.status !== "ok") {
-          candidates.push(
-            buildCandidate(account, modelSpec, tier, {
-              activeLeases,
-              warmCacheTokens: warmTokens,
-              cacheStickinessBonus: 0,
-              eligible: false,
-              disqualifyReason: healthSnap
-                ? `local server unhealthy (${healthSnap.status}: ${healthSnap.error_msg ?? "unreachable"})`
-                : `local server unprobed (run "hungry-agents probe")`,
-              score: -1,
-              maxWindowRatio: 0,
-              windows: [],
-            }),
-          );
-          continue;
-        }
+      const health = store.getWindowQuote(account.id, "__health__");
+      if (account.collector === "local-http" && health?.status !== "ok") {
+        return candidate(account, modelSpec, {
+          ...measured,
+          max_window_ratio: 0,
+          disqualify_reason: health
+            ? `local server unhealthy (${health.status}: ${health.error_msg ?? "unreachable"})`
+            : `local server unprobed (run "hungry-agents probe")`,
+        });
       }
-
-      const freeRatio = account.max_concurrency
-        ? (account.max_concurrency - activeLeases) / account.max_concurrency
-        : 1.0;
-      candidates.push(
-        buildCandidate(account, modelSpec, tier, {
-          activeLeases,
-          warmCacheTokens: warmTokens,
-          cacheStickinessBonus: rawCacheBonus,
-          eligible: true,
-          score: freeRatio + rawCacheBonus,
-          maxWindowRatio: 0,
-          windows: [],
-        }),
-      );
-      continue;
-    }
-
-    const windows = evaluateAccountWindows(
-      account,
-      config.defaults,
-      store,
-      nowMs,
-      modelSpec.windows,
-      evalCtx,
-    );
-    const failedWin = windows.find((w) => !w.eligible);
-
-    if (failedWin) {
-      candidates.push(
-        buildCandidate(account, modelSpec, tier, {
-          activeLeases,
-          warmCacheTokens: warmTokens,
-          cacheStickinessBonus: 0,
-          eligible: false,
-          disqualifyReason: failedWin.disqualify_reason,
-          score: -1,
-          maxWindowRatio: maxWindowRatio(windows),
-          windows,
-        }),
-      );
-      continue;
-    }
-
-    const usableHeadroom = windows.reduce(
-      (minH, w) => Math.min(minH, w.corridor_ceiling - w.effective_utilization),
-      1.0,
-    );
-    const soonestResetHours = windows.reduce(
-      (minT, w) => Math.min(minT, Math.max(MIN_REMAINING_HOURS, w.remaining_hours)),
-      Number.POSITIVE_INFINITY,
-    );
-
-    const expiringVelocity = usableHeadroom / soonestResetHours;
-    const appliedCacheBonus =
-      usableHeadroom >= MIN_CACHE_STICKY_HEADROOM ? rawCacheBonus : 0;
-
-    candidates.push(
-      buildCandidate(account, modelSpec, tier, {
-        activeLeases,
-        warmCacheTokens: warmTokens,
-        cacheStickinessBonus: appliedCacheBonus,
+      const freeRatio = limit ? (limit - activeLeases) / limit : 1.0;
+      return candidate(account, modelSpec, {
+        ...measured,
+        cache_stickiness_bonus: bonus,
         eligible: true,
-        score: expiringVelocity + appliedCacheBonus,
-        maxWindowRatio: maxWindowRatio(windows),
-        windows,
-      }),
-    );
-  }
-
-  const eligiblePrimary = candidates
-    .filter((c) => c.eligible && c.role === "primary")
-    .sort((a, b) => b.score - a.score);
-  const eligibleOverflow = candidates
-    .filter((c) => c.eligible && c.role === "overflow")
-    .sort((a, b) => b.score - a.score);
-
-  let chosen = eligiblePrimary[0] ?? eligibleOverflow[0] ?? null;
-  const usedOverflow = eligiblePrimary.length === 0 && chosen !== null;
-  let usedPaidOverageFallback = false;
-
-  if (!chosen) {
-    const overageCandidates: CandidateEvaluation[] = [];
-    for (const account of config.accounts) {
-      if (!account.enabled) continue;
-      if (reqCli && account.cli !== reqCli) continue;
-      const cap = accountMaxOverageUsd(account);
-      if (cap === null) continue;
-      const modelSpec = account.models[tier];
-      if (!modelSpec) continue;
-
-      const scopeGate = evaluateAccountScope(
-        account,
-        projectScope,
-        config.defaults,
-        taggedAccountsExist,
-      );
-      if (!scopeGate.eligible) continue;
-
-      const activeLeases = store.getActiveLeases(account.id).length;
-      if (
-        account.max_concurrency !== undefined &&
-        activeLeases >= account.max_concurrency
-      ) {
-        continue;
-      }
-
-      const ledger = loadOverageLedger(store.paths, account.id, nowMs);
-      if (ledger.attributed_usd >= cap) continue;
-
-      const quotaView = evaluateAccountQuota(
-        account,
-        config.defaults,
-        evalCtx,
-        nowMs,
-        modelSpec.windows,
-      );
-      if (quotaView.probeFailClosed) continue;
-      if (
-        quotaView.quotaExhaustedUntilMs !== null &&
-        quotaView.quotaExhaustedUntilMs > nowMs
-      ) {
-        continue;
-      }
-      if (!quotaView.inOverageSpendState) continue;
-
-      const headroomUsd = cap - ledger.attributed_usd;
-      const candidate = buildCandidate(account, modelSpec, tier, {
-        activeLeases,
-        warmCacheTokens: 0,
-        cacheStickinessBonus: 0,
-        eligible: true,
-        score: headroomUsd,
-        maxWindowRatio: maxWindowRatio(quotaView.windows),
-        windows: quotaView.windows,
+        score: freeRatio + bonus,
+        max_window_ratio: 0,
       });
-      candidate.overage_attributed_usd = ledger.attributed_usd;
-      candidate.overage_cap_usd = cap;
-      candidate.paid_overage_fallback = true;
-      overageCandidates.push(candidate);
     }
 
-    overageCandidates.sort((a, b) => b.score - a.score);
-    if (overageCandidates[0]) {
-      chosen = overageCandidates[0];
-      usedPaidOverageFallback = true;
-      candidates.push(...overageCandidates);
-    }
-  }
+    const metered = { ...measured, max_window_ratio: maxWindowRatio(windows) };
+    const failed = windows.find((w) => !w.eligible);
+    if (failed) return candidate(account, modelSpec, { ...metered, disqualify_reason: failed.disqualify_reason });
 
-  const deduped: CandidateEvaluation[] = [];
-  const seen = new Set<string>();
-  for (const c of [
-    ...eligiblePrimary,
-    ...eligibleOverflow,
-    ...candidates.filter((x) => x.paid_overage_fallback),
-    ...candidates.filter((x) => !x.eligible),
-  ]) {
-    if (seen.has(c.account_id)) continue;
-    seen.add(c.account_id);
-    deduped.push(c);
-  }
+    // Quota that is about to reset is worth spending first.
+    const headroom = Math.min(1.0, ...windows.map((w) => w.corridor_ceiling - w.effective_utilization));
+    const hoursLeft = Math.min(...windows.map((w) => Math.max(MIN_REMAINING_HOURS, w.remaining_hours)));
+    const appliedBonus = headroom >= MIN_CACHE_STICKY_HEADROOM ? bonus : 0;
+    return candidate(account, modelSpec, {
+      ...metered,
+      cache_stickiness_bonus: appliedBonus,
+      eligible: true,
+      score: headroom / hoursLeft + appliedBonus,
+    });
+  };
+
+  /** Last resort: an account at its included limit whose owner set a paid budget with room left. */
+  const evaluatePaid = (account: AccountSpec, modelSpec: ModelTierSpec): CandidateEvaluation | null => {
+    const cap = accountMaxOverageUsd(account);
+    if (cap === null || scopeConflict(account, scope, defaults, taggedAccountsExist)) return null;
+    const activeLeases = store.getActiveLeases(account.id).length;
+    if (account.max_concurrency !== undefined && activeLeases >= account.max_concurrency) return null;
+    const spent = loadOverageLedger(store.paths, account.id, nowMs).attributed_usd;
+    if (spent >= cap) return null;
+    const quota = evaluateAccountQuota(account, defaults, ctx, nowMs, modelSpec.windows);
+    if (quota.probeFailClosed || !quota.inOverageSpendState || (quota.quotaExhaustedUntilMs ?? 0) > nowMs) {
+      return null;
+    }
+    return candidate(account, modelSpec, {
+      eligible: true,
+      score: cap - spent,
+      max_window_ratio: maxWindowRatio(quota.windows),
+      windows: quota.windows,
+      overage_attributed_usd: spent,
+      overage_cap_usd: cap,
+      paid_overage_fallback: true,
+    });
+  };
+
+  const considered = config.accounts.flatMap((account) => {
+    const modelSpec = account.models[tier];
+    const wanted = account.enabled && (!options.cli || account.cli === options.cli);
+    return wanted && modelSpec ? [{ account, modelSpec }] : [];
+  });
+  const byScore = (a: CandidateEvaluation, b: CandidateEvaluation) => b.score - a.score;
+  const evaluated = considered.map((c) => evaluate(c.account, c.modelSpec));
+  const withRole = (role: string) => evaluated.filter((c) => c.eligible && c.role === role).sort(byScore);
+  const primary = withRole("primary");
+  const included = [...primary, ...withRole("overflow")];
+  const paid =
+    included.length > 0
+      ? []
+      : considered
+          .map((c) => evaluatePaid(c.account, c.modelSpec))
+          .filter((c) => c !== null)
+          .sort(byScore);
+  const usable = [...included, ...paid];
+  const chosen = usable[0] ?? null;
 
   return {
     decided_at_ms: nowMs,
     requested_tier: tier,
-    requested_cli: reqCli,
+    requested_cli: options.cli,
     chosen,
-    used_overflow: usedOverflow,
-    used_paid_overage_fallback: usedPaidOverageFallback,
-    candidates: deduped,
-    project_scope: routingProjectScope,
-    scope_warning: scopeWarning,
+    used_overflow: primary.length === 0 && included.length > 0,
+    used_paid_overage_fallback: paid.length > 0,
+    candidates: [...usable, ...evaluated.filter((c) => !usable.some((u) => u.account_id === c.account_id))],
+    project_scope: {
+      is_git_repo: scope.is_git_repo,
+      origin_id: scope.origin_id,
+      origin_url: scope.origin_url,
+      tags: scope.tags,
+      tag_sources: scope.tag_sources,
+      path_fallback: scope.path_fallback,
+    },
+    scope_warning: formatScopeWarning(scope, defaults, taggedAccountsExist),
   };
 }

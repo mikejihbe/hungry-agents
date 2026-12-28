@@ -15,7 +15,7 @@ import type { HungryPaths } from "../paths.js";
 import { resolveAgyMcpConfigPath } from "../shims/agy-hooks.js";
 import { resolveDistBundlePaths } from "../shims/harness-artifacts.js";
 import type { HarnessId } from "../types.js";
-import type { SmokeCheck } from "./types.js";
+import { checksAbout, errorText, type SmokeCheck } from "./types.js";
 
 const PROBE = "hungry-smoke";
 
@@ -36,12 +36,13 @@ export function checkMcpRendering(harnesses: HarnessId[]): SmokeCheck[] {
     return harnesses.flatMap((harness): SmokeCheck[] => {
       const run = render[harness];
       if (!run) return [];
-      const id = `${harness}:mcp:config`;
+      const check = checksAbout(`${harness}:mcp`, { harness });
       try {
-        const ok = run().includes(PROBE);
-        return [{ id, harness, severity: ok ? "pass" : "fail", detail: ok ? "Shared MCP servers are written for this harness" : "The server is missing from the generated config" }];
+        return run().includes(PROBE)
+          ? [check("config", "pass", "Shared MCP servers are written for this harness")]
+          : [check("config", "fail", "The server is missing from the generated config")];
       } catch (err) {
-        return [{ id, harness, severity: "fail", detail: err instanceof Error ? err.message : String(err) }];
+        return [check("config", "fail", errorText(err))];
       }
     });
   } finally {
@@ -73,15 +74,13 @@ export function startMcpProbe(paths: HungryPaths) {
         await delay(500);
       }
       const ok = seen.includes("tools/list");
-      return {
-        id: `matrix:${harness}:${backend}:mcp_loaded`,
-        harness,
-        backend,
-        severity: ok ? "pass" : "fail",
-        detail: ok
+      return checksAbout(`matrix:${harness}:${backend}`, { harness, backend })(
+        "mcp_loaded",
+        ok,
+        ok
           ? `${harness} started a shared MCP server and listed its tools`
           : `${harness} never listed the shared server's tools (${seen ? "it was started" : "it was never started"})`,
-      };
+      );
     },
     stop(): void {
       if (previous === undefined) delete process.env[MCP_EXTRA_ENV];

@@ -21,7 +21,6 @@ import {
   CapabilityTier,
   HarnessId,
   LeaseRecord,
-  LeaseState,
   ProbeStatus,
   StoredWindowQuote,
 } from "../types.js";
@@ -48,7 +47,6 @@ export function atomicWriteJson(targetPath: string, data: unknown): void {
 }
 
 function safeReadJson<T>(filePath: string): T | null {
-  if (!existsSync(filePath)) return null;
   try {
     return JSON.parse(readFileSync(filePath, "utf8")) as T;
   } catch {
@@ -68,7 +66,6 @@ export interface RecordWindowQuoteInput {
   status: ProbeStatus;
   latency_ms: number;
   error_msg?: string | null;
-  extra_usage_enabled?: boolean | null;
 }
 
 export interface CreateLeaseInput {
@@ -85,6 +82,43 @@ export interface CreateLeaseInput {
   now_ms?: number;
 }
 
+function nextRateLimit(
+  previous: AccountRateLimitState | null | undefined,
+  nowMs: number,
+  errorMsg?: string | null,
+  retryAfterMs?: number | null,
+): AccountRateLimitState {
+  const consecutive = (previous?.consecutive_429s ?? 0) + 1;
+  const { cooldownMs, source } = computeRateLimitCooldownMs(retryAfterMs, consecutive);
+  return {
+    limited_at_ms: nowMs,
+    retry_at_ms: nowMs + cooldownMs,
+    consecutive_429s: consecutive,
+    retry_after_source: source,
+    error_msg: errorMsg ?? previous?.error_msg ?? null,
+  };
+}
+
+export function newLease({ now_ms: now = Date.now(), ...input }: CreateLeaseInput): LeaseRecord {
+  return {
+    state: "ACTIVE",
+    started_at_ms: now,
+    heartbeat_at_ms: now,
+    ended_at_ms: null,
+    exit_code: null,
+    estimated_cached_tokens: 0,
+    handoff_path: null,
+    handoff_claimed_by: null,
+    billed_message_ids: [],
+    turns: [],
+    ...input,
+    lease_id: input.lease_id ?? randomUUID(),
+    parent_lease_id: input.parent_lease_id ?? null,
+    model_id: input.model_id ?? null,
+    host: input.host ?? hostname(),
+  };
+}
+
 /**
  * Lock-free filesystem state store:
  * - `quotas/<account-slug>.json` holds the latest probed reading per account.
@@ -93,10 +127,9 @@ export interface CreateLeaseInput {
  */
 export class FsStateStore {
   constructor(readonly paths: HungryPaths = resolveHungryPaths()) {
-    mkdirSync(this.paths.quotasDir, { recursive: true });
-    mkdirSync(this.paths.leasesDir, { recursive: true });
-    mkdirSync(this.paths.handoffsDir, { recursive: true });
-    mkdirSync(this.paths.overageDir, { recursive: true });
+    for (const dir of [paths.quotasDir, paths.leasesDir, paths.handoffsDir, paths.overageDir]) {
+      mkdirSync(dir, { recursive: true });
+    }
   }
 
   private quotaFilePath(accountId: string): string {
@@ -159,38 +192,29 @@ export class FsStateStore {
     atomicWriteJson(this.quotaFilePath(accountId), file);
   }
 
-  recordAccountRateLimit(
-    accountId: string,
-    params: {
-      now_ms?: number;
-      retry_after_ms?: number | null;
-      error_msg?: string | null;
-    } = {},
-  ): AccountRateLimitState {
-    const nowMs = params.now_ms ?? Date.now();
-    const existing = this.getAccountQuotaFile(accountId) ?? {
-      account_id: accountId,
-      updated_at_ms: 0,
-      windows: {},
-    };
-    const consecutive = (existing.rate_limit?.consecutive_429s ?? 0) + 1;
-    const { cooldownMs, source } = computeRateLimitCooldownMs(
-      params.retry_after_ms,
-      consecutive,
-    );
-    const rl: AccountRateLimitState = {
-      limited_at_ms: nowMs,
-      retry_at_ms: nowMs + cooldownMs,
-      consecutive_429s: consecutive,
-      retry_after_source: source,
-      error_msg: params.error_msg ?? existing.rate_limit?.error_msg ?? null,
-    };
-    existing.rate_limit = rl;
-    existing.updated_at_ms = Math.max(existing.updated_at_ms, nowMs);
-    atomicWriteJson(this.quotaFilePath(accountId), existing);
-    return rl;
+  /** The account's stored quota, or a blank record for one never probed. */
+  private quotaFile(accountId: string): AccountQuotaFile {
+    return this.getAccountQuotaFile(accountId) ?? { account_id: accountId, updated_at_ms: 0, windows: {} };
   }
 
+  private saveQuotaFile(file: AccountQuotaFile, nowMs: number): AccountQuotaFile {
+    file.updated_at_ms = Math.max(file.updated_at_ms, nowMs);
+    atomicWriteJson(this.quotaFilePath(file.account_id), file);
+    return file;
+  }
+
+  recordAccountRateLimit(
+    accountId: string,
+    params: { now_ms?: number; retry_after_ms?: number | null; error_msg?: string | null } = {},
+  ): AccountRateLimitState {
+    const nowMs = params.now_ms ?? Date.now();
+    const file = this.quotaFile(accountId);
+    file.rate_limit = nextRateLimit(file.rate_limit, nowMs, params.error_msg, params.retry_after_ms);
+    this.saveQuotaFile(file, nowMs);
+    return file.rate_limit;
+  }
+
+  /** A harness said its quota is spent: hold these windows until they reset. */
   recordHarnessQuotaExhaustion(params: {
     account_id: string;
     window_ids: string[];
@@ -200,25 +224,13 @@ export class FsStateStore {
     now_ms?: number;
   }): AccountQuotaFile {
     const nowMs = params.now_ms ?? Date.now();
-    const fallbackHoldMs = params.fallback_hold_ms ?? 30 * 60_000;
-    const existing = this.getAccountQuotaFile(params.account_id) ?? {
-      account_id: params.account_id,
-      updated_at_ms: 0,
-      windows: {},
-    };
-
-    let earliestResetMs = Number.POSITIVE_INFINITY;
-    for (const wid of params.window_ids) {
-      const prev = existing.windows[wid];
-      const resetsAtMs =
-        params.resets_at_ms && params.resets_at_ms > nowMs
-          ? params.resets_at_ms
-          : prev?.resets_at_ms && prev.resets_at_ms > nowMs
-            ? prev.resets_at_ms
-            : nowMs + fallbackHoldMs;
-      earliestResetMs = Math.min(earliestResetMs, resetsAtMs);
-      existing.windows[wid] = {
-        window_id: wid,
+    const file = this.quotaFile(params.account_id);
+    const resets = params.window_ids.map((id) => {
+      const prev = file.windows[id];
+      const known = [params.resets_at_ms, prev?.resets_at_ms].find((at) => at && at > nowMs);
+      const resetsAtMs = known ?? nowMs + (params.fallback_hold_ms ?? 30 * 60_000);
+      file.windows[id] = {
+        window_id: id,
         probed_at_ms: nowMs,
         utilization: Math.max(1.0, prev?.utilization ?? 0),
         resets_at_ms: resetsAtMs,
@@ -229,17 +241,12 @@ export class FsStateStore {
         latency_ms: 0,
         error_msg: params.error_msg ?? null,
       };
+      return resetsAtMs;
+    });
+    if (resets.length > 0) {
+      file.quota_exhausted_until_ms = Math.max(file.quota_exhausted_until_ms ?? 0, Math.min(...resets));
     }
-
-    if (Number.isFinite(earliestResetMs)) {
-      existing.quota_exhausted_until_ms = Math.max(
-        existing.quota_exhausted_until_ms ?? 0,
-        earliestResetMs,
-      );
-    }
-    existing.updated_at_ms = Math.max(existing.updated_at_ms, nowMs);
-    atomicWriteJson(this.quotaFilePath(params.account_id), existing);
-    return existing;
+    return this.saveQuotaFile(file, nowMs);
   }
 
   recordAccountQuotes(
@@ -247,39 +254,19 @@ export class FsStateStore {
     quotes: RecordWindowQuoteInput[],
     extraUsageEnabled?: boolean | null,
   ): AccountQuotaFile {
-    const existing = this.getAccountQuotaFile(accountId) ?? {
-      account_id: accountId,
-      updated_at_ms: 0,
-      windows: {},
-    };
-
-    let maxTs = existing.updated_at_ms;
-    let sawRateLimited = false;
-    let sawNonRateLimited = false;
-    let sawOk = false;
-    let rateLimitErrorMsg: string | null = null;
+    const file = this.quotaFile(accountId);
+    const probedAtMs = Math.max(file.updated_at_ms, ...quotes.map((q) => q.probed_at_ms)) || Date.now();
 
     for (const q of quotes) {
-      maxTs = Math.max(maxTs, q.probed_at_ms);
-      const prev = existing.windows[q.window_id];
-      if (q.status === "rate_limited") {
-        sawRateLimited = true;
-        rateLimitErrorMsg = q.error_msg ?? rateLimitErrorMsg;
-        // Never overwrite an existing window state on a rate-limited probe.
-        if (prev) {
-          continue;
-        }
-      } else {
-        sawNonRateLimited = true;
-        if (q.status === "ok") sawOk = true;
-      }
-
-      existing.windows[q.window_id] = {
+      const prev = file.windows[q.window_id];
+      // A throttled probe says nothing about the window, so keep what we knew.
+      if (q.status === "rate_limited" && prev) continue;
+      const measured = q.status === "ok" ? q : prev;
+      file.windows[q.window_id] = {
         window_id: q.window_id,
         probed_at_ms: q.probed_at_ms,
-        utilization: q.status === "ok" ? q.utilization : (prev?.utilization ?? 0),
-        resets_at_ms:
-          q.status === "ok" ? q.resets_at_ms : (prev?.resets_at_ms ?? null),
+        utilization: measured?.utilization ?? 0,
+        resets_at_ms: measured?.resets_at_ms ?? null,
         duration_hours_hint: q.duration_hours_hint ?? prev?.duration_hours_hint,
         raw_used: q.raw_used ?? null,
         raw_limit: q.raw_limit ?? null,
@@ -289,75 +276,31 @@ export class FsStateStore {
       };
     }
 
-    if (sawNonRateLimited) {
-      existing.rate_limit = null;
-      if (sawOk) {
-        existing.quota_exhausted_until_ms = null;
-      }
-    } else if (sawRateLimited) {
-      const consecutive = (existing.rate_limit?.consecutive_429s ?? 0) + 1;
-      const { cooldownMs, source } = computeRateLimitCooldownMs(null, consecutive);
-      existing.rate_limit = {
-        limited_at_ms: maxTs || Date.now(),
-        retry_at_ms: (maxTs || Date.now()) + cooldownMs,
-        consecutive_429s: consecutive,
-        retry_after_source: source,
-        error_msg: rateLimitErrorMsg ?? existing.rate_limit?.error_msg ?? null,
-      };
+    const throttled = quotes.filter((q) => q.status === "rate_limited");
+    if (throttled.length < quotes.length) {
+      file.rate_limit = null;
+      if (quotes.some((q) => q.status === "ok")) file.quota_exhausted_until_ms = null;
+    } else if (throttled.length > 0) {
+      const reason = throttled.findLast((q) => q.error_msg)?.error_msg;
+      file.rate_limit = nextRateLimit(file.rate_limit, probedAtMs, reason);
     }
-
-    existing.updated_at_ms = maxTs || Date.now();
-    if (extraUsageEnabled !== undefined) {
-      existing.extra_usage_enabled = extraUsageEnabled;
-    }
-
-    atomicWriteJson(this.quotaFilePath(accountId), existing);
-    return existing;
+    if (extraUsageEnabled !== undefined) file.extra_usage_enabled = extraUsageEnabled;
+    return this.saveQuotaFile(file, probedAtMs);
   }
 
   recordSnapshot(input: RecordWindowQuoteInput): void {
-    this.recordAccountQuotes(
-      input.account_id,
-      [input],
-      input.extra_usage_enabled,
-    );
+    this.recordAccountQuotes(input.account_id, [input]);
   }
 
   createLease(input: CreateLeaseInput): LeaseRecord {
-    const now = input.now_ms ?? Date.now();
-    const leaseId = input.lease_id ?? randomUUID();
-    const record: LeaseRecord = {
-      lease_id: leaseId,
-      parent_lease_id: input.parent_lease_id ?? null,
-      account_id: input.account_id,
-      cli: input.cli,
-      tier: input.tier,
-      model_id: input.model_id ?? null,
-      pid: input.pid,
-      host: input.host ?? hostname(),
-      worktree_path: input.worktree_path,
-      state: "ACTIVE",
-      grace_remaining: input.grace_remaining,
-      started_at_ms: now,
-      heartbeat_at_ms: now,
-      ended_at_ms: null,
-      exit_code: null,
-      estimated_cached_tokens: 0,
-      handoff_path: null,
-      handoff_claimed_by: null,
-      billed_message_ids: [],
-      turns: [],
-    };
-    atomicWriteJson(this.leaseFilePath(leaseId), record);
-    return record;
+    const lease = newLease(input);
+    this.saveLease(lease);
+    return lease;
   }
 
   getLease(leaseId: string): LeaseRecord | null {
     const lease = safeReadJson<LeaseRecord>(this.leaseFilePath(leaseId));
-    if (!lease) return null;
-    if (!Array.isArray(lease.billed_message_ids)) {
-      lease.billed_message_ids = [];
-    }
+    if (lease) lease.billed_message_ids ??= [];
     return lease;
   }
 
@@ -411,34 +354,10 @@ export class FsStateStore {
 
   listAllLeases(): LeaseRecord[] {
     if (!existsSync(this.paths.leasesDir)) return [];
-    const out: LeaseRecord[] = [];
-    for (const entry of readdirSync(this.paths.leasesDir)) {
-      if (!entry.endsWith(".json")) continue;
-      const parsed = safeReadJson<LeaseRecord>(join(this.paths.leasesDir, entry));
-      if (parsed) out.push(parsed);
-    }
-    return out;
-  }
-
-  /**
-   * Computes un-reconciled optimistic burn for `(accountId, windowId)` by summing
-   * turns across all leases whose `at_ms > probedAtMs`. Zero cross-process lock needed.
-   */
-  getOptimisticDelta(
-    accountId: string,
-    windowId: string,
-    probedAtMs: number = 0,
-  ): number {
-    let sum = 0;
-    for (const lease of this.listAllLeases()) {
-      for (const turn of lease.turns) {
-        if ((turn.account_id ?? lease.account_id) !== accountId) continue;
-        if (turn.at_ms > probedAtMs && turn.window_ids.includes(windowId)) {
-          sum += turn.delta_utilization;
-        }
-      }
-    }
-    return sum;
+    return readdirSync(this.paths.leasesDir)
+      .filter((entry) => entry.endsWith(".json"))
+      .map((entry) => safeReadJson<LeaseRecord>(join(this.paths.leasesDir, entry)))
+      .filter((lease) => lease !== null);
   }
 
   reapDeadLeases(
@@ -486,19 +405,21 @@ export class FsStateStore {
     cacheTtlMs: number;
     cli?: HarnessId;
   }): { accountId: string; cachedTokens: number; idleMs: number } | null {
-    let best: { accountId: string; cachedTokens: number; idleMs: number } | null =
-      null;
-    for (const lease of this.listAllLeases()) {
-      if (lease.worktree_path !== params.worktreePath) continue;
-      if (params.cli && lease.cli !== params.cli) continue;
-      const idleMs = Math.max(0, params.nowMs - lease.heartbeat_at_ms);
-      if (idleMs > params.cacheTtlMs) continue;
-      const tokens = Math.max(lease.estimated_cached_tokens, 20_000);
-      if (!best || idleMs < best.idleMs) {
-        best = { accountId: lease.account_id, cachedTokens: tokens, idleMs };
-      }
-    }
-    return best;
+    const idleMs = (lease: LeaseRecord) => Math.max(0, params.nowMs - lease.heartbeat_at_ms);
+    const [warmest] = this.listAllLeases()
+      .filter(
+        (l) =>
+          l.worktree_path === params.worktreePath &&
+          (!params.cli || l.cli === params.cli) &&
+          idleMs(l) <= params.cacheTtlMs,
+      )
+      .sort((a, b) => idleMs(a) - idleMs(b));
+    if (!warmest) return null;
+    return {
+      accountId: warmest.account_id,
+      cachedTokens: Math.max(warmest.estimated_cached_tokens, 20_000),
+      idleMs: idleMs(warmest),
+    };
   }
 
   listUnclaimedHandoffs(worktreePath?: string): LeaseRecord[] {

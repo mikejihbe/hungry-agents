@@ -1,39 +1,22 @@
 import { resolveHungryPaths } from "../paths.js";
 import { maybeRefreshPricingCatalog } from "../pricing/refresh.js";
-import { tryCoreCli } from "./core-commands.js";
-import { HELP_TEXT } from "./help.js";
-import { tryOrchestrationCli } from "./orchestration-route.js";
-import { withHelpPointer } from "./errors.js";
-import { helpRequest, renderHelpPage } from "./help-pages.js";
+import { helpRequest, renderHelpPage, renderOverview, runCommand, withHelpPointer } from "./help.js";
 
-async function runCli(): Promise<void> {
-  const rawArgv = process.argv.slice(2);
-  const subcmd = rawArgv[0];
-
-  const page = helpRequest(rawArgv);
+async function main(argv: string[]): Promise<void> {
+  const page = helpRequest(argv);
   if (page) {
     process.stdout.write(renderHelpPage(page));
-    return;
+  } else if (!argv[0] || ["-h", "--help", "help"].includes(argv[0])) {
+    process.stdout.write(renderOverview());
+  } else {
+    const paths = resolveHungryPaths();
+    await maybeRefreshPricingCatalog(paths);
+    await runCommand(paths, argv);
   }
-  if (!subcmd || subcmd === "-h" || subcmd === "--help" || subcmd === "help") {
-    process.stdout.write(HELP_TEXT);
-    return;
-  }
-
-  const paths = resolveHungryPaths();
-  await maybeRefreshPricingCatalog(paths);
-
-  if (await tryCoreCli(subcmd, paths, rawArgv)) {
-    return;
-  }
-  if (await tryOrchestrationCli(subcmd, paths, rawArgv)) {
-    return;
-  }
-
-  throw new Error(`Unknown command "${subcmd}". Run "hungry-agents --help".`);
 }
 
-runCli().catch((err) => {
-  process.stderr.write(`Error: ${withHelpPointer(err, process.argv.slice(2))}\n`);
+const argv = process.argv.slice(2);
+main(argv).catch((err) => {
+  process.stderr.write(`Error: ${withHelpPointer(err, argv)}\n`);
   process.exit(1);
 });

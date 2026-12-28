@@ -21,7 +21,7 @@ interface OpenCodeUserConfig {
 }
 
 /** Candidate user-level opencode config paths, in priority order. */
-export function openCodeConfigCandidates(
+function openCodeConfigCandidates(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): string[] {
@@ -35,7 +35,7 @@ export function openCodeConfigCandidates(
   return candidates;
 }
 
-function stripTrailingV1(url: string): string {
+export function stripTrailingV1(url: string): string {
   return url.replace(/\/+$/, "").replace(/\/v1$/i, "");
 }
 

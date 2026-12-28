@@ -6,8 +6,8 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { HungryPaths } from "../paths.js";
-import { ensureRunner } from "../shims/runner.js";
-import { authDirFor, proxyScript, serversFor, sharedEntries } from "./registry.js";
+import { currentRunner } from "../shims/harness-artifacts.js";
+import { authDirFor, serversFor, sharedEntries } from "./registry.js";
 
 export interface SharedMcpServer {
   url?: string;
@@ -58,7 +58,7 @@ export function launchMcp(
   const shared = loadSharedMcp(paths);
   const mine = serversFor(shared, accountTags);
   const scopes = new Map(sharedEntries(shared).map((e) => [e.server, e.tags]));
-  const runner = ensureRunner(paths.dataDir, dirname(proxyScript()));
+  const runner = currentRunner(paths.dataDir);
   return {
     ...Object.fromEntries(
       Object.entries(mine).map(([name, s]) => {
@@ -133,22 +133,24 @@ export function openCodeConfigContent(
   return JSON.stringify({ ...config, mcp: { ...mcp, servers: { ...mcp.servers, ...added } } });
 }
 
-export const GROK_BEGIN = "# >>> hungry-agents mcp (generated; edit with `hungry-agents mcp`) >>>";
-export const GROK_END = "# <<< hungry-agents mcp <<<";
+const GROK_BEGIN = "# >>> hungry-agents mcp (generated; edit with `hungry-agents mcp`) >>>";
+const GROK_END = "# <<< hungry-agents mcp <<<";
 
 const tomlString = (v: string): string => JSON.stringify(v);
 const tomlKey = (k: string): string => (/^[A-Za-z0-9_-]+$/.test(k) ? k : tomlString(k));
+
+/** Grok's config without our block. */
+export function withoutGrokBlock(toml: string): string {
+  const start = toml.indexOf(GROK_BEGIN);
+  const end = toml.indexOf(GROK_END);
+  return start === -1 || end === -1 ? toml : toml.slice(0, start) + toml.slice(end + GROK_END.length).replace(/^\n/, "");
+}
 
 /** Rewrites our block in `$GROK_HOME/config.toml`; a server defined outside it wins. */
 export function syncGrokMcp(servers: SharedMcpServers, grokHome: string): void {
   const file = join(grokHome, "config.toml");
   const before = existsSync(file) ? readFileSync(file, "utf8") : "";
-  const start = before.indexOf(GROK_BEGIN);
-  const end = before.indexOf(GROK_END);
-  const own =
-    start === -1 || end === -1
-      ? before
-      : before.slice(0, start) + before.slice(end + GROK_END.length).replace(/^\n/, "");
+  const own = withoutGrokBlock(before);
 
   const tables: string[] = [];
   for (const [name, s] of Object.entries(servers)) {

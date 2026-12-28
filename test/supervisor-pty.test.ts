@@ -1,123 +1,100 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, chmodSync, mkdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { ensurePrivateSocketDir, supervisorSocketPath } from "../src/orchestration/supervisor-ipc.js";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
+import { dirname, join, resolve } from "node:path";
+import { mock, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { test } from "node:test";
-import { resolveHungryPaths } from "../src/paths.js";
-import { deliverNudgeForSpawn } from "../src/orchestration/deliver.js";
-import {
-  supervisorNudge,
-  supervisorPing,
-  supervisorSpawnPty,
-} from "../src/orchestration/supervisor-client.js";
-import { startSupervisorIpcServer } from "../src/orchestration/supervisor-server.js";
+import { tailLogPath } from "../src/orchestration/db.js";
 import {
   clearSupervisorPid,
+  ensurePrivateSocketDir,
+  startSupervisorIpcServer,
+  supervisorNudge,
+  supervisorPing,
+  supervisorSocketPath,
+  supervisorSpawnPty,
   writeSupervisorPid,
 } from "../src/orchestration/supervisor.js";
-import { SpawnRow } from "../src/orchestration/types.js";
-
-function makePaths(tmp: string) {
-  return resolveHungryPaths({
-    HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
-    HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "config"),
-    HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
-  });
-}
+import { deliverNudgeForSpawn } from "../src/orchestration/terminal-backends/registry.js";
+import type { SpawnRow } from "../src/orchestration/types.js";
+import { resolveHungryPaths } from "../src/paths.js";
+import { sandbox, tempDir, withEnv } from "./helpers.js";
 
 test("supervisor IPC ping and PTY nudge", async () => {
-  const tmp = mkdtempSync(join(tmpdir(), "ha-sup-"));
-  const paths = makePaths(tmp);
+  const { paths, tmp } = sandbox();
   const root = "root-supervisor-test";
-  const childLease = "child-lease-pty-1";
-  const leaseOut = join(tmp, "lease-out.txt");
-
-  writeSupervisorPid(paths, root, process.pid);
+  const child_lease_id = "child-lease-pty-1";
+  const leaseOutFile = join(tmp, "lease-out.txt");
+  writeSupervisorPid(paths, root);
   const server = startSupervisorIpcServer(paths, root);
   try {
     assert.equal(await supervisorPing(paths, root), true);
-
-    const fixturePath = join(
-      process.cwd(),
-      "test",
-      "fixtures",
-      "fake-pty-child.mjs",
-    );
-
-    const { pid } = await supervisorSpawnPty(paths, root, {
-      argv: [process.execPath, fixturePath],
-      env: {
-        HUNGRY_AGENTS_LEASE_OUT_FILE: leaseOut,
-        HUNGRY_AGENTS_FAKE_LEASE_ID: childLease,
-      },
+    const child_pid = await supervisorSpawnPty(paths, root, {
+      argv: [process.execPath, resolve("test/fixtures/fake-pty-child.mjs")],
+      env: { HUNGRY_AGENTS_LEASE_OUT_FILE: leaseOutFile, HUNGRY_AGENTS_FAKE_LEASE_ID: child_lease_id },
       cwd: tmp,
-      leaseOutFile: leaseOut,
+      leaseOutFile,
     });
-    assert.ok(pid > 0);
+    assert.ok(child_pid > 0);
 
-    const deadline = Date.now() + 5000;
-    while (Date.now() < deadline) {
-      const nudge = await supervisorNudge(paths, root, {
-        child_lease_id: childLease,
-        body: "wake-up",
-        submit: false,
-      });
-      if (nudge.delivered) break;
-      await delay(100);
-    }
+    // It can be nudged once it has said which lease it holds.
+    const nudge = () => supervisorNudge(paths, root, { child_lease_id, body: "wake-up", submit: false });
+    let res = await nudge();
+    for (const deadline = Date.now() + 5000; !res.delivered && Date.now() < deadline; res = await nudge()) await delay(100);
+    assert.equal(res.delivered, true, res.detail);
+    assert.ok(existsSync(leaseOutFile));
 
-    const nudgeRes = await supervisorNudge(paths, root, {
-      child_lease_id: childLease,
-      body: "wake-up",
-      submit: false,
-    });
-    assert.equal(nudgeRes.delivered, true, nudgeRes.detail);
-    assert.ok(existsSync(leaseOut));
+    // Five bytes: the text and the Enter that sends it.
+    assert.equal((await supervisorNudge(paths, root, { child_lease_id, body: "wake", submit: true })).delivered, true);
+    assert.match(readFileSync(tailLogPath(paths, root, child_lease_id), "utf8"), /nudge \(5 bytes\)/);
 
-    const spawnRow: SpawnRow = {
-      spawn_id: "s1",
-      root_lease_id: root,
-      parent_lease_id: "parent",
-      child_lease_id: childLease,
-      spawn_seq: 1,
+    const spawned = {
       terminal_backend: "internal",
-      backend_handle_json: JSON.stringify({
-        child_lease_id: childLease,
-        child_pid: pid,
-      }),
-      activity_state: null,
-      activity_at_ms: null,
-      tail_log_path: null,
-      created_at_ms: Date.now(),
-      ended_at_ms: null,
-    };
-
-    const prevRoot = process.env.HUNGRY_AGENTS_ROOT_LEASE_ID;
-    process.env.HUNGRY_AGENTS_ROOT_LEASE_ID = root;
-  try {
-    const viaBackend = await deliverNudgeForSpawn(paths, spawnRow, {
-      body: "via-backend",
-    });
+      child_lease_id,
+      backend_handle_json: JSON.stringify({ child_lease_id, child_pid }),
+    } as SpawnRow;
+    const viaBackend = await withEnv({ HUNGRY_AGENTS_ROOT_LEASE_ID: root }, () =>
+      deliverNudgeForSpawn(paths, spawned, { body: "via-backend" }),
+    );
     assert.equal(viaBackend.delivered, true, viaBackend.detail);
-  } finally {
-    if (prevRoot === undefined) delete process.env.HUNGRY_AGENTS_ROOT_LEASE_ID;
-    else process.env.HUNGRY_AGENTS_ROOT_LEASE_ID = prevRoot;
-  }
   } finally {
     server.stop();
     clearSupervisorPid(paths, root);
-    rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("a supervisor that refuses or hangs up is an error, not a success", { skip: process.platform === "win32" }, async () => {
+  const { paths } = sandbox();
+  for (const [root, behave, message] of [
+    ["refuses", (socket: Socket) => socket.write('{"ok":false,"error":"no such op"}\n'), /no such op/],
+    ["hangs-up", (socket: Socket) => socket.end(), /closed the connection/],
+  ] as const) {
+    const path = supervisorSocketPath(paths, root);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const server = createServer((socket) => void socket.once("data", () => behave(socket)));
+    await new Promise<void>((listening) => server.listen(path, listening));
+    try {
+      await assert.rejects(supervisorPing(paths, root), message);
+    } finally {
+      server.close();
+    }
+  }
+});
+
 test("a long state path still gets a socket that fits, and a shared directory is refused", { skip: process.platform === "win32" }, () => {
-  const tmp = mkdtempSync(join(tmpdir(), "ha-sup-long-"));
-  const paths = makePaths(join(tmp, "a".repeat(80)));
-  const sock = supervisorSocketPath(paths, "fb5e66f0-6d47-45d7-9ce6-7ee66cf33be0");
-  assert.ok(Buffer.byteLength(sock) <= 103, sock);
-  assert.equal(sock, supervisorSocketPath(paths, "fb5e66f0-6d47-45d7-9ce6-7ee66cf33be0"));
-  assert.notEqual(sock, supervisorSocketPath(paths, "another-root"));
+  const tmp = tempDir();
+  const paths = resolveHungryPaths({ HUNGRY_AGENTS_STATE_DIR: join(tmp, "a".repeat(80)) });
+  const root = "fb5e66f0-6d47-45d7-9ce6-7ee66cf33be0";
+  const socket = supervisorSocketPath(paths, root);
+  assert.ok(Buffer.byteLength(socket) <= 103, socket);
+  assert.equal(socket, supervisorSocketPath(paths, root));
+  assert.notEqual(socket, supervisorSocketPath(paths, "another-root"));
+
+  const own = join(tmp, "own");
+  ensurePrivateSocketDir(own);
+  const someoneElse = mock.method(process as { getuid: () => number }, "getuid", () => 12345678);
+  assert.throws(() => ensurePrivateSocketDir(own), /Unsafe supervisor socket directory/);
+  someoneElse.mock.restore();
 
   const open = join(tmp, "open");
   mkdirSync(open);

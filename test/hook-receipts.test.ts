@@ -1,27 +1,15 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { resolveHungryPaths } from "../src/paths.js";
 import { readHookReceipts, recordHookReceipt } from "../src/hooks/receipts.js";
-import { checkHookReceipts } from "../src/smoke/post-spawn-validate.js";
+import { buildMatrixSpawnPrompt, checkHookReceipts } from "../src/smoke/post-spawn-validate.js";
 import { observe, recordObservation } from "../src/smoke/observations.js";
 import { openCodePluginCheck } from "../src/smoke/runner.js";
-
-function setup() {
-  const tmp = mkdtempSync(join(tmpdir(), "ha-receipts-"));
-  const env = {
-    HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
-    HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "config"),
-    HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
-  };
-  return { tmp, env, paths: resolveHungryPaths(env) };
-}
+import { sandbox, tempDir } from "./helpers.js";
 
 test("matrix fails a child whose harness never called our hooks", async () => {
-  const { paths } = setup();
+  const { paths } = sandbox();
   const silent = await checkHookReceipts(paths, "opencode", "hooks_only", "a", 0);
   assert.deepEqual(silent.map((c) => c.severity), ["fail", "fail", "fail"]);
 
@@ -33,15 +21,8 @@ test("matrix fails a child whose harness never called our hooks", async () => {
 });
 
 test("hook.mjs leaves a receipt when a harness calls it", () => {
-  const { env, paths } = setup();
-  execFileSync(
-    process.execPath,
-    ["dist/hook.mjs", "--harness", "opencode", "--event", "PostToolUse"],
-    {
-      env: { ...process.env, ...env, HUNGRY_AGENTS_LEASE_ID: "c" },
-      input: JSON.stringify({ tool: "shell", args: { command: "secret-value" } }),
-    },
-  );
+  const { hook, paths } = sandbox();
+  hook("opencode", "PostToolUse", "c", { tool: "shell", args: { command: "secret-value" } });
   const [receipt] = readHookReceipts(paths, "c");
   assert.ok(receipt);
   assert.equal(receipt.event, "PostToolUse");
@@ -50,7 +31,7 @@ test("hook.mjs leaves a receipt when a harness calls it", () => {
 });
 
 test("offline check rejects the plugin shapes OpenCode 2 ignores", async () => {
-  const { tmp } = setup();
+  const tmp = tempDir();
   const good = join(tmp, "good.mjs.js");
   writeFileSync(join(tmp, "package.json"), '{"type":"module"}');
   writeFileSync(good, 'export default { id: "x", setup() {} };');
@@ -63,10 +44,8 @@ test("offline check rejects the plugin shapes OpenCode 2 ignores", async () => {
   assert.equal((await openCodePluginCheck(mjs)).severity, "fail");
 });
 
-
-
 test("a run reports what changed about a harness since the last one", () => {
-  const { paths } = setup();
+  const { paths } = sandbox();
   const run = (version: string, keys: string[], severity: "pass" | "fail") =>
     recordObservation(
       paths,
@@ -86,4 +65,9 @@ test("a run reports what changed about a harness since the last one", () => {
   assert.match(drift.detail, /version: 1 -> 2/);
   assert.match(drift.detail, /Stop payload: \+b -a/);
   assert.match(drift.detail, /hook_wake: pass -> fail/);
+});
+
+test("the matrix prompt asks for the marker and a posted result", () => {
+  const prompt = buildMatrixSpawnPrompt("grok", "rex");
+  for (const expected of [/SMOKED-grok/, /grok\/rex/, /agents post --kind result/]) assert.match(prompt, expected);
 });

@@ -1,161 +1,87 @@
 import { existsSync } from "node:fs";
-import { HungryPaths } from "../paths.js";
-import { FsStateStore, isProcessAlive } from "../state/fs-store.js";
-import { LeaseRecord } from "../types.js";
-import { AgentsStore, agentsDbPath, tailLogPath } from "./db.js";
+import type { HungryPaths } from "../paths.js";
+import { type FsStateStore, isProcessAlive } from "../state/fs-store.js";
+import type { LeaseRecord } from "../types.js";
+import { type AgentsStore, agentsDbPath, tailLogPath } from "./db.js";
 import { listDescendantLeases, resolveRootLeaseId } from "./root-lease.js";
-import { ChildSessionStatus, SuspicionLevel } from "./types.js";
+import type { ChildSessionStatus, SuspicionLevel } from "./types.js";
 
-export interface StatusThresholds {
-  heartbeat_stale_ms: number;
-  ipc_stale_ms: number;
-  psp_idle_stuck_ms: number;
-}
+const MINUTE_MS = 60_000;
+const HEARTBEAT_STALE_MS = 15 * MINUTE_MS;
+const IPC_STALE_MS = 30 * MINUTE_MS;
+const IDLE_STUCK_MS = 10 * MINUTE_MS;
 
-export const DEFAULT_STATUS_THRESHOLDS: StatusThresholds = {
-  heartbeat_stale_ms: 15 * 60 * 1000,
-  ipc_stale_ms: 30 * 60 * 1000,
-  psp_idle_stuck_ms: 10 * 60 * 1000,
-};
-
-export function evaluateChildSuspicion(input: {
-  lease: LeaseRecord;
-  process_alive: boolean;
-  has_result: boolean;
-  last_heartbeat_ms: number;
-  last_ipc_out_ms: number | null;
-  activity_state: string | null;
-  activity_at_ms: number | null;
-  now_ms: number;
-  thresholds?: StatusThresholds;
-}): { suspicion: SuspicionLevel; detail: string } {
-  const t = input.thresholds ?? DEFAULT_STATUS_THRESHOLDS;
-
-  if (!input.process_alive && !input.lease.ended_at_ms && !input.has_result) {
-    return {
-      suspicion: "zombie",
-      detail: "Child PID is not running and no result message was recorded.",
-    };
+/** The first sign that a child needs looking at. */
+function assessChild(
+  child: Omit<ChildSessionStatus, "suspicion" | "suspicion_detail">,
+  ended: boolean,
+): [SuspicionLevel, string] {
+  const now = Date.now();
+  const minutesSince = (ms: number) => Math.round((now - ms) / MINUTE_MS);
+  if (!child.process_alive && !ended && !child.has_result) {
+    return ["zombie", "Child PID is not running and no result message was recorded."];
   }
-
-  if (input.lease.ended_at_ms && !input.has_result) {
-    return {
-      suspicion: "awaiting_result",
-      detail: "Lease ended but child never posted a result message.",
-    };
+  if (ended && !child.has_result) {
+    return ["awaiting_result", "Lease ended but child never posted a result message."];
   }
-
-  if (
-    input.process_alive &&
-    input.now_ms - input.last_heartbeat_ms > t.heartbeat_stale_ms
-  ) {
-    return {
-      suspicion: "heartbeat_stale",
-      detail: `No hook heartbeat for ${Math.round((input.now_ms - input.last_heartbeat_ms) / 60000)}m (lease still alive).`,
-    };
+  if (child.process_alive && now - child.last_heartbeat_ms > HEARTBEAT_STALE_MS) {
+    const quiet = minutesSince(child.last_heartbeat_ms);
+    return ["heartbeat_stale", `No hook heartbeat for ${quiet}m (lease still alive).`];
   }
-
-  const activity = input.activity_state?.toLowerCase() ?? null;
-  if (
-    activity &&
-    (activity === "idle" || activity.startsWith("blocked")) &&
-    input.activity_at_ms &&
-    input.process_alive &&
-    !input.has_result &&
-    input.now_ms - input.activity_at_ms > t.psp_idle_stuck_ms
-  ) {
-    return {
-      suspicion: "idle_maybe_stuck",
-      detail: `Terminal activity reports ${activity} for ${Math.round((input.now_ms - input.activity_at_ms) / 60000)}m while work may still be open.`,
-    };
+  if (child.process_alive && !child.has_result) {
+    const activity = child.activity_state?.toLowerCase() ?? "";
+    const activeAt = child.activity_at_ms;
+    if ((activity === "idle" || activity.startsWith("blocked")) && activeAt && now - activeAt > IDLE_STUCK_MS) {
+      return [
+        "idle_maybe_stuck",
+        `Terminal activity reports ${activity} for ${minutesSince(activeAt)}m while work may still be open.`,
+      ];
+    }
+    const spokeAt = child.last_ipc_out_ms;
+    if (spokeAt && now - spokeAt > IPC_STALE_MS) return ["ipc_stale", `No child IPC for ${minutesSince(spokeAt)}m.`];
   }
-
-  if (
-    input.last_ipc_out_ms &&
-    input.process_alive &&
-    !input.has_result &&
-    input.now_ms - input.last_ipc_out_ms > t.ipc_stale_ms
-  ) {
-    return {
-      suspicion: "ipc_stale",
-      detail: `No child IPC for ${Math.round((input.now_ms - input.last_ipc_out_ms) / 60000)}m.`,
-    };
-  }
-
-  return { suspicion: "ok", detail: "No suspicion signals tripped." };
+  return ["ok", "No suspicion signals tripped."];
 }
 
 export function buildChildStatus(input: {
   lease: LeaseRecord;
-  parent_lease_id: string | null;
   agents: AgentsStore;
   paths: HungryPaths;
   root_lease_id: string;
   parent_lease_id_for_unread: string;
-  now_ms?: number;
-  thresholds?: StatusThresholds;
 }): ChildSessionStatus {
-  const now = input.now_ms ?? Date.now();
-  const spawn = input.agents.getSpawnByChild(input.lease.lease_id);
-  const alive = isProcessAlive(input.lease.pid);
-  const has_result = input.agents.hasResultForChild(input.lease.lease_id);
-  const last_ipc_out = input.agents.lastMessageAtMs(
-    input.lease.lease_id,
-    "from",
-  );
-  const last_ipc_in = input.agents.lastMessageAtMs(
-    input.lease.lease_id,
-    "to",
-  );
-
-  const tailPath =
-    spawn?.tail_log_path ??
-    tailLogPath(input.paths, input.root_lease_id, input.lease.lease_id);
-  const tail_available = existsSync(tailPath);
-
-  const { suspicion, detail } = evaluateChildSuspicion({
-    lease: input.lease,
-    process_alive: alive,
-    has_result,
-    last_heartbeat_ms: input.lease.heartbeat_at_ms,
-    last_ipc_out_ms: last_ipc_out,
-    activity_state: spawn?.activity_state ?? null,
-    activity_at_ms: spawn?.activity_at_ms ?? null,
-    now_ms: now,
-    thresholds: input.thresholds,
-  });
-
-  return {
-    child_lease_id: input.lease.lease_id,
-    parent_lease_id: input.parent_lease_id,
+  const { lease, agents } = input;
+  const spawn = agents.getSpawnByChild(lease.lease_id);
+  const tailPath = spawn?.tail_log_path ?? tailLogPath(input.paths, input.root_lease_id, lease.lease_id);
+  const child = {
+    child_lease_id: lease.lease_id,
+    parent_lease_id: lease.parent_lease_id,
     spawn_id: spawn?.spawn_id ?? null,
     terminal_backend: spawn?.terminal_backend ?? null,
-    account_id: input.lease.account_id,
-    cli: input.lease.cli,
-    tier: input.lease.tier,
-    lease_state: input.lease.state,
-    pid: input.lease.pid,
-    process_alive: alive,
-    last_heartbeat_ms: input.lease.heartbeat_at_ms,
-    last_ipc_out_ms: last_ipc_out,
-    last_ipc_in_ms: last_ipc_in,
-    unread_to_child: input.agents.countUnread(input.lease.lease_id),
-    unread_to_parent: input.agents.countUnread(
-      input.parent_lease_id_for_unread,
-    ),
-    has_result,
+    account_id: lease.account_id,
+    cli: lease.cli,
+    tier: lease.tier,
+    lease_state: lease.state,
+    pid: lease.pid,
+    process_alive: isProcessAlive(lease.pid),
+    last_heartbeat_ms: lease.heartbeat_at_ms,
+    last_ipc_out_ms: agents.lastMessageAtMs(lease.lease_id, "from"),
+    last_ipc_in_ms: agents.lastMessageAtMs(lease.lease_id, "to"),
+    unread_to_child: agents.countUnread(lease.lease_id),
+    unread_to_parent: agents.countUnread(input.parent_lease_id_for_unread),
+    has_result: agents.hasResultForChild(lease.lease_id),
     activity_state: spawn?.activity_state ?? null,
     activity_at_ms: spawn?.activity_at_ms ?? null,
-    suspicion,
-    suspicion_detail: detail,
-    tail_available,
   };
+  const tail_available = existsSync(tailPath);
+  const [suspicion, suspicion_detail] = assessChild({ ...child, tail_available }, Boolean(lease.ended_at_ms));
+  return { ...child, suspicion, suspicion_detail, tail_available };
 }
 
-export type AgentsStatusStream = {
+interface AgentsStatusStream {
   root_lease_id: string;
   children: ChildSessionStatus[];
-};
+}
 
 export function buildAgentsStatusReport(input: {
   store: FsStateStore;
@@ -163,52 +89,25 @@ export function buildAgentsStatusReport(input: {
   agents: AgentsStore;
   root_lease_id: string;
   parent_lease_id_for_unread: string;
-  now_ms?: number;
-  thresholds?: StatusThresholds;
 }): AgentsStatusStream {
-  const descendants = listDescendantLeases(input.store, input.root_lease_id);
-  const children = descendants.map((lease) =>
-    buildChildStatus({
-      lease,
-      parent_lease_id: lease.parent_lease_id,
-      agents: input.agents,
-      paths: input.paths,
-      root_lease_id: input.root_lease_id,
-      parent_lease_id_for_unread: input.parent_lease_id_for_unread,
-      now_ms: input.now_ms,
-      thresholds: input.thresholds,
-    }),
-  );
-  return { root_lease_id: input.root_lease_id, children };
+  const { store, ...shared } = input;
+  return {
+    root_lease_id: input.root_lease_id,
+    children: listDescendantLeases(store, input.root_lease_id).map((lease) => buildChildStatus({ lease, ...shared })),
+  };
 }
 
 export function buildGlobalAgentsStatusReport(input: {
   store: FsStateStore;
   paths: HungryPaths;
   agents: AgentsStore;
-  now_ms?: number;
-  thresholds?: StatusThresholds;
-}): {
-  scope: "global";
-  agents_db: string;
-  streams: AgentsStatusStream[];
-} {
-  const roots = input.agents.listRootLeaseIds();
-  const streams = roots.map((root) =>
-    buildAgentsStatusReport({
-      store: input.store,
-      paths: input.paths,
-      agents: input.agents,
-      root_lease_id: root,
-      parent_lease_id_for_unread: root,
-      now_ms: input.now_ms,
-      thresholds: input.thresholds,
-    }),
-  );
+}): { scope: "global"; agents_db: string; streams: AgentsStatusStream[] } {
   return {
     scope: "global",
     agents_db: agentsDbPath(input.paths),
-    streams,
+    streams: input.agents
+      .listRootLeaseIds()
+      .map((root) => buildAgentsStatusReport({ ...input, root_lease_id: root, parent_lease_id_for_unread: root })),
   };
 }
 
@@ -217,21 +116,11 @@ export function resolveAgentsContext(
   actorLeaseId: string | null,
   explicitRoot: string | null,
 ): { root_lease_id: string; actor_lease_id: string | null } {
-  if (explicitRoot) {
-    const root = store.getLease(explicitRoot);
-    if (!root) {
-      throw new Error(`Root lease "${explicitRoot}" not found`);
-    }
-    return { root_lease_id: explicitRoot, actor_lease_id: actorLeaseId };
+  if (explicitRoot && !store.getLease(explicitRoot)) throw new Error(`Root lease "${explicitRoot}" not found`);
+  if (!explicitRoot && !actorLeaseId) {
+    throw new Error("Set HUNGRY_AGENTS_LEASE_ID, pass --root <lease-id>, or use agents status --all");
   }
-  if (!actorLeaseId) {
-    throw new Error(
-      "Set HUNGRY_AGENTS_LEASE_ID, pass --root <lease-id>, or use agents status --all",
-    );
-  }
-  const root = resolveRootLeaseId(store, actorLeaseId);
-  if (!root) {
-    throw new Error(`Lease "${actorLeaseId}" not found`);
-  }
+  const root = explicitRoot ?? resolveRootLeaseId(store, actorLeaseId!);
+  if (!root) throw new Error(`Lease "${actorLeaseId}" not found`);
   return { root_lease_id: root, actor_lease_id: actorLeaseId };
 }

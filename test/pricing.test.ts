@@ -1,41 +1,25 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { writeFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import {
-  costUsdForUsage,
-  invalidatePricingCatalogCache,
-  priceForModel,
-} from "../src/pricing/catalog.js";
+import { costUsdForUsage, invalidatePricingCatalogCache, priceForModel } from "../src/pricing/catalog.js";
 import { parseLiteLlmPriceBody } from "../src/pricing/refresh.js";
-import { resolveHungryPaths } from "../src/paths.js";
+import { sandbox } from "./helpers.js";
 
 describe("Pricing catalog", () => {
   it("prices cache tiers from bundled fallback", () => {
-    const paths = resolveHungryPaths(
-      {
-        HUNGRY_AGENTS_STATE_DIR: mkdtempSync(join(tmpdir(), "ha-price-")),
-      },
-      "darwin",
-    );
+    const { paths } = sandbox();
     const p = priceForModel("claude-opus-5-5-20251101", paths);
-    assert.equal(p.matched_prefix, "claude-opus-5-5");
+    assert.equal(p[0], 4);
     const usd = costUsdForUsage(
       "claude-opus-5-5",
       { input: 1_000_000, output: 0, cache_write: 0, cache_read: 0 },
       paths,
     );
     assert.equal(usd, 4);
-    rmSync(paths.stateDir, { recursive: true, force: true });
   });
 
   it("prefers refreshed cache entries over bundled fallback", () => {
-    const stateDir = mkdtempSync(join(tmpdir(), "ha-price-cache-"));
-    const paths = resolveHungryPaths(
-      { HUNGRY_AGENTS_STATE_DIR: stateDir },
-      "darwin",
-    );
+    const { paths } = sandbox();
     writeFileSync(
       paths.pricingCacheFile,
       JSON.stringify({
@@ -49,9 +33,7 @@ describe("Pricing catalog", () => {
     );
     invalidatePricingCatalogCache();
     const p = priceForModel("claude-opus-5-5", paths);
-    assert.equal(p.source, "cache");
-    assert.equal(p.input_mtok, 99);
-    rmSync(stateDir, { recursive: true, force: true });
+    assert.equal(p[0], 99);
   });
 
   it("parses LiteLLM catalog into prefix rows", () => {

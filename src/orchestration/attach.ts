@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { LeaseRecord } from "../types.js";
-import { openAgentsStore } from "./db.js";
+import { withAgentsStore } from "./db.js";
 import { resolveRootLeaseId } from "./root-lease.js";
 import { childWindowLabel, collectRexAnchorWindows } from "./spawn.js";
 import {
@@ -49,15 +49,13 @@ export function attachChildSession(
   const parentId = lease.parent_lease_id;
   if (!parentId) return;
   const root = resolveRootLeaseId(store, parentId) ?? parentId;
-  const agents = openAgentsStore(paths);
-  try {
+  const block = env.REX_BLOCK?.trim();
+  const windowId =
+    block && isInsideRexTerminal(env)
+      ? listRexSessionBlocks(paths, env).find((b) => b.block_id === block)?.window_id
+      : undefined;
+  withAgentsStore(paths, (agents) => {
     const seq = agents.nextSpawnSeq(root);
-    const block = env.REX_BLOCK?.trim();
-    const windowId =
-      isInsideRexTerminal(env) && block
-        ? listRexSessionBlocks(paths, env).find((b) => b.block_id === block)
-            ?.window_id
-        : undefined;
     if (windowId) {
       placeRexWindow(paths, env, {
         windowId,
@@ -73,14 +71,8 @@ export function attachChildSession(
       spawn_seq: seq,
       terminal_backend: windowId ? "rex" : "hooks_only",
       backend_handle_json: windowId
-        ? JSON.stringify({
-            block_id: block,
-            window_id: windowId,
-            borrowed: true,
-          })
+        ? JSON.stringify({ block_id: block, window_id: windowId, borrowed: true })
         : null,
     });
-  } finally {
-    agents.close();
-  }
+  });
 }

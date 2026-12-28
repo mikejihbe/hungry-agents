@@ -15,11 +15,3 @@ export function isOverageSpendState(windows: WindowEvaluation[]): boolean {
     );
   });
 }
-
-export function overageSpendWarnUsd(maxOverageUsd: number): number {
-  return Math.max(0, Math.min(maxOverageUsd * 0.85, maxOverageUsd - 2));
-}
-
-export function overageSpendFuseUsd(maxOverageUsd: number): number {
-  return Math.max(0, maxOverageUsd);
-}

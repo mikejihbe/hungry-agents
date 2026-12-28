@@ -42,53 +42,25 @@ export function resolveHungryPaths(
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
 ): HungryPaths {
-  let defaultConfigBase: string;
-  let defaultDataBase: string;
-  let defaultStateBase: string;
-
-  if (platform === "win32") {
-    const appData = env.APPDATA || join(home, "AppData", "Roaming");
-    const localAppData = env.LOCALAPPDATA || join(home, "AppData", "Local");
-    defaultConfigBase = env.XDG_CONFIG_HOME
-      ? expandTilde(env.XDG_CONFIG_HOME, home)
-      : appData;
-    defaultDataBase = env.XDG_DATA_HOME
-      ? expandTilde(env.XDG_DATA_HOME, home)
-      : localAppData;
-    defaultStateBase = env.XDG_STATE_HOME
-      ? expandTilde(env.XDG_STATE_HOME, home)
-      : join(localAppData, "State");
-  } else {
-    defaultConfigBase = env.XDG_CONFIG_HOME
-      ? expandTilde(env.XDG_CONFIG_HOME, home)
-      : join(home, ".config");
-    defaultDataBase = env.XDG_DATA_HOME
-      ? expandTilde(env.XDG_DATA_HOME, home)
-      : join(home, ".local", "share");
-    defaultStateBase = env.XDG_STATE_HOME
-      ? expandTilde(env.XDG_STATE_HOME, home)
-      : join(home, ".local", "state");
-  }
-
-  const configDir = resolve(
-    env.HUNGRY_AGENTS_CONFIG_DIR
-      ? expandTilde(env.HUNGRY_AGENTS_CONFIG_DIR, home)
-      : join(defaultConfigBase, "hungry-agents"),
-  );
-  const dataDir = resolve(
-    env.HUNGRY_AGENTS_DATA_DIR
-      ? expandTilde(env.HUNGRY_AGENTS_DATA_DIR, home)
-      : join(defaultDataBase, "hungry-agents"),
-  );
-  const stateDir = resolve(
-    env.HUNGRY_AGENTS_STATE_DIR
-      ? expandTilde(env.HUNGRY_AGENTS_STATE_DIR, home)
-      : join(defaultStateBase, "hungry-agents"),
-  );
-
-  const configFile = env.HUNGRY_AGENTS_CONFIG_FILE
-    ? resolve(expandTilde(env.HUNGRY_AGENTS_CONFIG_FILE, home))
-    : join(configDir, "config.toml");
+  const fromEnv = (name: string): string | undefined => {
+    const value = env[name];
+    return value ? expandTilde(value, home) : undefined;
+  };
+  const windows = platform === "win32";
+  const localAppData = env.LOCALAPPDATA || join(home, "AppData", "Local");
+  const base = {
+    config: windows ? env.APPDATA || join(home, "AppData", "Roaming") : join(home, ".config"),
+    data: windows ? localAppData : join(home, ".local", "share"),
+    state: windows ? join(localAppData, "State") : join(home, ".local", "state"),
+  };
+  const directory = (kind: "CONFIG" | "DATA" | "STATE", fallback: string): string =>
+    resolve(
+      fromEnv(`HUNGRY_AGENTS_${kind}_DIR`) ?? join(fromEnv(`XDG_${kind}_HOME`) ?? fallback, "hungry-agents"),
+    );
+  const configDir = directory("CONFIG", base.config);
+  const dataDir = directory("DATA", base.data);
+  const stateDir = directory("STATE", base.state);
+  const configFile = resolve(fromEnv("HUNGRY_AGENTS_CONFIG_FILE") ?? join(configDir, "config.toml"));
 
   return {
     configDir,

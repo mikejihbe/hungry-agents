@@ -12,6 +12,7 @@ import {
   renderCommandHeader,
   Styler,
 } from "../cli/terminal.js";
+import { parseJsonLines } from "../session/jsonl.js";
 import { resolveRootLeaseId } from "./root-lease.js";
 import { buildChildStatus } from "./status.js";
 import {
@@ -38,42 +39,17 @@ export interface SessionNode {
 }
 
 /** The name claude shows for a session: the user's, else the generated one. */
-export function claudeSessionTitle(
-  sessionId: string,
-  paths: HungryPaths,
-  home: string = homedir(),
-): string | null {
-  const profiles = join(paths.dataDir, "profiles");
-  const roots = [join(home, ".claude", "projects")];
-  if (existsSync(profiles)) {
-    for (const name of readdirSync(profiles)) {
-      roots.push(join(profiles, name, "projects"));
-    }
-  }
-  for (const root of roots) {
-    if (!existsSync(root)) continue;
-    for (const project of readdirSync(root)) {
-      const file = join(root, project, `${sessionId}.jsonl`);
-      if (!existsSync(file)) continue;
-      let generated: string | null = null;
-      let custom: string | null = null;
-      for (const line of readFileSync(file, "utf8").split("\n")) {
-        if (!line.includes('-title"')) continue;
-        try {
-          const row = JSON.parse(line) as {
-            aiTitle?: string;
-            customTitle?: string;
-          };
-          generated = row.aiTitle ?? generated;
-          custom = row.customTitle ?? custom;
-        } catch {
-          // A partly written last line.
-        }
-      }
-      return custom ?? generated;
-    }
-  }
-  return null;
+function claudeSessionTitle(sessionId: string, paths: HungryPaths): string | null {
+  const profiles = existsSync(paths.profilesDir) ? readdirSync(paths.profilesDir) : [];
+  const roots = [join(homedir(), ".claude"), ...profiles.map((name) => join(paths.profilesDir, name))];
+  const file = roots
+    .map((root) => join(root, "projects"))
+    .flatMap((dir) => (existsSync(dir) ? readdirSync(dir).map((name) => join(dir, name, `${sessionId}.jsonl`)) : []))
+    .find((path) => existsSync(path));
+  if (!file) return null;
+  const titleLines = readFileSync(file, "utf8").split("\n").filter((line) => line.includes('-title"'));
+  const titles = parseJsonLines(titleLines.join("\n")) as { aiTitle?: string; customTitle?: string }[];
+  return titles.findLast((t) => t.customTitle)?.customTitle ?? titles.findLast((t) => t.aiTitle)?.aiTitle ?? null;
 }
 
 function ps(args: string[]): string {
@@ -107,7 +83,7 @@ function terminalOf(shimPid: number): string | null {
 }
 
 /** block id → "<rex session> › window <position> <name>" */
-export function rexLocations(
+function rexLocations(
   paths: HungryPaths,
   env: NodeJS.ProcessEnv = process.env,
 ): Map<string, string> {
@@ -176,7 +152,6 @@ export function buildSessionTree(
       const health = lease.parent_lease_id
         ? buildChildStatus({
             lease,
-            parent_lease_id: lease.parent_lease_id,
             agents,
             paths,
             root_lease_id:

@@ -4,7 +4,6 @@ import { HungryPaths } from "../paths.js";
 import { AgentsStore, openAgentsStore } from "../orchestration/db.js";
 import { agentsContextBlock } from "../orchestration/hook-drain.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
-import { MessageRow } from "../orchestration/types.js";
 import { FsStateStore, isProcessAlive } from "../state/fs-store.js";
 
 /** Messages that should not wait for the parent's next turn. */
@@ -30,6 +29,14 @@ function awaitingChildren(
   });
 }
 
+/** Marks a child's report as read and returns it with any other mail; nothing if none has reported. */
+function takeReport(agents: AgentsStore, leaseId: string): string | undefined {
+  const pending = agents.listPendingForHook(leaseId);
+  if (!pending.some((m) => WAKE_KINDS.has(m.kind))) return undefined;
+  agents.markHookPresented(pending.map((m) => m.id));
+  return agentsContextBlock(pending);
+}
+
 function watcherFile(paths: HungryPaths, leaseId: string): string {
   return join(paths.orchestrationDir, "watchers", `${leaseId}.pid`);
 }
@@ -43,17 +50,13 @@ function watcherAlive(paths: HungryPaths, leaseId: string): boolean {
   }
 }
 
-/** Command a parent runs in the background so that its harness wakes it on exit. */
-export function waitCommand(leaseId: string): string {
-  return `hungry-agents agents wait --lease ${leaseId}`;
-}
-
+/** What a parent runs in the background so that its harness wakes it on exit. */
 export function waitInstruction(leaseId: string, cli?: string): string {
   if (cli === "opencode") {
     return "you are woken with each child's result, so carry on or end your turn. Do not poll or run `agents wait`.";
   }
   return (
-    `Run \`${waitCommand(leaseId)}\` as a background command (do not wait on it), then carry on or end your turn. ` +
+    `Run \`hungry-agents agents wait --lease ${leaseId}\` as a background command (do not wait on it), then carry on or end your turn. ` +
     "It prints your child's result and exits, which wakes you. Start it again while other children are still working."
   );
 }
@@ -73,11 +76,8 @@ export function stopWakeDirective(input: {
   if (!root) return undefined;
   const agents = openAgentsStore(paths);
   try {
-    const pending = agents.listPendingForHook(leaseId);
-    if (pending.some((m) => WAKE_KINDS.has(m.kind))) {
-      agents.markHookPresented(pending.map((m) => m.id));
-      return agentsContextBlock(pending);
-    }
+    const report = takeReport(agents, leaseId);
+    if (report) return report;
     if (input.alreadyContinued || watcherAlive(paths, leaseId)) return undefined;
     if (!awaitingChildren(store, agents, root, leaseId)) return undefined;
     return `[hungry-agents] Child sessions are still running and nothing will wake you. ${waitInstruction(leaseId)}`;
@@ -123,11 +123,8 @@ export async function watchForChildMail(input: {
       const lease = store.getLease(leaseId);
       if (!lease || !isProcessAlive(lease.pid)) return undefined;
 
-      const pending: MessageRow[] = agents.listPendingForHook(leaseId);
-      if (pending.some((m) => WAKE_KINDS.has(m.kind))) {
-        agents.markHookPresented(pending.map((m) => m.id));
-        return agentsContextBlock(pending);
-      }
+      const report = takeReport(agents, leaseId);
+      if (report) return report;
 
       const root = resolveRootLeaseId(store, leaseId);
       if (!root || !awaitingChildren(store, agents, root, leaseId)) return undefined;

@@ -3,7 +3,7 @@
 // eslint-disable-next-line no-control-regex
 const ANSI_PATTERN = /\x1b\[[0-9;]*m/g;
 
-export interface ColorDetectionOptions {
+interface ColorDetectionOptions {
   stream?: { isTTY?: boolean };
   env?: NodeJS.ProcessEnv;
   colorFlag?: boolean;
@@ -29,61 +29,32 @@ export function supportsColor(options: ColorDetectionOptions = {}): boolean {
   return Boolean(stream.isTTY);
 }
 
-export interface Styler {
-  readonly enabled: boolean;
-  bold(s: string): string;
-  dim(s: string): string;
-  red(s: string): string;
-  brightRed(s: string): string;
-  dimRed(s: string): string;
-  green(s: string): string;
-  brightGreen(s: string): string;
-  yellow(s: string): string;
-  brightYellow(s: string): string;
-  dimYellow(s: string): string;
-  blue(s: string): string;
-  magenta(s: string): string;
-  cyan(s: string): string;
-  gray(s: string): string;
-  boldRed(s: string): string;
-  boldBrightRed(s: string): string;
-  boldGreen(s: string): string;
-  boldBrightGreen(s: string): string;
-  boldYellow(s: string): string;
-  boldBrightYellow(s: string): string;
-  boldCyan(s: string): string;
-}
+const STYLES = {
+  bold: "1",
+  dim: "2",
+  red: "31",
+  brightRed: "91",
+  dimRed: "2;31",
+  brightGreen: "92",
+  yellow: "33",
+  brightYellow: "93",
+  dimYellow: "2;33",
+  magenta: "35",
+  cyan: "36",
+  boldBrightRed: "1;91",
+  boldBrightGreen: "1;92",
+  boldBrightYellow: "1;93",
+  boldCyan: "1;36",
+} as const;
 
-function wrap(enabled: boolean, open: string, s: string): string {
-  if (!enabled || s.length === 0) return s;
-  return `\x1b[${open}m${s}\x1b[0m`;
-}
+export type Styler = Record<keyof typeof STYLES, (text: string) => string>;
 
 export function createStyler(enabled: boolean): Styler {
-  return {
-    enabled,
-    bold: (s) => wrap(enabled, "1", s),
-    dim: (s) => wrap(enabled, "2", s),
-    red: (s) => wrap(enabled, "31", s),
-    brightRed: (s) => wrap(enabled, "91", s),
-    dimRed: (s) => wrap(enabled, "2;31", s),
-    green: (s) => wrap(enabled, "32", s),
-    brightGreen: (s) => wrap(enabled, "92", s),
-    yellow: (s) => wrap(enabled, "33", s),
-    brightYellow: (s) => wrap(enabled, "93", s),
-    dimYellow: (s) => wrap(enabled, "2;33", s),
-    blue: (s) => wrap(enabled, "34", s),
-    magenta: (s) => wrap(enabled, "35", s),
-    cyan: (s) => wrap(enabled, "36", s),
-    gray: (s) => wrap(enabled, "90", s),
-    boldRed: (s) => wrap(enabled, "1;31", s),
-    boldBrightRed: (s) => wrap(enabled, "1;91", s),
-    boldGreen: (s) => wrap(enabled, "1;32", s),
-    boldBrightGreen: (s) => wrap(enabled, "1;92", s),
-    boldYellow: (s) => wrap(enabled, "1;33", s),
-    boldBrightYellow: (s) => wrap(enabled, "1;93", s),
-    boldCyan: (s) => wrap(enabled, "1;36", s),
-  };
+  const styled = Object.entries(STYLES).map(([name, code]) => [
+    name,
+    (text: string) => (enabled && text ? `\x1b[${code}m${text}\x1b[0m` : text),
+  ]);
+  return Object.fromEntries(styled) as Styler;
 }
 
 export function stripAnsi(s: string): string {
@@ -104,6 +75,16 @@ export function padStartVisible(s: string, width: number): string {
   return " ".repeat(pad) + s;
 }
 
+export function formatHours(hours: number): string {
+  if (!Number.isFinite(hours) || hours < 0) return "?";
+  if (hours < 1) return `${Math.round(hours * 60)}m`;
+  return hours < 48 ? `${hours.toFixed(1)}h` : `${(hours / 24).toFixed(1)}d`;
+}
+
+export function pct(fraction: number): string {
+  return `${(fraction * 100).toFixed(1)}%`;
+}
+
 /** Human-readable elapsed time since a probe (e.g., "36s ago", "4m ago", "17d ago", "never"). */
 export function formatAge(ageSec: number | null): string {
   if (ageSec === null || !Number.isFinite(ageSec)) return "never";
@@ -120,6 +101,15 @@ export function formatAge(ageSec: number | null): string {
 
 export type UiSeverity = "ok" | "warn" | "error" | "muted";
 
+function severityStyles(severity: UiSeverity, s: Styler) {
+  return {
+    ok: { plain: s.brightGreen, strong: s.boldBrightGreen },
+    warn: { plain: s.brightYellow, strong: s.boldBrightYellow },
+    error: { plain: s.brightRed, strong: s.boldBrightRed },
+    muted: { plain: s.dim, strong: s.dim },
+  }[severity];
+}
+
 /** Styles an icon + badge label pair using the shared CLI severity palette. */
 export function styleSeverityBadge(
   icon: string,
@@ -127,25 +117,8 @@ export function styleSeverityBadge(
   severity: UiSeverity,
   styler: Styler,
 ): { icon: string; label: string } {
-  switch (severity) {
-    case "ok":
-      return {
-        icon: styler.brightGreen(icon),
-        label: styler.boldBrightGreen(label),
-      };
-    case "warn":
-      return {
-        icon: styler.brightYellow(icon),
-        label: styler.boldBrightYellow(label),
-      };
-    case "error":
-      return {
-        icon: styler.brightRed(icon),
-        label: styler.boldBrightRed(label),
-      };
-    case "muted":
-      return { icon: styler.dim(icon), label: styler.dim(label) };
-  }
+  const { plain, strong } = severityStyles(severity, styler);
+  return { icon: plain(icon), label: strong(label) };
 }
 
 /** Renders a consistent command header + horizontal rule for CLI views. */
@@ -171,31 +144,14 @@ export function renderCommandHeader(params: {
  * Renders an indented callout line (`↳ ...`) colored by severity.
  * For errors, highlights a short `prefix:` label in bold bright red.
  */
-export function renderCalloutLine(
-  text: string,
-  severity: UiSeverity,
-  styler: Styler,
-  indent = "  ",
-): string {
-  if (severity === "error") {
-    const colonIdx = text.indexOf(":");
-    if (colonIdx > 0 && colonIdx < 32) {
-      const head = text.slice(0, colonIdx + 1);
-      const tail = text.slice(colonIdx + 1);
-      return `${indent}${styler.brightRed("↳")} ${styler.boldBrightRed(head)}${styler.brightRed(tail)}`;
-    }
-    return `${indent}${styler.brightRed("↳")} ${styler.brightRed(text)}`;
-  }
-  if (severity === "warn") {
-    return `${indent}${styler.brightYellow("↳")} ${styler.brightYellow(text)}`;
-  }
-  if (severity === "ok") {
-    return `${indent}${styler.brightGreen("↳")} ${styler.brightGreen(text)}`;
-  }
-  return `${indent}${styler.dim("↳")} ${styler.dim(text)}`;
+export function renderCalloutLine(text: string, severity: UiSeverity, styler: Styler, indent = "  "): string {
+  const { plain, strong } = severityStyles(severity, styler);
+  const labelEnd = severity === "error" ? text.slice(0, 32).indexOf(":") + 1 : 0;
+  const label = labelEnd > 1 ? text.slice(0, labelEnd) : "";
+  return `${indent}${plain("↳")} ${strong(label)}${plain(text.slice(label.length))}`;
 }
 
-export interface QuotaBarParams {
+interface QuotaBarParams {
   probedUtilization: number;
   optimisticDelta: number;
   corridorCeiling: number;
@@ -222,38 +178,24 @@ export function renderQuotaBar(params: QuotaBarParams): string {
     return styler.dim(track);
   }
 
-  const probed = Math.max(0, Math.min(1, params.probedUtilization));
-  const effective = Math.max(0, Math.min(1, probed + Math.max(0, params.optimisticDelta)));
+  const share = (value: number) => Math.max(0, Math.min(1, value));
+  const probed = share(params.probedUtilization);
+  const effective = share(probed + Math.max(0, params.optimisticDelta));
   const probedCells = Math.round(probed * width);
   const effectiveCells = Math.round(effective * width);
-  const deltaCells = Math.max(0, effectiveCells - probedCells);
+  const markerCell =
+    params.corridorCeiling < params.hardLimit - 0.005
+      ? Math.max(0, Math.min(width - 1, Math.round(params.corridorCeiling * width)))
+      : -1;
 
-  const hasCorridorMarker = params.corridorCeiling < params.hardLimit - 0.005;
-  const corridorIdx = hasCorridorMarker
-    ? Math.max(0, Math.min(width - 1, Math.round(params.corridorCeiling * width)))
-    : -1;
+  const ceiling = Math.min(params.corridorCeiling, params.hardLimit);
+  const nearCeiling = !params.eligible || (ceiling > 0 && effective >= ceiling * 0.8);
+  const fill =
+    effective >= params.hardLimit ? styler.brightRed : nearCeiling ? styler.brightYellow : styler.brightGreen;
 
-  const capCeiling = Math.min(params.corridorCeiling, params.hardLimit);
-  let fillColor: (s: string) => string;
-  if (effective >= params.hardLimit) {
-    fillColor = styler.brightRed;
-  } else if (!params.eligible || (capCeiling > 0 && effective >= capCeiling * 0.8)) {
-    fillColor = styler.brightYellow;
-  } else {
-    fillColor = styler.brightGreen;
-  }
-
-  let out = "";
-  for (let i = 0; i < width; i++) {
-    if (i < probedCells) {
-      out += fillColor("█");
-    } else if (i < probedCells + deltaCells) {
-      out += styler.cyan("▓");
-    } else if (i === corridorIdx) {
-      out += styler.dim("│");
-    } else {
-      out += styler.dim("░");
-    }
-  }
-  return out;
+  return Array.from({ length: width }, (_, cell) => {
+    if (cell < probedCells) return fill("█");
+    if (cell < effectiveCells) return styler.cyan("▓");
+    return styler.dim(cell === markerCell ? "│" : "░");
+  }).join("");
 }

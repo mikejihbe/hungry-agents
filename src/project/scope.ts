@@ -1,5 +1,11 @@
-import { AccountSpec, DefaultsConfig, UntaggedProjectPolicy } from "../types.js";
+import type { AccountSpec, DefaultsConfig, UntaggedProjectPolicy } from "../types.js";
 import type { ProjectScope } from "./resolve.js";
+
+export const UNTAGGED_PROJECT_POLICIES: readonly UntaggedProjectPolicy[] = [
+  "untagged_accounts_only",
+  "allow_all",
+  "deny",
+];
 
 export function parseTagList(input: string): string[] {
   return normalizeTagArray(input.split(/[,;\s]+/));
@@ -14,62 +20,31 @@ export function anyAccountTagged(accounts: AccountSpec[]): boolean {
   return accounts.some((a) => normalizeTagArray(a.tags).length > 0);
 }
 
-function tagsIntersect(a: string[], b: string[]): boolean {
-  const set = new Set(a);
-  return b.some((t) => set.has(t));
-}
-
-export function evaluateAccountScope(
+/** Why this account may not work on this project, or null when it may. */
+export function scopeConflict(
   account: AccountSpec,
   project: ProjectScope,
   defaults: DefaultsConfig,
   taggedAccountsExist: boolean,
-): { eligible: boolean; reason?: string } {
+): string | null {
   const accountTags = normalizeTagArray(account.tags);
   const projectTags = normalizeTagArray(project.tags);
-
   if (projectTags.length > 0) {
     if (accountTags.length === 0) {
-      if (defaults.tagged_projects_require_tagged_accounts) {
-        return {
-          eligible: false,
-          reason: `project tags [${projectTags.join(", ")}] require a tagged account`,
-        };
-      }
-      return { eligible: true };
+      return defaults.tagged_projects_require_tagged_accounts
+        ? `project tags [${projectTags.join(", ")}] require a tagged account`
+        : null;
     }
-    if (!tagsIntersect(accountTags, projectTags)) {
-      return {
-        eligible: false,
-        reason: `account tags [${accountTags.join(", ")}] do not match project tags [${projectTags.join(", ")}]`,
-      };
-    }
-    return { eligible: true };
+    return accountTags.some((tag) => projectTags.includes(tag))
+      ? null
+      : `account tags [${accountTags.join(", ")}] do not match project tags [${projectTags.join(", ")}]`;
   }
-
-  if (!taggedAccountsExist) {
-    return { eligible: true };
-  }
-
   const policy = defaults.untagged_project_policy;
-  if (policy === "allow_all") {
-    return { eligible: true };
-  }
+  if (!taggedAccountsExist || policy === "allow_all") return null;
   if (policy === "deny") {
-    return {
-      eligible: false,
-      reason:
-        "untagged project with tagged accounts configured (untagged_project_policy=deny)",
-    };
+    return "untagged project with tagged accounts configured (untagged_project_policy=deny)";
   }
-
-  if (accountTags.length === 0) {
-    return { eligible: true };
-  }
-  return {
-    eligible: false,
-    reason: `untagged project excludes tagged account (policy=${policy})`,
-  };
+  return accountTags.length === 0 ? null : `untagged project excludes tagged account (policy=${policy})`;
 }
 
 export function formatScopeWarning(
@@ -86,23 +61,16 @@ export function formatScopeWarning(
     );
   }
 
-  if (project.tags.length === 0) {
-    const hint =
-      project.toplevel != null
-        ? ` Tag repo: hungry-agents project tags set work (writes ${project.toplevel}/.hungry-agents.toml)`
-        : "";
-    if (defaults.untagged_project_policy === "untagged_accounts_only") {
-      return (
-        "Project has no scheduling tags; only untagged accounts are eligible." +
-        hint
-      );
-    }
-    if (defaults.untagged_project_policy === "deny") {
-      return "Project has no scheduling tags; no accounts are eligible (untagged_project_policy=deny)." + hint;
-    }
-  }
-
-  return undefined;
+  const policy = defaults.untagged_project_policy;
+  if (project.tags.length > 0 || policy === "allow_all") return undefined;
+  const effect =
+    policy === "deny"
+      ? "no accounts are eligible (untagged_project_policy=deny)"
+      : "only untagged accounts are eligible";
+  const hint = project.toplevel
+    ? ` Tag repo: hungry-agents project tags set work (writes ${project.toplevel}/.hungry-agents.toml)`
+    : "";
+  return `Project has no scheduling tags; ${effect}.${hint}`;
 }
 
 export function emitScopeWarning(
@@ -112,14 +80,4 @@ export function emitScopeWarning(
   if (warning) {
     write(`[hungry-agents] ${warning}\n`);
   }
-}
-
-export function isUntaggedProjectPolicy(
-  val: string,
-): val is UntaggedProjectPolicy {
-  return (
-    val === "untagged_accounts_only" ||
-    val === "allow_all" ||
-    val === "deny"
-  );
 }

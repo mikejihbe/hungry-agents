@@ -1,163 +1,108 @@
+/** What each harness is told by our hooks, without driving a live TUI. */
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
-import { buildDefaultAccountSpec } from "../src/config/mutate.js";
-import { createEmptyConfig } from "../src/config/schema.js";
 import { renderHookOutcome, renderNoLeaseOutcome } from "../src/hooks/adapters.js";
 import { runManagedHookPipeline } from "../src/hooks/managed-pipeline.js";
-import { resolveHungryPaths } from "../src/paths.js";
-import { prepareSessionLaunchConfig } from "../src/shims/profile-setup.js";
-import { FsStateStore } from "../src/state/fs-store.js";
+import { withAgentsStore } from "../src/orchestration/db.js";
+import { drainAgentsForHook } from "../src/orchestration/hook-drain.js";
+import { parseStdinHookPayload } from "../src/hooks/normalize.js";
+import type { HookVerdict, NormalizedHookInput } from "../src/scheduler/fuse-types.js";
+import { mail, sandbox } from "./helpers.js";
+
+const render = (harness: "claude" | "grok" | "agy", event: NormalizedHookInput["event"], systemNotice?: string) =>
+  renderHookOutcome(
+    harness,
+    { event, leaseId: "x", cwd: "/", category: "shell" },
+    { allow: true, leaseState: "ACTIVE", graceRemaining: 1, maxUtilization: 0, systemNotice } satisfies HookVerdict,
+  ).stdout;
 
 test("agy gets no decision on allowed tools, so its permission prompts stay", () => {
   assert.equal(renderNoLeaseOutcome("agy", "PreToolUse").stdout, "");
-  const io = renderHookOutcome(
-    "agy",
-    { event: "PreToolUse", leaseId: "x", cwd: "/", category: "shell" },
-    { allow: true, leaseState: "ACTIVE", graceRemaining: 1, maxUtilization: 0 },
-  );
-  assert.equal(io.stdout, "");
+  assert.equal(render("agy", "PreToolUse"), "");
 });
 
-test("claude notices are nested under hookSpecificOutput", () => {
-  const io = renderHookOutcome(
-    "claude",
-    { event: "PostToolUse", leaseId: "x", cwd: "/", category: "shell" },
-    {
-      allow: true,
-      leaseState: "DRAINING",
-      graceRemaining: 1,
-      maxUtilization: 0.88,
-      systemNotice: "draining",
-    },
-  );
-  assert.deepEqual(JSON.parse(io.stdout), {
-    hookSpecificOutput: {
-      hookEventName: "PostToolUse",
-      additionalContext: "draining",
-    },
-  });
-});
-
-test("agy is warned on PreInvocation once per quota state", () => {
-  const tmp = mkdtempSync(join(tmpdir(), "ha-delivery-"));
-  const paths = resolveHungryPaths({
-    HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "config"),
-    HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
-    HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
-  });
-  const config = createEmptyConfig();
-  const account = buildDefaultAccountSpec({
-    cli: "agy",
-    name: "default",
-    defaults: config.defaults,
-    paths,
-  });
-  config.accounts.push(account);
-  const store = new FsStateStore(paths);
-  const lease = store.createLease({
-    parent_lease_id: null,
-    account_id: account.id,
-    cli: "agy",
-    tier: "medium",
-    model_id: null,
-    pid: process.pid,
-    worktree_path: tmp,
-    grace_remaining: 4,
-  });
-  for (const window_id of account.windows.map((w) => w.id)) {
-    store.recordSnapshot({
-      account_id: account.id,
-      window_id,
-      probed_at_ms: Date.now(),
-      utilization: 0.88,
-      resets_at_ms: Date.now() + 3_600_000,
-      status: "ok",
-      latency_ms: 1,
-    });
+test("claude and grok notices are nested under hookSpecificOutput", () => {
+  for (const [harness, hookEventName] of [["claude", "PostToolUse"], ["grok", "PreToolUse"], ["grok", "PostToolUse"]] as const) {
+    const reply = JSON.parse(render(harness, hookEventName, "draining"));
+    assert.deepEqual(reply.hookSpecificOutput, { hookEventName, additionalContext: "draining" });
+    assert.equal(reply.additionalContext, undefined);
   }
-  const run = () =>
+});
+
+test("an unmanaged grok session may use its tools", () => {
+  assert.deepEqual(JSON.parse(renderNoLeaseOutcome("grok", "PreToolUse").stdout), { decision: "allow" });
+});
+
+test("agy's PostInvocation is a finished tool", () => {
+  assert.equal(parseStdinHookPayload("{}", "PostInvocation", {}).event, "PostToolUse");
+});
+
+function session(harness: "claude" | "agy" | "grok" | "opencode") {
+  const s = sandbox();
+  const account = s.account(`${harness}:default`);
+  s.save();
+  const leaseId = s.lease(account.id).lease_id;
+  const run = (event: NormalizedHookInput["event"]) =>
     runManagedHookPipeline({
-      leaseId: lease.lease_id,
-      input: { event: "PreInvocation", leaseId: lease.lease_id, cwd: tmp, category: "other" },
-      harness: "agy",
-      config,
-      store,
-      paths,
+      leaseId,
+      input: { event, leaseId, cwd: s.tmp, category: "other" },
+      harness,
+      config: s.config,
+      store: s.store,
+      paths: s.paths,
+    }).systemNotice;
+  return { ...s, account, leaseId, run };
+}
+const agySession = () => session("agy");
+
+test("mail stays unread on an event that cannot show it", () => {
+  for (const [harness, event, state] of [
+    ["claude", "Stop", "ACTIVE"],
+    ["agy", "PostToolUse", "ACTIVE"],
+    // About to move, so its mail is for the next account.
+    ["agy", "Stop", "FUSED"],
+    ["grok", "Stop", "FUSED"],
+  ] as const) {
+    const s = session(harness);
+    s.store.updateLease(s.leaseId, (l) => (l.state = state));
+    const unread = withAgentsStore(s.paths, (agents) => {
+      agents.insertMessage(mail("child", s.leaseId, "Poem done", { kind: "result" }));
+      s.run(event);
+      return agents.countUnread(s.leaseId);
     });
-  assert.match(run().systemNotice ?? "", /draining/);
-  assert.equal(run().systemNotice, undefined);
+    assert.equal(unread, 1, `${harness} ${event}`);
+  }
 });
 
-test("a nested claude session uses its own account profile, not the parent's", () => {
-  const tmp = mkdtempSync(join(tmpdir(), "ha-nested-"));
-  const paths = resolveHungryPaths({
-    HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "config"),
-    HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
-    HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
-  });
-  const config = createEmptyConfig();
-  const account = buildDefaultAccountSpec({
-    cli: "claude",
-    name: "personal",
-    defaults: config.defaults,
-    paths,
-  });
-  const lease = new FsStateStore(paths).createLease({
-    parent_lease_id: null,
-    account_id: account.id,
-    cli: "claude",
-    tier: "medium",
-    model_id: null,
-    pid: process.pid,
-    worktree_path: tmp,
-    grace_remaining: 1,
-  });
-  const { env } = prepareSessionLaunchConfig({
-    account,
-    modelSpec: account.models.medium!,
-    lease,
-    handoffFilePath: join(tmp, "handoff.md"),
-    userArgv: [],
-    paths,
-    baseEnv: { CLAUDE_CONFIG_DIR: "/somewhere/claude__work" },
-  });
-  assert.equal(env.CLAUDE_CONFIG_DIR, account.profile_dir);
+test("a pending notice is given once", () => {
+  const s = session("claude");
+  s.store.updateLease(s.leaseId, (l) => (l.pending_notice = "server added"));
+  assert.match(s.run("PostToolUse") ?? "", /server added/);
+  assert.doesNotMatch(s.run("PostToolUse") ?? "", /server added/);
 });
 
-test("cursor launches carry no --allow flag, which cursor-agent rejects", () => {
-  const tmp = mkdtempSync(join(tmpdir(), "ha-cursor-argv-"));
-  const paths = resolveHungryPaths({
-    HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "config"),
-    HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
-    HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
-  });
-  const config = createEmptyConfig();
-  const account = buildDefaultAccountSpec({
-    cli: "cursor",
-    name: "personal",
-    defaults: config.defaults,
-    paths,
-  });
-  const lease = new FsStateStore(paths).createLease({
-    parent_lease_id: null,
-    account_id: account.id,
-    cli: "cursor",
-    tier: "medium",
-    model_id: null,
-    pid: process.pid,
-    worktree_path: tmp,
-    grace_remaining: 1,
-  });
-  const { finalArgv } = prepareSessionLaunchConfig({
-    account,
-    modelSpec: account.models.medium!,
-    lease,
-    handoffFilePath: join(tmp, "handoff.md"),
-    userArgv: [],
-    paths,
-  });
-  assert.ok(!finalArgv.some((a) => a.startsWith("--allow")));
+test("agy and opencode are warned on PreInvocation once per quota state", () => {
+  for (const harness of ["agy", "opencode"] as const) {
+    const s = session(harness);
+    s.store.updateLease(s.leaseId, (l) => (l.state = "DRAINING"));
+    assert.match(s.run("PreInvocation") ?? "", /draining/, harness);
+    assert.equal(s.run("PreInvocation"), undefined, harness);
+  }
+});
+
+test("agy's SessionStart carries the lease preamble", () => {
+  const s = agySession();
+  const notice = s.run("SessionStart") ?? "";
+  assert.match(notice, /Quota-managed session active/);
+  assert.ok(notice.includes(s.leaseId));
+  const sent = JSON.parse(render("agy", "SessionStart", notice));
+  assert.match(sent.injectSteps[0].systemMessage.systemMessage, /Quota-managed/);
+});
+
+test("a child's result reaches agy through PreInvocation injectSteps", () => {
+  const s = agySession();
+  const child = s.lease(s.account.id, { parent_lease_id: s.leaseId }).lease_id;
+  withAgentsStore(s.paths, (agents) => agents.insertMessage(mail(child, s.leaseId, "Poem done", { kind: "result" })));
+  const notice = drainAgentsForHook({ leaseId: s.leaseId, event: "PreToolUse", store: s.store, paths: s.paths });
+  assert.match(render("agy", "PreInvocation", notice), /injectSteps.*\[hungry-agents overseer\].*Poem done/);
 });

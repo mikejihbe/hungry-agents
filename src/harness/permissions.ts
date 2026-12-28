@@ -1,4 +1,4 @@
-import { AccountSpec, HarnessId, PermissionMode } from "../types.js";
+import type { AccountSpec, HarnessId, PermissionMode } from "../types.js";
 
 /** How each harness is told to run tools without asking. */
 const BYPASS_FLAG: Record<HarnessId, string> = {
@@ -20,10 +20,6 @@ const CALLER_CHOICE = [
   "--yolo",
   "--auto-review",
 ];
-
-export function isPermissionMode(value: unknown): value is PermissionMode {
-  return value === "bypass" || value === "prompt";
-}
 
 /** The flag to launch with, or null to leave the harness asking as usual. */
 export function permissionBypassFlag(params: {

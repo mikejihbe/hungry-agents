@@ -1,76 +1,44 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { HungryPaths, toSafeFileSlug } from "../paths.js";
+import { type HungryPaths, toSafeFileSlug } from "../paths.js";
 import { atomicWriteJson } from "../state/fs-store.js";
 
-export interface OverageLedgerFile {
+interface OverageLedgerFile {
   version: 1;
   account_id: string;
+  /** The UTC month it covers, such as `2026-12`. */
   period: string;
   attributed_usd: number;
   billed_message_ids: string[];
   updated_at_ms: number;
 }
 
-function currentPeriodUtc(nowMs: number = Date.now()): string {
-  const d = new Date(nowMs);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
-  return `${y}-${m}`;
-}
-
 function ledgerPath(paths: HungryPaths, accountId: string): string {
   return join(paths.overageDir, `${toSafeFileSlug(accountId)}.json`);
 }
 
-function emptyLedger(accountId: string, nowMs: number): OverageLedgerFile {
-  return {
-    version: 1,
-    account_id: accountId,
-    period: currentPeriodUtc(nowMs),
-    attributed_usd: 0,
-    billed_message_ids: [],
-    updated_at_ms: nowMs,
-  };
-}
-
+/** This month's paid spend; a missing, corrupt or older ledger counts as none. */
 export function loadOverageLedger(
   paths: HungryPaths,
   accountId: string,
   nowMs: number = Date.now(),
 ): OverageLedgerFile {
-  mkdirSync(paths.overageDir, { recursive: true });
-  const path = ledgerPath(paths, accountId);
-  if (!existsSync(path)) {
-    return emptyLedger(accountId, nowMs);
-  }
+  const period = new Date(nowMs).toISOString().slice(0, 7);
+  let saved: Partial<OverageLedgerFile> = {};
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as OverageLedgerFile;
-    const period = currentPeriodUtc(nowMs);
-    if (parsed.period !== period) {
-      return emptyLedger(accountId, nowMs);
-    }
-    return {
-      version: 1,
-      account_id: accountId,
-      period,
-      attributed_usd: Number(parsed.attributed_usd ?? 0),
-      billed_message_ids: Array.isArray(parsed.billed_message_ids)
-        ? parsed.billed_message_ids.map(String)
-        : [],
-      updated_at_ms: Number(parsed.updated_at_ms ?? nowMs),
-    };
+    const parsed = JSON.parse(readFileSync(ledgerPath(paths, accountId), "utf8")) as OverageLedgerFile;
+    if (parsed.period === period) saved = parsed;
   } catch {
-    return emptyLedger(accountId, nowMs);
+    // nothing spent yet
   }
-}
-
-export function saveOverageLedger(
-  paths: HungryPaths,
-  ledger: OverageLedgerFile,
-): void {
-  mkdirSync(paths.overageDir, { recursive: true });
-  atomicWriteJson(ledgerPath(paths, ledger.account_id), ledger);
+  return {
+    version: 1,
+    account_id: accountId,
+    period,
+    attributed_usd: Number(saved.attributed_usd ?? 0),
+    billed_message_ids: Array.isArray(saved.billed_message_ids) ? saved.billed_message_ids.map(String) : [],
+    updated_at_ms: Number(saved.updated_at_ms ?? nowMs),
+  };
 }
 
 /**
@@ -95,6 +63,6 @@ export function recordOverageTurnUsd(params: {
   }
   ledger.attributed_usd += Math.max(0, params.usd);
   ledger.updated_at_ms = now;
-  saveOverageLedger(params.paths, ledger);
+  atomicWriteJson(ledgerPath(params.paths, params.accountId), ledger);
   return { attributed_usd: ledger.attributed_usd, recorded: true };
 }

@@ -1,143 +1,80 @@
-import { MCP_TOOLS, handleMcpToolCall } from "./tools.js";
+import { handleMcpToolCall, MCP_TOOLS } from "./tools.js";
 
-export interface McpRpcRequest {
-  jsonrpc: "2.0";
+interface McpRpcRequest {
   id?: string | number | null;
   method: string;
-  params?: Record<string, unknown>;
+  params?: { protocolVersion?: string; name?: unknown; arguments?: Record<string, unknown> };
 }
 
-export async function handleMcpRpcMessage(
-  msg: McpRpcRequest,
-  useContentLength: boolean,
-  send: (payload: Record<string, unknown>) => void,
-): Promise<void> {
-  if (msg.id === undefined || msg.id === null) return;
+type Reply = { result: unknown } | { error: { code: number; message: string } };
 
-  try {
-    if (msg.method === "initialize") {
-      const clientProto =
-        (msg.params?.protocolVersion as string | undefined) ?? "2024-11-05";
-      send({
-        id: msg.id,
+async function answer({ method, params }: McpRpcRequest): Promise<Reply> {
+  switch (method) {
+    case "initialize":
+      return {
         result: {
-          protocolVersion: clientProto,
+          protocolVersion: params?.protocolVersion ?? "2024-11-05",
           capabilities: { tools: {} },
           serverInfo: { name: "hungry-agents", version: "0.4.0" },
         },
-      });
-      return;
-    }
-
-    if (msg.method === "ping") {
-      send({ id: msg.id, result: {} });
-      return;
-    }
-
-    if (msg.method === "tools/list") {
-      send({ id: msg.id, result: { tools: MCP_TOOLS } });
-      return;
-    }
-
-    if (msg.method === "tools/call") {
-      const toolName = String(msg.params?.name ?? "");
-      const toolArgs =
-        (msg.params?.arguments as Record<string, unknown> | undefined) ?? {};
-      const data = await handleMcpToolCall(toolName, toolArgs);
-      send({
-        id: msg.id,
-        result: {
-          content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
-        },
-      });
-      return;
-    }
-
-    send({
-      id: msg.id,
-      error: { code: -32601, message: `Method not found: ${msg.method}` },
-    });
-  } catch (err) {
-    send({
-      id: msg.id,
-      result: {
-        isError: true,
-        content: [
-          {
-            type: "text",
-            text: err instanceof Error ? err.message : String(err),
-          },
-        ],
-      },
-    });
+      };
+    case "ping":
+      return { result: {} };
+    case "tools/list":
+      return { result: { tools: MCP_TOOLS } };
+    case "tools/call":
+      try {
+        const data = await handleMcpToolCall(String(params?.name ?? ""), params?.arguments ?? {});
+        return { result: { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] } };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return { result: { isError: true, content: [{ type: "text", text: message }] } };
+      }
+    default:
+      return { error: { code: -32601, message: `Method not found: ${method}` } };
   }
 }
 
-export function startMcpStdioServer(): void {
-  let rawBuf: Buffer = Buffer.alloc(0);
-  let detectedContentLength: boolean | null = null;
+const HEADER_END = "\r\n\r\n";
 
-  const send = (payload: Record<string, unknown>, useContentLength: boolean) => {
-    const json = JSON.stringify({ jsonrpc: "2.0", ...payload });
-    if (useContentLength) {
-      const byteLen = Buffer.byteLength(json, "utf8");
-      process.stdout.write(`Content-Length: ${byteLen}\r\n\r\n${json}`);
-    } else {
-      process.stdout.write(json + "\n");
+/** Takes the first complete message off the buffer; null until one has arrived. */
+function takeMessage(buffer: Buffer, hasHeaders: boolean): { body: string; rest: Buffer } | null {
+  const separator = hasHeaders ? HEADER_END : "\n";
+  const end = buffer.indexOf(separator);
+  if (end === -1) return null;
+  const head = buffer.toString("utf8", 0, end);
+  const start = end + separator.length;
+  if (!hasHeaders) return { body: head, rest: buffer.subarray(start) };
+  const length = Number(/content-length:\s*(\d+)/i.exec(head)?.[1] ?? 0);
+  if (buffer.length < start + length) return null;
+  return { body: buffer.toString("utf8", start, start + length), rest: buffer.subarray(start + length) };
+}
+
+/** Speaks both MCP framings, one JSON message a line or Content-Length headers, as the client does. */
+export function startMcpStdioServer(): void {
+  let buffer: Buffer = Buffer.alloc(0);
+  let hasHeaders: boolean | undefined;
+
+  const handle = async (body: string) => {
+    let request: McpRpcRequest;
+    try {
+      request = JSON.parse(body) as McpRpcRequest;
+    } catch {
+      return; // malformed, or a blank line
     }
+    if (request.id === undefined || request.id === null) return;
+    const json = JSON.stringify({ jsonrpc: "2.0", id: request.id, ...(await answer(request)) });
+    process.stdout.write(hasHeaders ? `Content-Length: ${Buffer.byteLength(json)}${HEADER_END}${json}` : `${json}\n`);
   };
 
   process.stdin.on("data", (chunk: Buffer) => {
-    rawBuf = Buffer.concat([rawBuf, chunk]);
-
-    while (rawBuf.length > 0) {
-      if (detectedContentLength === null) {
-        const preview = rawBuf
-          .toString("utf8", 0, Math.min(32, rawBuf.length))
-          .trimStart();
-        if (preview.length === 0) return;
-        detectedContentLength = /^content-length:/i.test(preview);
-      }
-
-      if (detectedContentLength) {
-        const headerEnd = rawBuf.indexOf("\r\n\r\n");
-        if (headerEnd === -1) return;
-        const headerStr = rawBuf.toString("utf8", 0, headerEnd);
-        const match = /content-length:\s*(\d+)/i.exec(headerStr);
-        if (!match) {
-          rawBuf = rawBuf.subarray(headerEnd + 4);
-          continue;
-        }
-        const bodyLen = Number(match[1]);
-        const totalNeeded = headerEnd + 4 + bodyLen;
-        if (rawBuf.length < totalNeeded) return;
-        const bodyStr = rawBuf.toString("utf8", headerEnd + 4, totalNeeded);
-        rawBuf = rawBuf.subarray(totalNeeded);
-        try {
-          void handleMcpRpcMessage(
-            JSON.parse(bodyStr) as McpRpcRequest,
-            true,
-            (p) => send(p, true),
-          );
-        } catch {
-          // ignore malformed packet
-        }
-      } else {
-        const nlIdx = rawBuf.indexOf("\n");
-        if (nlIdx === -1) return;
-        const line = rawBuf.toString("utf8", 0, nlIdx).trim();
-        rawBuf = rawBuf.subarray(nlIdx + 1);
-        if (!line) continue;
-        try {
-          void handleMcpRpcMessage(
-            JSON.parse(line) as McpRpcRequest,
-            false,
-            (p) => send(p, false),
-          );
-        } catch {
-          // ignore malformed line
-        }
-      }
+    buffer = Buffer.concat([buffer, chunk]);
+    const opening = buffer.toString("utf8", 0, 32).trimStart();
+    if (!opening) return;
+    hasHeaders ??= /^content-length:/i.test(opening);
+    for (let next = takeMessage(buffer, hasHeaders); next; next = takeMessage(buffer, hasHeaders)) {
+      buffer = next.rest;
+      void handle(next.body);
     }
   });
 }

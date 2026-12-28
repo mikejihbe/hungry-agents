@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HookReceipt } from "../hooks/receipts.js";
 import { HungryPaths } from "../paths.js";
+import { parseJsonLines } from "../session/jsonl.js";
 import { resolveUpstreamBinary } from "../shims/resolve-binary.js";
 import { HARNESS_BINARY_NAMES, HarnessId } from "../types.js";
-import { SmokeCheck } from "./types.js";
+import { checksAbout, type SmokeCheck } from "./types.js";
 
 /** What one matrix run saw of a harness, kept so the next run can compare. */
 export interface HarnessObservation {
@@ -66,7 +67,7 @@ export function observe(input: {
 }
 
 /** What changed since the previous run of this harness and backend. */
-export function describeDrift(
+function describeDrift(
   before: HarnessObservation,
   now: HarnessObservation,
 ): string[] {
@@ -95,7 +96,7 @@ export function describeDrift(
   return out;
 }
 
-export function historyFile(paths: HungryPaths, harness: HarnessId): string {
+function historyFile(paths: HungryPaths, harness: HarnessId): string {
   return join(paths.stateDir, "smoke-history", `${harness}.jsonl`);
 }
 
@@ -105,30 +106,21 @@ export function recordObservation(
   now: HarnessObservation,
 ): SmokeCheck {
   const file = historyFile(paths, now.harness);
-  let before: HarnessObservation | undefined;
-  try {
-    before = readFileSync(file, "utf8")
-      .trim()
-      .split("\n")
-      .map((l) => JSON.parse(l) as HarnessObservation)
-      .filter((o) => o.backend === now.backend)
-      .pop();
-  } catch {
-    before = undefined;
-  }
+  const history = existsSync(file) ? (parseJsonLines(readFileSync(file, "utf8")) as unknown as HarnessObservation[]) : [];
+  const before = history.findLast((o) => o.backend === now.backend);
   mkdirSync(join(file, ".."), { recursive: true });
   appendFileSync(file, JSON.stringify(now) + "\n");
   const drift = before ? describeDrift(before, now) : [];
-  return {
-    id: `matrix:${now.harness}:${now.backend}:drift`,
-    harness: now.harness,
-    backend: now.backend,
-    severity: drift.length ? "warn" : "pass",
-    detail: !before
-      ? `First record of ${now.version} in ${file}`
-      : drift.length
-        ? `Since ${before.at}: ${drift.join("; ")}`
-        : `No change since ${before.at} (${now.version})`,
-    evidence: { observation: now },
-  };
+  const detail = !before
+    ? `First record of ${now.version} in ${file}`
+    : drift.length
+      ? `Since ${before.at}: ${drift.join("; ")}`
+      : `No change since ${before.at} (${now.version})`;
+  const { harness, backend } = now;
+  return checksAbout(`matrix:${harness}:${backend}`, { harness, backend })(
+    "drift",
+    drift.length ? "warn" : "pass",
+    detail,
+    { evidence: { observation: now } },
+  );
 }

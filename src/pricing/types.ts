@@ -1,15 +1,5 @@
-/** Per-million-token rates as [input, output, cache_write, cache_read]. */
+/** Per-million-token USD rates (API list price) as [input, output, cache_write, cache_read]. */
 export type MtokRates = [number, number, number, number];
-
-/** Per-million-token USD rates (API list price). */
-export interface ModelPriceRates {
-  input_mtok: number;
-  output_mtok: number;
-  cache_write_mtok: number;
-  cache_read_mtok: number;
-  matched_prefix: string | null;
-  source: "cache" | "fallback" | "unknown_default";
-}
 
 export interface TokenUsageSlice {
   input: number;

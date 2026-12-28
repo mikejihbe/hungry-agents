@@ -12,36 +12,18 @@ export type MessageKind = (typeof MESSAGE_KINDS)[number];
 export const DELIVER_MODES = ["hook", "pty", "pty_then_hook"] as const;
 export type DeliverMode = (typeof DELIVER_MODES)[number];
 
-export const ACK_TYPES = [
-  "hook_presented",
-  "pty_injected",
-  "pty_failed",
-] as const;
-
-export type AckType = (typeof ACK_TYPES)[number];
-
-/** Built-in terminal backend ids; add-ons use their own stable string ids. */
-export const BUILTIN_TERMINAL_BACKEND_IDS = [
-  "hooks_only",
-  "internal",
-] as const;
-
-export type BuiltinTerminalBackendId =
-  (typeof BUILTIN_TERMINAL_BACKEND_IDS)[number];
+export type AckType = "hook_presented" | "pty_injected" | "pty_failed";
 
 export const RESULT_OUTCOMES = ["succeeded", "failed", "abandoned"] as const;
 export type ResultOutcome = (typeof RESULT_OUTCOMES)[number];
 
-export const SUSPICION_LEVELS = [
-  "ok",
-  "heartbeat_stale",
-  "zombie",
-  "awaiting_result",
-  "idle_maybe_stuck",
-  "ipc_stale",
-] as const;
-
-export type SuspicionLevel = (typeof SUSPICION_LEVELS)[number];
+export type SuspicionLevel =
+  | "ok"
+  | "heartbeat_stale"
+  | "zombie"
+  | "awaiting_result"
+  | "idle_maybe_stuck"
+  | "ipc_stale";
 
 export interface MessageRow {
   id: string;

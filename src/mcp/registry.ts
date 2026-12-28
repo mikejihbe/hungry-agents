@@ -57,7 +57,7 @@ export function defaultTags(paths: HungryPaths, env: NodeJS.ProcessEnv = process
 }
 
 /** `oauth` when the server turns away an anonymous caller, `none` when it answers one. */
-export async function detectAuth(url: string): Promise<"oauth" | "none" | undefined> {
+async function detectAuth(url: string): Promise<"oauth" | "none" | undefined> {
   try {
     const res = await fetch(url, {
       method: "POST",

@@ -1,49 +1,35 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseMcpAdd } from "../src/mcp/add-args.js";
 import { mcpStatus, mcpWarnings } from "../src/mcp/inspect.js";
 import { checkMcpRendering } from "../src/smoke/mcp.js";
 import { loadSharedMcp, saveSharedMcp, syncAgyMcp, syncGrokMcp } from "../src/mcp/shared.js";
-import { resolveHungryPaths } from "../src/paths.js";
 import { captureNativeAdd, isMcpAdd, nativeMcpAdd } from "../src/mcp/capture.js";
 import { PREAPPROVED_TOOLS } from "../src/mcp/preapproved.js";
 import { addSharedServer, serversFor, sharedEntries } from "../src/mcp/registry.js";
 import { handleMcpToolCall, MCP_TOOLS } from "../src/mcp/tools.js";
 import { prepareSessionLaunchConfig } from "../src/shims/profile-setup.js";
-import { FsStateStore } from "../src/state/fs-store.js";
 import type { HarnessId } from "../src/types.js";
+import { type Sandbox, sandbox, writeJson } from "./helpers.js";
 
 const servers = {
   web: { url: "https://example.invalid/mcp", headers: { Authorization: "Bearer t" } },
   local: { command: "npx", args: ["-y", "thing"], env: { K: "v" } },
 };
 
-function sandbox() {
-  const root = mkdtempSync(join(tmpdir(), "ha-mcp-"));
-  const env = {
-    HUNGRY_AGENTS_CONFIG_DIR: join(root, "config"),
-    HUNGRY_AGENTS_DATA_DIR: join(root, "data"),
-    HUNGRY_AGENTS_STATE_DIR: join(root, "state"),
-  };
-  return { root, env, paths: resolveHungryPaths(env) };
-}
-
-function launch(s: ReturnType<typeof sandbox>, cli: HarnessId, argv: string[] = []) {
-  const account = {
-    id: `${cli}:a`, cli, enabled: true, env: {}, extra_args: [], tags: [],
-    models: {}, windows: [], collector_options: {},
-  } as never;
-  const lease = new FsStateStore(s.paths).createLease({
-    parent_lease_id: null, account_id: `${cli}:a`, cli, tier: "medium", model_id: null,
-    pid: process.pid, worktree_path: s.root, grace_remaining: 1,
-  });
+function launch(s: Sandbox, cli: HarnessId, argv: string[] = []) {
+  const account = s.account(`${cli}:a`);
   return prepareSessionLaunchConfig({
-    account, modelSpec: {} as never, lease, handoffFilePath: join(s.root, "h.md"),
-    userArgv: argv, paths: s.paths, baseEnv: { HOME: s.root },
+    account,
+    modelSpec: account.models.medium!,
+    lease: s.lease(account.id),
+    handoffFilePath: join(s.tmp, "h.md"),
+    userArgv: argv,
+    paths: s.paths,
+    baseEnv: { HOME: s.tmp },
   });
 }
 
@@ -64,7 +50,7 @@ test("every harness gets the shared servers at launch", () => {
   assert.match(toml, /\[mcp_servers\.local\.env\]\nK = "v"/);
 
   launch(s, "agy");
-  const agy = JSON.parse(readFileSync(join(s.root, ".gemini", "config", "mcp_config.json"), "utf8"));
+  const agy = JSON.parse(readFileSync(join(s.tmp, ".gemini", "config", "mcp_config.json"), "utf8"));
   assert.deepEqual(Object.keys(agy.mcpServers).sort(), ["hungry-agents", "local", "web"]);
   assert.equal(agy.mcpServers.web.serverUrl, servers.web.url);
 
@@ -74,7 +60,7 @@ test("every harness gets the shared servers at launch", () => {
 
 test("removed servers leave grok and agy configs, hand-added ones stay", () => {
   const s = sandbox();
-  const grokHome = join(s.root, "grok");
+  const grokHome = join(s.tmp, "grok");
   mkdirSync(grokHome, { recursive: true });
   writeFileSync(join(grokHome, "config.toml"), '[mcp_servers.web]\nurl = "https://mine.invalid"\n');
   syncGrokMcp(servers, grokHome);
@@ -85,8 +71,8 @@ test("removed servers leave grok and agy configs, hand-added ones stay", () => {
   toml = readFileSync(join(grokHome, "config.toml"), "utf8");
   assert.equal(toml, '[mcp_servers.web]\nurl = "https://mine.invalid"\n');
 
-  const mcpFile = join(s.root, "mcp_config.json");
-  const managed = join(s.root, "managed.json");
+  const mcpFile = join(s.tmp, "mcp_config.json");
+  const managed = join(s.tmp, "managed.json");
   writeFileSync(mcpFile, JSON.stringify({ mcpServers: { web: { serverUrl: "mine" } } }));
   syncAgyMcp(servers, mcpFile, managed);
   syncAgyMcp({}, mcpFile, managed);
@@ -106,10 +92,7 @@ test("accepts a harness's own add syntax", () => {
 
 test("mcp command is repeatable and hides secrets", () => {
   const s = sandbox();
-  const run = (...args: string[]) =>
-    spawnSync(process.execPath, ["dist/cli.mjs", "mcp", ...args], {
-      encoding: "utf8", env: { ...process.env, ...s.env },
-    });
+  const run = (...args: string[]) => s.cli("mcp", ...args);
   const add = ["add", "web", "--url", "https://example.invalid/mcp", "--header", "Authorization: Bearer sekrit"];
   assert.equal(run(...add, "--dry-run").status, 0);
   assert.equal(existsSync(join(s.paths.configDir, "mcp.json")), false);
@@ -166,21 +149,16 @@ test("agents can add a server by asking, but not without permission", async () =
 
 test("the shim captures a successful mcp add", { skip: process.platform === "win32" }, () => {
   const s = sandbox();
-  const bin = join(s.root, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const out = spawnSync(process.execPath, ["dist/shim.mjs", "--shim-cli", "claude", "--", "mcp", "add", "a", "https://example.invalid"], {
-    encoding: "utf8",
-    env: { ...process.env, ...s.env, HUNGRY_AGENTS_SHIM_DEPTH: "0", PATH: `${bin}:/usr/bin:/bin` },
-  });
+  s.fakeCli("claude", "#!/bin/sh\nexit 0\n");
+  const out = s.run("shim", ["--shim-cli", "claude", "--", "mcp", "add", "a", "https://example.invalid"]);
   assert.equal(out.status, 0);
   assert.match(out.stderr, /Added a for all agents/);
 });
 
 test("agy sets aside its own entry for the same URL, and gets it back", () => {
   const s = sandbox();
-  const mcpFile = join(s.root, "mcp_config.json");
-  const managed = join(s.root, "managed.json");
+  const mcpFile = join(s.tmp, "mcp_config.json");
+  const managed = join(s.tmp, "managed.json");
   const mine = { serverUrl: "https://a.invalid" };
   writeFileSync(mcpFile, JSON.stringify({ mcpServers: { linear: mine } }));
   syncAgyMcp({ linear: { command: "node", args: ["p", "serve", "https://a.invalid"] } }, mcpFile, managed);
@@ -192,27 +170,22 @@ test("agy sets aside its own entry for the same URL, and gets it back", () => {
 test("status and doctor warnings name what hides what", () => {
   const s = sandbox();
   saveSharedMcp(s.paths, { web: { url: "https://example.invalid/mcp" } });
-  const account = (id: string, cli: HarnessId) =>
-    ({ id, cli, enabled: true, env: {}, extra_args: [], tags: [], models: {}, windows: [], collector_options: {} }) as never;
-  const accounts = [account("claude:a", "claude"), account("agy:a", "agy"), account("opencode:a", "opencode")];
-  const agyFile = join(s.root, ".gemini", "config", "mcp_config.json");
-  mkdirSync(join(agyFile, ".."), { recursive: true });
-  writeFileSync(agyFile, JSON.stringify({ mcpServers: { web: { serverUrl: "https://mine.invalid" } } }));
-  writeFileSync(join(s.root, ".claude.json"), JSON.stringify({ mcpServers: { lost: { url: "https://lost.invalid" } } }));
-  const claudeDir = join(s.paths.profilesDir, "claude__a");
-  mkdirSync(claudeDir, { recursive: true });
-  writeFileSync(join(claudeDir, ".claude.json"), JSON.stringify({ mcpServers: { other: { url: "https://example.invalid/mcp" } } }));
+  const accounts = ["claude:a", "agy:a", "opencode:a"].map((id) => s.account(id));
+  const servers = (file: string, mcpServers: object) => writeJson(file, { mcpServers });
+  servers(join(s.tmp, ".gemini", "config", "mcp_config.json"), { web: { serverUrl: "https://mine.invalid" } });
+  servers(join(s.tmp, ".claude.json"), { lost: { url: "https://lost.invalid" } });
+  servers(join(s.paths.profilesDir, "claude__a", ".claude.json"), { other: { url: "https://example.invalid/mcp" } });
 
-  const rows = mcpStatus(accounts, s.paths, s.root, s.root);
+  const rows = mcpStatus(accounts, s.paths, s.tmp, s.tmp);
   assert.deepEqual(rows.map((r) => r.shared[0]!.state), ["duplicate", "shadowed", "shared"]);
-  const warnings = mcpWarnings(accounts, s.paths, s.root, s.root).join("\n");
+  const warnings = mcpWarnings(accounts, s.paths, s.tmp, s.tmp).join("\n");
   assert.match(warnings, /hides the shared server \(agy:a\)/);
   assert.match(warnings, /"lost" is only in .*claude:a can't see it/);
 });
 
 test("the smoke probe answers like an MCP server, and every harness config renders", () => {
   const s = sandbox();
-  const log = join(s.root, "probe.log");
+  const log = join(s.tmp, "probe.log");
   const out = execFileSync(process.execPath, ["dist/mcp-probe.mjs", log], {
     input: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n',
     encoding: "utf8",

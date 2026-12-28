@@ -1,17 +1,7 @@
 import assert from "node:assert/strict";
-import {
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 import {
   importLine,
   shareClaudeUserConfig,
@@ -19,6 +9,7 @@ import {
   userConfigDir,
   writeClaudeSessionSettings,
 } from "../src/shims/user-config.js";
+import { tempDir } from "./helpers.js";
 
 let home: string;
 let profile: string;
@@ -33,11 +24,10 @@ const exists = (file: string) => Boolean(lstatSync(file, { throwIfNoEntry: false
 const claude = (dir = profile) => shareClaudeUserConfig(home, join(home, ".claude"), dir);
 
 beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), "ha-user-config-"));
+  home = tempDir();
   profile = join(home, "profile");
   mkdirSync(profile);
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 describe("shareClaudeUserConfig", () => {
   it("imports CLAUDE.md once and keeps the profile's own text", () => {

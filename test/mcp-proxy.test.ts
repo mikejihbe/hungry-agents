@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { signIn } from "../src/mcp/oauth.js";
+import { tempDir } from "./helpers.js";
 
 /** An OAuth MCP server whose refresh tokens work once, like a strict real one. */
 async function fakeServer() {
@@ -77,7 +77,7 @@ function listTools(url: string, dir: string): Promise<string> {
 
 test("one sign-in serves many proxies, with a single refresh when it expires", { timeout: 30_000 }, async () => {
   const fake = await fakeServer();
-  const dir = mkdtempSync(join(tmpdir(), "ha-auth-"));
+  const dir = tempDir();
   try {
     assert.match(await listTools(fake.url, dir), /Sign-in needed/);
     await signIn(fake.url, dir, (authUrl) => {
