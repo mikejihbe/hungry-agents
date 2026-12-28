@@ -156,7 +156,7 @@ export function startSupervisorIpcServer(paths: HungryPaths, rootLeaseId: string
   rmSync(socketPath, { force: true });
   const registry = new PtyRegistry(paths, rootLeaseId);
   const server = createServer((conn) => {
-    onLines(conn, async (line) => {
+    const reply = async (line: string) => {
       let res: SupervisorResponse;
       try {
         res = { ok: true, result: await answer(registry, JSON.parse(line) as SupervisorRequest) };
@@ -164,7 +164,8 @@ export function startSupervisorIpcServer(paths: HungryPaths, rootLeaseId: string
         res = { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
       conn.write(JSON.stringify(res) + "\n");
-    });
+    };
+    onLines(conn, (line) => void reply(line));
   }).listen(socketPath);
   return {
     stop() {

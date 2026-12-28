@@ -29,7 +29,7 @@ interface UserFile {
 }
 
 const read = (file: string) => readFileSync(file, "utf8");
-const toml = (file: string) => structuredClone(parse(read(file))) as Record<string, any>;
+const toml = (file: string) => parse(read(file)) as { ui?: { yolo?: boolean }; personality?: string };
 const hook = (command: string) => ({ hooks: [{ type: "command", command }] });
 const linked = (...paths: string[]): UserFile[] => paths.map((path) => ({ path }));
 const DIRS = ["rules/r.md", "skills/s/SKILL.md", "agents/a.md", "commands/c.md"];
@@ -75,7 +75,7 @@ const HARNESSES: Record<HarnessId, Harness> = {
       {
         path: "config.toml",
         text: "[ui]\nyolo = true\n",
-        seen: ({ dir }) => assert.equal(toml(join(dir, "config.toml")).ui.yolo, true),
+        seen: ({ dir }) => assert.equal(toml(join(dir, "config.toml")).ui?.yolo, true),
       },
     ],
   },

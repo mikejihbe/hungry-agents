@@ -1,6 +1,5 @@
 // Zero-dependency ANSI terminal helpers for human-facing CLI views.
 
-// eslint-disable-next-line no-control-regex
 const ANSI_PATTERN = /\x1b\[[0-9;]*m/g;
 
 interface ColorDetectionOptions {

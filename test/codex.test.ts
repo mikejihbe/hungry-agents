@@ -33,6 +33,14 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 });
 `;
 
+/** What these tests read of the profile layer we write. */
+interface Layer {
+  personality: string;
+  model_reasoning_effort: string;
+  mcp_servers: Record<string, { command: string; env_vars: string[] }>;
+  hooks?: object;
+}
+
 describe("a codex launch", () => {
   it("gets our hooks and profile, keeps the user's hooks, and trusts ours and the approved", () => {
     const s = sandbox();
@@ -74,12 +82,12 @@ describe("a codex launch", () => {
     const stop = JSON.parse(readFileSync(join(home, "hooks.json"), "utf8")).hooks.Stop;
     assert.equal(stop.length, 2, "a second launch must not add ours again");
     assert.deepEqual(stop[0], theirs);
-    const layer = parse(readFileSync(join(home, "hungry-agents.config.toml"), "utf8")) as any;
+    const layer = parse(readFileSync(join(home, "hungry-agents.config.toml"), "utf8")) as unknown as Layer;
     assert.deepEqual(
-      [layer.personality, layer.model_reasoning_effort, layer.mcp_servers.mine.command, layer.hooks],
+      [layer.personality, layer.model_reasoning_effort, layer.mcp_servers.mine!.command, layer.hooks],
       ["dry", "medium", "m", undefined],
     );
-    assert.ok(layer.mcp_servers["hungry-agents"].env_vars.includes("HUNGRY_AGENTS_LEASE_ID"));
+    assert.ok(layer.mcp_servers["hungry-agents"]!.env_vars.includes("HUNGRY_AGENTS_LEASE_ID"));
     assert.ok(existsSync(join(home, "rules", "hungry-agents.rules")));
   });
 });
