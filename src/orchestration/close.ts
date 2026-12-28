@@ -39,7 +39,6 @@ function isRunning(lease: LeaseRecord): boolean {
 
 async function closeOne(
   store: FsStateStore,
-  paths: HungryPaths,
   agents: AgentsStore,
   lease: LeaseRecord,
 ): Promise<ClosedSession> {
@@ -49,7 +48,7 @@ async function closeOne(
   const { block_id: block, borrowed } = parseHandle(spawn?.backend_handle_json ?? null);
   // A resumed session runs in the user's own shell; don't close that.
   if (spawn?.terminal_backend === "rex" && block && !borrowed) {
-    const res = execRex(paths, [...rexServerTarget(process.env), "block", "close", block]);
+    const res = execRex([...rexServerTarget(process.env), "block", "close", block]);
     windowClosed = res.status === 0;
     notes.push(
       windowClosed ? "closed Rex block" : `rex block close: ${res.stderr.trim() || `exit ${res.status}`}`,
@@ -129,7 +128,7 @@ export async function closeChild(
     const closed: ClosedSession[] = [];
     // Deepest first, so nothing is left without a parent part-way through.
     for (const lease of [...(opts.force ? below.reverse() : []), target]) {
-      closed.push(await closeOne(store, paths, agents, lease));
+      closed.push(await closeOne(store, agents, lease));
     }
     return { ok: closed.every((c) => c.stopped), closed };
   } finally {

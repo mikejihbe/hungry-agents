@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import type { HungryPaths } from "../../paths.js";
 import { findBinary } from "../../launch/find-binary.js";
+import type { HungryPaths } from "../../paths.js";
 
 export function resolveRexBinary(env: NodeJS.ProcessEnv = process.env): string | null {
   const override = env.HUNGRY_AGENTS_REX_BIN?.trim();
@@ -12,7 +12,6 @@ export function resolveRexBinary(env: NodeJS.ProcessEnv = process.env): string |
 }
 
 export function execRex(
-  paths: HungryPaths,
   args: string[],
   { env = process.env }: { env?: NodeJS.ProcessEnv } = {},
 ): { stdout: string; stderr: string; status: number } {
@@ -40,8 +39,8 @@ export function isInsideRexTerminal(
 }
 
 /** `rex ls -q` — quick reachability probe. */
-export function rexServerReachable(paths: HungryPaths, env: NodeJS.ProcessEnv = process.env): boolean {
-  return execRex(paths, ["ls", "-q"], { env }).status === 0;
+export function rexServerReachable(env: NodeJS.ProcessEnv = process.env): boolean {
+  return execRex(["ls", "-q"], { env }).status === 0;
 }
 
 /** The first of these that is an id, given as text or as `{ id }`. */
@@ -102,13 +101,12 @@ const REX_PASSTHROUGH_ENV_KEYS = new Set([
 
 /** Lightweight block->window listing in the target/current session (`rex block ls --json`). */
 export function listRexSessionBlocks(
-  paths: HungryPaths,
   env: NodeJS.ProcessEnv = process.env,
 ): Array<{ block_id: string; window_id?: string }> {
   const session = rexSessionTarget(env);
   const args = [...rexServerTarget(env), "block", "ls", ...(session ? ["-s", session] : []), "--json"];
   try {
-    const { blocks } = JSON.parse(execRex(paths, args, { env }).stdout) as { blocks?: unknown };
+    const { blocks } = JSON.parse(execRex(args, { env }).stdout) as { blocks?: unknown };
     if (!Array.isArray(blocks)) return [];
     return blocks.flatMap((block) => {
       const block_id = firstId(block?.block_id);

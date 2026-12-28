@@ -56,7 +56,7 @@ export interface ModelTierSpec {
   optimistic_turn_cost: number;
 }
 
-export interface CollectorOptions {
+interface CollectorOptions {
   base_url?: string;
   api_key?: string;
   bucket_group?: string;
@@ -190,7 +190,7 @@ export type LeaseState =
   | "ROLLING_OVER"
   | "EXITED";
 
-export interface OptimisticTurnEntry {
+interface OptimisticTurnEntry {
   at_ms: number;
   delta_utilization: number;
   window_ids: string[];
@@ -278,7 +278,7 @@ export interface CandidateEvaluation {
   paid_overage_fallback?: boolean;
 }
 
-export interface RoutingProjectScope {
+interface RoutingProjectScope {
   is_git_repo: boolean;
   origin_id: string | null;
   origin_url: string | null;

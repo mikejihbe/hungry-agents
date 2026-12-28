@@ -25,7 +25,7 @@ export async function probeSingleAccount(
     case "grok-stdio":
       return await collectGrokQuota(account, paths);
     case "agy-cli":
-      return await collectAntigravityQuota(account, paths, nowMs);
+      return await collectAntigravityQuota(account, nowMs);
     case "cursor-dashboard":
       return await collectCursorQuota(account, nowMs);
     case "codex-app-server":

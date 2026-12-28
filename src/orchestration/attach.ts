@@ -52,12 +52,12 @@ export function attachChildSession(
   const block = env.REX_BLOCK?.trim();
   const windowId =
     block && isInsideRexTerminal(env)
-      ? listRexSessionBlocks(paths, env).find((b) => b.block_id === block)?.window_id
+      ? listRexSessionBlocks(env).find((b) => b.block_id === block)?.window_id
       : undefined;
   withAgentsStore(paths, (agents) => {
     const seq = agents.nextSpawnSeq(root);
     if (windowId) {
-      placeRexWindow(paths, env, {
+      placeRexWindow(env, {
         windowId,
         label: childWindowLabel(store, parentId, seq, lease),
         afterCandidates: collectRexAnchorWindows(agents, root, parentId),

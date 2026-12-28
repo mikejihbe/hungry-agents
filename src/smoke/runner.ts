@@ -200,7 +200,7 @@ function backendChecks(paths: HungryPaths, backends: string[], live: boolean): S
       { hint: BACKEND_HINTS[id] },
     );
     if (!live || id !== "rex") return [available];
-    const resolved = resolveSpawnTerminalBackend(paths, id);
+    const resolved = resolveSpawnTerminalBackend(id);
     return [
       available,
       check("resolve", resolved === id ? "pass" : "warn", `resolveSpawnTerminalBackend → ${resolved}`),
