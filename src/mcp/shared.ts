@@ -3,7 +3,7 @@
  * harness at launch. Each harness takes them differently: claude a launch flag,
  * opencode an env var, grok and agy only their own config files.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { HungryPaths } from "../paths.js";
 import { currentRunner } from "../launch/harness-artifacts.js";
@@ -27,7 +27,9 @@ export function sharedMcpPath(paths: HungryPaths): string {
 }
 
 /** Headers and env often hold tokens, so these files are readable by the owner only. */
-function writePrivate(file: string, text: string): void {
+export function writePrivate(path: string, text: string): void {
+  // Renaming onto a symlink would replace the link, not the file the user keeps behind it.
+  const file = existsSync(path) ? realpathSync(path) : path;
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
@@ -35,10 +37,11 @@ function writePrivate(file: string, text: string): void {
   if (process.platform !== "win32") chmodSync(file, 0o600);
 }
 
-function readJson(file: string): Record<string, unknown> {
+/** A JSON file we add to: empty when missing or blank, an error when we would lose what is in it. */
+export function readJson(file: string): Record<string, unknown> {
   if (!existsSync(file)) return {};
   try {
-    return JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    return JSON.parse(readFileSync(file, "utf8").trim() || "{}") as Record<string, unknown>;
   } catch {
     throw new Error(`${file} is not valid JSON. Fix or delete it, then retry.`);
   }

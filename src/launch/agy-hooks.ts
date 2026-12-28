@@ -1,12 +1,12 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
+import { readJson, writePrivate } from "../mcp/shared.js";
 import {
   currentRunner,
   hookCommand,
   hungryMcpServer,
   readJsonObject,
-  writeJsonFile,
 } from "./harness-artifacts.js";
 import { userDataDir } from "./runner.js";
 
@@ -35,8 +35,13 @@ export function ensureAgyProfileIntegration(env: NodeJS.ProcessEnv): { hooksFile
   const runner = currentRunner(userDataDir(env));
   const hook = (event: string) => hookCommand(runner, "agy", event);
   const hooksFile = resolveAgyHooksJsonPath(env);
-  const others = Object.entries(readJsonObject(hooksFile)).filter(([name]) => !OUR_AGY_HOOK_SETS.includes(name));
-  writeJsonFile(hooksFile, {
+  const mcpFile = resolveAgyMcpConfigPath(env);
+  // Both are read before either is written, so a file we can't read leaves both as they were.
+  const hooks = readJson(hooksFile);
+  const mcpConfig = readJson(mcpFile);
+  const write = (file: string, value: object) => writePrivate(file, JSON.stringify(value, null, 2) + "\n");
+  const others = Object.entries(hooks).filter(([name]) => !OUR_AGY_HOOK_SETS.includes(name));
+  write(hooksFile, {
     ...Object.fromEntries(others),
     [HUNGRY_AGY_HOOK_SET_ID]: {
       enabled: true,
@@ -49,10 +54,8 @@ export function ensureAgyProfileIntegration(env: NodeJS.ProcessEnv): { hooksFile
     },
   });
 
-  const mcpFile = resolveAgyMcpConfigPath(env);
-  const mcpConfig = readJsonObject(mcpFile);
   const mcpServers = { ...(mcpConfig.mcpServers as object | undefined), "hungry-agents": hungryMcpServer(runner) };
-  writeJsonFile(mcpFile, { ...mcpConfig, mcpServers });
+  write(mcpFile, { ...mcpConfig, mcpServers });
   return { hooksFile, mcpFile };
 }
 
