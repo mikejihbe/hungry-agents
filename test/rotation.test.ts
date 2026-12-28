@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import { waitForAccount } from "../src/scheduler/recovery.js";
-import { readSessionTask, rotatedArgs } from "../src/session/rotation.js";
+import { droppedFlags, readSessionTask, rotatedArgs, withDroppedFlags } from "../src/session/rotation.js";
 import { HOUR, sandbox } from "./helpers.js";
 
 function workspace() {
@@ -128,6 +128,14 @@ describe("carrying a session's arguments to the next account", () => {
     const task = readSessionTask("claude", ["--resume", "abc", "--verbose", "-p", "do it"]);
     assert.equal(task.headless, true);
     assert.deepEqual(rotatedArgs(task, "claude", "next"), ["--verbose", "-p", "next"]);
+  });
+
+  it("tells another harness which flags it is not enforcing", () => {
+    const task = readSessionTask("claude", ["--model", "opus", "-p", "do it", "--disallowedTools", "Bash"]);
+    assert.deepEqual(droppedFlags(task, "claude"), []);
+    assert.deepEqual(droppedFlags(task, "grok"), ["--disallowedTools", "Bash"]);
+    assert.match(withDroppedFlags("next", task, "grok"), /`--disallowedTools Bash`.*nothing enforces them/s);
+    assert.equal(withDroppedFlags("next", readSessionTask("claude", ["do it"]), "grok"), "next");
   });
 
   it("builds fresh arguments for another harness", () => {
