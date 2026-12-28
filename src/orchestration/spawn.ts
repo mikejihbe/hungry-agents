@@ -20,7 +20,7 @@ import { type AgentsStore, tailLogPath, withAgentsStore } from "./db.js";
 import { lineage, resolveRootLeaseId } from "./root-lease.js";
 import { ensureSupervisor, supervisorSpawnPty } from "./supervisor.js";
 import { resolveSpawnTerminalBackend, resolveTerminalBackend } from "./terminal-backends/registry.js";
-import { spawnChildInRex } from "./terminal-backends/rex.js";
+import { abandonRexChild, spawnChildInRex } from "./terminal-backends/rex.js";
 import { parseHandle, type TerminalSpawnHandle } from "./terminal-backends/types.js";
 
 interface SpawnOptions {
@@ -40,6 +40,8 @@ interface SpawnOptions {
   /** Custom block/window label override. */
   label?: string;
   extraArgs?: string[];
+  /** How long a background child has to report its lease id. */
+  leaseTimeoutMs?: number;
 }
 
 export interface SpawnResult {
@@ -123,6 +125,20 @@ function startDetached(node: string, argv: string[], env: NodeJS.ProcessEnv, tai
   } finally {
     closeSync(log);
   }
+}
+
+/**
+ * A child that never reported in has no lease, so nothing could list or close
+ * it later. Stop it now.
+ */
+function abandon(paths: HungryPaths, backendId: string, started: StartedChild): string {
+  if (backendId === "rex") return abandonRexChild(paths, started.handle ?? {});
+  try {
+    if (started.pid) process.kill(started.pid, "SIGTERM");
+  } catch {
+    // already gone
+  }
+  return "";
 }
 
 export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<SpawnResult> {
@@ -221,12 +237,13 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
   };
   if (started.failed) return { ok: false, child_lease_id: null, spawn_id: null, ...result };
 
-  const childLeaseId = await waitForLeaseOutFile(leaseOutFile, detached ? 15_000 : 2_000);
+  const childLeaseId = await waitForLeaseOutFile(leaseOutFile, detached ? (opts.leaseTimeoutMs ?? 15_000) : 2_000);
   if (!childLeaseId) {
+    if (!detached) throw new Error("Child exited without writing a lease id");
+    const found = abandon(paths, backendId, started);
     throw new Error(
-      detached
-        ? "Timed out waiting for child lease id (child may still be starting)"
-        : "Child exited without writing a lease id",
+      `Timed out waiting for the child's lease id, so it was stopped.${found ? `\n${found}` : ""}\n` +
+        (backendId === "rex" ? "Retry, or use --terminal-backend hooks_only --headless --detach." : "Retry the spawn."),
     );
   }
   withAgentsStore(paths, (agents) => {

@@ -123,7 +123,35 @@ export function spawnChildInRex(
     window_id: created.window_id ?? null,
     label,
     window_label: windowLabel,
+    env_file: envFile,
   };
+}
+
+/** What Rex saw happen to a block's command, then whatever it printed. */
+function rexPostMortem(paths: HungryPaths, handle: TerminalSpawnHandle, blockId: string): string {
+  const res = execRex(paths, [...rexServerTarget(process.env), "block", "call", "process", "-b", blockId]);
+  let exit = "";
+  try {
+    const last = (JSON.parse(res.stdout) as { last_exit?: { exit_code?: number; error?: string } | null }).last_exit;
+    if (last) exit = `its command ended: ${last.error || `exit ${last.exit_code}`}`;
+  } catch {
+    // Not every Rex answers this; the screen may still say.
+  }
+  const screen = rexBackend.readTail!(paths, handle, 10) ?? "";
+  return [exit, screen].filter(Boolean).join("\n");
+}
+
+/**
+ * Closes the block of a child that never reported in, and removes the
+ * environment file it may not have read. Returns what could be learned first.
+ */
+export function abandonRexChild(paths: HungryPaths, handle: TerminalSpawnHandle): string {
+  if (typeof handle.env_file === "string") rmSync(handle.env_file, { force: true });
+  if (!handle.block_id) return "";
+  const found = rexPostMortem(paths, handle, handle.block_id);
+  const closed = execRex(paths, [...rexServerTarget(process.env), "block", "close", handle.block_id]);
+  const window = closed.status === 0 ? "" : `Could not close Rex block ${handle.block_id}: ${closed.stderr.trim()}`;
+  return [found, window].filter(Boolean).join("\n");
 }
 
 /** Names a window and moves it after the first other candidate window. */
