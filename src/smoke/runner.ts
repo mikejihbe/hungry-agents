@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { runDoctor } from "../cli/doctor.js";
 import { createEmptyConfig, loadConfig } from "../config/schema.js";
 import { CANARY_ENV, SMOKE_DRAIN_ENV } from "../hooks/canary.js";
+import { closeChild } from "../orchestration/close.js";
 import { runSpawn } from "../orchestration/spawn.js";
 import { listTerminalBackends, resolveSpawnTerminalBackend } from "../orchestration/terminal-backends/registry.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
@@ -222,6 +223,21 @@ async function withEnv<T>(values: Record<string, string>, run: () => Promise<T>)
 }
 
 /** Starts one real child and, when asked, checks that it did its job. */
+/** Ends the children that were checked: an interactive CLI stays at its prompt after it reports. */
+async function closeChildren(paths: HungryPaths, parentLeaseId: string, ids: string[]): Promise<string[]> {
+  const store = new FsStateStore(paths);
+  const left: string[] = [];
+  for (const id of ids) {
+    try {
+      const { ok } = await closeChild(store, paths, { child_lease_id: id, actor_lease_id: parentLeaseId, force: true });
+      if (!ok) left.push(`${id}: still running`);
+    } catch (err) {
+      left.push(`${id}: ${errorText(err)}`);
+    }
+  }
+  return left;
+}
+
 async function spawnAndCheck(
   paths: HungryPaths,
   harness: HarnessId,
@@ -234,6 +250,12 @@ async function spawnAndCheck(
   // Cursor gets no shared servers, so there is nothing to look for.
   const mcp = options.validateSpawn && harness !== "cursor" ? startMcpProbe(paths) : null;
   const checks: SmokeCheck[] = [];
+  const started: string[] = [];
+  const start = async (env: Record<string, string>, request: Parameters<typeof runSpawn>[0]) => {
+    const spawned = await withEnv(env, () => runSpawn(request, paths));
+    if (spawned.ok && spawned.child_lease_id) started.push(spawned.child_lease_id);
+    return spawned;
+  };
   try {
     const childEnv = {
       HUNGRY_AGENTS_LEASE_ID: parentLeaseId,
@@ -247,7 +269,7 @@ async function spawnAndCheck(
       detach: true,
     };
     const prompt = buildMatrixSpawnPrompt(harness, backend);
-    const spawned = await withEnv(childEnv, () => runSpawn({ ...request, prompt }, paths));
+    const spawned = await start(childEnv, { ...request, prompt });
     const { ok, child_lease_id, spawn_id, terminal_backend } = spawned;
     checks.push(
       check(
@@ -277,12 +299,7 @@ async function spawnAndCheck(
     // Args after `--` only reach an interactive child, and rex is the backend here that has one.
     const extra = passthroughCase(harness, canary, process.cwd());
     if (options.validateSpawn && backend === "rex" && extra) {
-      const child = await withEnv(childEnv, () =>
-        runSpawn(
-          { ...request, prompt: buildPassthroughSpawnPrompt(harness), interactive: true, extraArgs: extra.args },
-          paths,
-        ),
-      );
+      const child = await start(childEnv, { ...request, prompt: buildPassthroughSpawnPrompt(harness), interactive: true, extraArgs: extra.args });
       const id = child.child_lease_id ?? "";
       const { spawnTimeoutMs, spawnPollMs } = options;
       checks.push(await validatePassthrough(paths, harness, backend, id, extra.code, spawnTimeoutMs, spawnPollMs));
@@ -291,9 +308,7 @@ async function spawnAndCheck(
       const { spawnTimeoutMs, spawnPollMs } = options;
       for (const scenario of HANDOFF_CASES) {
         const prompt = buildHandoffSpawnPrompt(harness, scenario);
-        const child = await withEnv({ ...childEnv, [SMOKE_DRAIN_ENV]: "1" }, () =>
-          runSpawn({ ...request, prompt }, paths),
-        );
+        const child = await start({ ...childEnv, [SMOKE_DRAIN_ENV]: "1" }, { ...request, prompt });
         const id = child.child_lease_id ?? "";
         checks.push(await validateHandoff(paths, harness, scenario, id, spawnTimeoutMs, spawnPollMs));
       }
@@ -303,6 +318,12 @@ async function spawnAndCheck(
     checks.push(check(backend, "fail", errorText(err), { hint }));
   } finally {
     mcp?.stop();
+  }
+  // Without validation nothing has waited for them, so closing would cut them off.
+  const keep = options.keepFailed && checks.some((c) => c.severity === "fail");
+  if (options.validateSpawn && !keep) {
+    const left = await closeChildren(paths, parentLeaseId, started);
+    if (left.length) checks.push(check(`${backend}:close`, "warn", left.join("; ")));
   }
   return checks;
 }

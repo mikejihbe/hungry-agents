@@ -42,6 +42,7 @@ npm run test:smoke:matrix   # live matrix + validators (needs lease; unsandboxed
 | **--live-spawn** | Above + one short turn on every tier's model (`<account>:model_turn:*`) + `hungry-agents spawn --detach` for each harness × backend (skips unavailable backends; `internal` skipped in matrix—test manually) |
 | **--matrix** | Preamble (`--live` hooks) then `--live-spawn` with **`--validate-spawn`** (polls child output for `SMOKED-<harness>`, spawn row, Rex `block_id`, lease EXITED, `agents` result) |
 | **--validate-spawn** | With `--live-spawn`: run post-spawn checks after each detach spawn |
+| **--keep-failed** | Checked children are closed; this leaves the children of a failed check open |
 | **child introspection** | Each validated spawn adds `matrix:*:child_bundle` and a `child_sessions[]` entry: `ChildSessionStatus`, up to 8k terminal text, `result_message`, `parent_mail_preview.hook_context_block` (same as hook drain), `quota_probe`, `cli_hints` |
 
 ## Hook receipts
