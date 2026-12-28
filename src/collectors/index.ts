@@ -7,6 +7,7 @@ import { FsStateStore } from "../state/fs-store.js";
 import { AccountSpec, HungryConfig } from "../types.js";
 import { collectAntigravityQuota } from "./antigravity.js";
 import { collectClaudeQuota } from "./claude.js";
+import { collectCodexQuota } from "./codex.js";
 import { collectCursorQuota } from "./cursor.js";
 import { collectGrokQuota } from "./grok.js";
 import { collectLocalHttpHealth } from "./local-http.js";
@@ -27,6 +28,8 @@ export async function probeSingleAccount(
       return await collectAntigravityQuota(account, paths, nowMs);
     case "cursor-dashboard":
       return await collectCursorQuota(account, nowMs);
+    case "codex-app-server":
+      return await collectCodexQuota(account, paths);
     case "local-http":
       return await collectLocalHttpHealth(account);
     case "manual":

@@ -4,7 +4,7 @@ import type { HungryPaths } from "../paths.js";
 import { parseMcpAdd } from "./add-args.js";
 import { addSharedServer, defaultTags } from "./registry.js";
 
-const HARNESSES = new Set(["claude", "agy", "grok", "opencode"]);
+const HARNESSES = new Set(["claude", "agy", "grok", "opencode", "codex"]);
 
 function isMcpAdd(argv: string[]): boolean {
   return argv[0] === "mcp" && argv[1] === "add" && !argv.includes("--help") && !argv.includes("-h");

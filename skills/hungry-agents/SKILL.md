@@ -23,7 +23,7 @@ description: >-
 | `spawn --tier <t> --detach` (no `--prompt`) | **Interactive TUI child** in Rex or local terminal. Assign work with `agents send --to <lease> --kind context --body "…"`. |
 | MCP `spawn_child` | Same routing as CLI spawn. |
 
-**Child completion:** Workers must run `hungry-agents agents post --kind result --outcome succeeded|failed --body "summary"`. Hooks do **not** auto-inject that instruction; a `result` or `question` wakes an idle parent. Claude Code and OpenCode parents are woken automatically. AGY and Grok parents must run `hungry-agents agents wait` as a background command after spawning (the spawn result's `next_step` gives the exact command).
+**Child completion:** Workers must run `hungry-agents agents post --kind result --outcome succeeded|failed --body "summary"`. Hooks do **not** auto-inject that instruction; a `result` or `question` wakes an idle parent. Claude Code, Codex and OpenCode parents are woken automatically. AGY and Grok parents must run `hungry-agents agents wait` as a background command after spawning (the spawn result's `next_step` gives the exact command).
 
 **Follow-up after headless spawn:** `agents send --to <child-lease> --kind context|nudge` (no need to re-spawn).
 
@@ -59,7 +59,7 @@ agy’s default **command sandbox** blocks reads under `~/.config` and `~/Librar
 hungry-agents spawn --help   # flags without reading source
 ```
 
-Harness ids: `claude`, `grok`, `agy`, `cursor`, `opencode`. Tiers: `max`, `high`, `medium`, `low`.
+Harness ids: `claude`, `grok`, `agy`, `cursor`, `opencode`, `codex`. Tiers: `max`, `high`, `medium`, `low`.
 
 Validate setup: `hungry-agents smoke --live --json` (all harnesses; `--live-spawn --validate-spawn` or `--matrix` for full harness×backend matrix with post-spawn checks). See `docs/SMOKE-HARNESSES.md` and `npm run test:smoke:matrix`.
 

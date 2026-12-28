@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { expandTilde, type HungryPaths, toSafeFileSlug } from "../paths.js";
+import { codexHome } from "../launch/codex.js";
 import { harnessArtifactPaths } from "../launch/harness-artifacts.js";
 import { isModelPattern, modelPatternRegExp } from "../config/models.js";
 import { findBinary } from "../launch/find-binary.js";
@@ -142,19 +143,20 @@ export function claudeJsonlToMarkdown(filePath: string): string {
   );
 }
 
-function findFile(dir: string, fileName: string, depth: number): string | null {
+function findFile(dir: string, matches: (name: string) => boolean, depth: number): string | null {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch {
     return null;
   }
-  if (entries.some((entry) => entry.name === fileName && !entry.isDirectory())) return join(dir, fileName);
+  const hit = entries.find((entry) => matches(entry.name) && !entry.isDirectory());
+  if (hit) return join(dir, hit.name);
   if (depth === 0) return null;
   for (const entry of entries) {
     // Profiles share folders by symlink, so follow those too.
     if (entry.isFile()) continue;
-    const found = findFile(join(dir, entry.name), fileName, depth - 1);
+    const found = findFile(join(dir, entry.name), matches, depth - 1);
     if (found) return found;
   }
   return null;
@@ -188,7 +190,7 @@ const locateClaude: Locate = (sessionId, accounts, paths) => {
   const personalDir = join(homedir(), ".claude");
   const profileDirs = new Set([...claudeAccounts.map((a) => accountProfileDir(a, paths)), personalDir]);
   for (const profileDir of profileDirs) {
-    const jsonl = findFile(join(profileDir, "projects"), `${sessionId}.jsonl`, 8);
+    const jsonl = findFile(join(profileDir, "projects"), (name) => name === `${sessionId}.jsonl`, 8);
     if (!jsonl) continue;
     const transcriptMarkdown = claudeJsonlToMarkdown(jsonl);
     if (!transcriptMarkdown) return null;
@@ -231,6 +233,53 @@ export function readClaudeSessionModel(jsonlPath: string): { model?: string; eff
   if (!last) return {};
   return { model: last.message!.model, ...(last.effort ? { effort: last.effort } : {}) };
 }
+
+export function codexRolloutToMarkdown(rawJsonl: string): {
+  markdown: string;
+  worktreePath: string | null;
+  model?: string;
+  effort?: string;
+} {
+  type Payload = {
+    type?: string;
+    role?: string;
+    cwd?: string;
+    model?: string;
+    effort?: string;
+    content?: { text?: string }[];
+  };
+  let worktreePath: string | null = null;
+  let ran: { model?: string; effort?: string } = {};
+  const turns = parseJsonLines(rawJsonl).flatMap((row): Turn[] => {
+    const payload = row.payload as Payload | undefined;
+    if (row.type === "session_meta") worktreePath ??= payload?.cwd ?? null;
+    if (row.type === "turn_context" && payload?.model) {
+      ran = { model: payload.model, ...(payload.effort ? { effort: payload.effort } : {}) };
+    }
+    if (row.type !== "response_item" || payload?.type !== "message") return [];
+    if (payload.role !== "user" && payload.role !== "assistant") return [];
+    // Codex adds its own user messages, each wrapped in a tag.
+    const parts = (payload.content ?? []).map((block) => block.text?.trim()).filter((t) => !t?.startsWith("<"));
+    return [{ role: payload.role === "user" ? "User" : "Assistant", parts }];
+  });
+  return { markdown: turnsToMarkdown(turns), worktreePath, ...ran };
+}
+
+const locateCodex: Locate = (sessionId, accounts, paths) => {
+  if (!UUID_RE.test(sessionId)) return null;
+  const homes = new Map<string, string | null>(
+    accounts.filter((a) => a.cli === "codex").map((a) => [codexHome(a, accountProfileDir(a, paths)), a.id]),
+  );
+  homes.set(join(homedir(), ".codex"), homes.get(join(homedir(), ".codex")) ?? null);
+  for (const [home, accountId] of homes) {
+    const rollout = findFile(join(home, "sessions"), (name) => name.endsWith(`-${sessionId}.jsonl`), 3);
+    if (!rollout) continue;
+    const { markdown, ...facts } = codexRolloutToMarkdown(readFileSync(rollout, "utf8"));
+    if (!markdown) continue;
+    return { sessionId, sourceCli: "codex", accountId, title: null, transcriptMarkdown: markdown, ...facts };
+  }
+  return null;
+};
 
 /** The tier whose configured model is this one, e.g. "claude-opus-5-5" → opus. */
 export function tierForModel(
@@ -366,7 +415,7 @@ export function locateProviderSession(
   const id = sessionId.trim();
   if (!id) return null;
   const accounts = config.accounts.filter((a) => a.enabled);
-  const found = [locateOpencode, locateClaude, locateGrok, locateAgy]
+  const found = [locateOpencode, locateClaude, locateGrok, locateAgy, locateCodex]
     .map((locate) => locate(id, accounts, paths))
     .filter((session) => session !== null);
   if (found.length <= 1) return found[0] ?? null;

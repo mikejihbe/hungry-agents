@@ -1,6 +1,6 @@
 import type { HookVerdict, NormalizedHookInput } from "../scheduler/rollover-types.js";
 
-export type HookHarness = "claude" | "grok" | "agy" | "opencode";
+export type HookHarness = "claude" | "grok" | "agy" | "opencode" | "codex";
 
 export interface HookIoResult {
   exitCode: number;
@@ -33,10 +33,13 @@ export function renderNoLeaseOutcome(harness: HookHarness, explicitEvent?: strin
 
 type Renderer = (event: NormalizedHookInput["event"], verdict: HookVerdict) => HookIoResult;
 
-const RENDERERS: Record<HookHarness, Renderer> = {
-  // Claude reads injected text only from hookSpecificOutput. On Stop it would
-  // also force another turn, so nothing is sent there.
-  claude(event, { allow, reason, systemNotice, continueWith }) {
+/**
+ * Claude and Codex read injected text only from hookSpecificOutput. On Stop it
+ * would also force another turn, so nothing is sent there. Codex fails a hook
+ * that says "allow" without rewriting the call.
+ */
+function claudeStyle(sayAllow: boolean): Renderer {
+  return (event, { allow, reason, systemNotice, continueWith }) => {
     const preTool = event === "PreToolUse";
     if (preTool && !allow) return { ...SILENT, exitCode: 2, stderr: (reason ?? DEFAULT_BLOCK_REASON) + "\n" };
     if (event === "Stop" && continueWith) return reply({ decision: "block", reason: continueWith });
@@ -44,11 +47,16 @@ const RENDERERS: Record<HookHarness, Renderer> = {
     return reply({
       hookSpecificOutput: {
         hookEventName: event,
-        ...(preTool ? { permissionDecision: "allow" } : {}),
+        ...(preTool && sayAllow ? { permissionDecision: "allow" } : {}),
         additionalContext: systemNotice,
       },
     });
-  },
+  };
+}
+
+const RENDERERS: Record<HookHarness, Renderer> = {
+  claude: claudeStyle(true),
+  codex: claudeStyle(false),
 
   agy(event, { allow, reason, systemNotice, continueWith }) {
     if (event === "PreToolUse") return allow ? SILENT : reply(deny(reason));

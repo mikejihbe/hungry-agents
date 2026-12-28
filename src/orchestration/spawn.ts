@@ -61,11 +61,11 @@ export interface SpawnResult {
 }
 
 /**
- * Grok pre-approves `hungry-agents` only as a whole command. A child that chains
- * it to anything else is refused when headless, and never reports.
+ * Grok and Codex pre-approve `hungry-agents` only as a whole command. A child
+ * that chains it to anything else is refused when headless, and never reports.
  */
 export function childPrompt(cli: HarnessId, prompt: string): string {
-  if (cli !== "grok" || !prompt.trim()) return prompt;
+  if ((cli !== "grok" && cli !== "codex") || !prompt.trim()) return prompt;
   return `${prompt}\n\nRun each \`hungry-agents\` command on its own, with nothing chained before or after it (no \`cd\`, \`echo\`, \`&&\`, \`;\` or pipes). Chained commands need an approval you may not get.`;
 }
 
@@ -110,8 +110,9 @@ interface StartedChild {
   failed?: boolean;
 }
 
-function startInShell(node: string, argv: string[], env: NodeJS.ProcessEnv): StartedChild {
-  const { pid, status } = spawnSync(node, argv, { stdio: "inherit", env });
+function startInShell(node: string, argv: string[], env: NodeJS.ProcessEnv, interactive: boolean): StartedChild {
+  // `codex exec` waits for an open stdin to close, and an MCP server's never does.
+  const { pid, status } = spawnSync(node, argv, { stdio: [interactive ? "inherit" : "ignore", "inherit", "inherit"], env });
   return { pid: pid ?? null, failed: status !== 0 };
 }
 
@@ -223,7 +224,7 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
   if (backendId === "rex") started = startInRex();
   else if (backendId === "internal") started = await startUnderSupervisor();
   else if (detached) started = startDetached(node, sessionArgv, env, tailLogPath(paths, rootLeaseId, spawnId));
-  else started = startInShell(node, sessionArgv, env);
+  else started = startInShell(node, sessionArgv, env, interactive);
 
   const result = {
     root_lease_id: rootLeaseId,

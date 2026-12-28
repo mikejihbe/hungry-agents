@@ -44,11 +44,17 @@ Each account has its own config folder. At launch, your global setup is brought 
 
 | CLI | What comes along |
 | :--- | :--- |
-| `claude` | `~/.claude/CLAUDE.md`, `settings.json`, `keybindings.json`, and `rules`, `skills`, `agents` and `commands` |
-| `grok` | `~/.grok/AGENTS.md`, and `rules`, `skills`, `agents` and `commands`. Not `config.toml` or `hooks` |
+| `claude` | `~/.claude/CLAUDE.md`, `settings.json` (with its hooks), `keybindings.json`, and `rules`, `skills`, `agents`, `commands`, `output-styles` and `themes` |
+| `grok` | `~/.grok/config.toml` (all but `consent`, which each account answers), `AGENTS.md`, `keybindings.toml`, `lsp.json`, `pager.toml`, `sandbox.toml`, and `hooks`, `rules`, `skills`, `agents`, `commands`, `personas`, `roles`, `workflows` and installed plugins |
+| `codex` | `~/.codex/config.toml`, `hooks.json`, `AGENTS.md`, and `rules`, `skills`, `agents`, `commands`, `prompts`, `themes` and installed plugins |
+| `cursor` | An account that signs in apart from your others: `~/.cursor/hooks.json`, `mcp.json`, `statusline.sh`, `permissions.json`, `sandbox.json`, `cli-config.json` (all but the sign-in), and `rules`, `skills`, `agents`, `commands`, `hooks` and plugins. Others read `~/.cursor` directly |
 | `agy`, `opencode` | They read your global config directly |
 
-Anything the account's folder already holds is left alone. Your Claude `settings.json` wins over a project's where both set the same key. `CLAUDE_CONFIG_DIR` and `GROK_HOME` are respected if you set them.
+Files and folders are linked, not copied, and the links are refreshed at every launch: an edit shows at once, and a new or deleted skill at the next session. Where a link is refused (Windows without Developer Mode), a file is copied and recopied each launch. Settings that have to be combined are rewritten at every launch.
+
+Anything the account's folder already holds is left alone. Your Claude `settings.json` wins over a project's where both set the same key. `CLAUDE_CONFIG_DIR`, `GROK_HOME` and `CODEX_HOME` are respected if you set them.
+
+A Codex account gets its hooks in its own `hooks.json`. Your `config.toml`, our MCP server, the shared ones and the reasoning effort go in `hungry-agents.config.toml`, loaded with `--profile`. Grok has no layer like that, so your settings are merged into the account's `config.toml`: a setting you change follows, and one the account changed itself stays. At launch `codex app-server` is asked to trust our hooks, and those of yours that you have already trusted in Codex. If you pass your own `--profile`, the session has neither your `config.toml` nor the MCP servers from Hungry Agents. Without permission prompts, the folder you start in is marked trusted.
 
 `agy` has no per-account config, so its hooks and MCP server go in `~/.gemini/config`. The hooks do nothing outside a managed session.
 
@@ -56,6 +62,7 @@ Anything the account's folder already holds is left alone. Your Claude `settings
 
 - **Claude, Antigravity, Grok:** read live. If a reading fails, record it with `hungry-agents set-quota <account> <window> <pct>`.
 - **Cursor:** read live, against the first-party pool and the billing cycle. If you map a tier to a Claude or Gemini model, bind it to the API pool: `hungry-agents account model cursor:team --tier high --model <id> --windows billing-cycle,billing-cycle-api`.
+- **Codex:** read live through `codex app-server`. Windows are whatever your plan reports.
 - **OpenCode:** checked for health only. It has no quota.
 
 ## Keep models current

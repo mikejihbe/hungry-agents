@@ -1,4 +1,4 @@
-export const HARNESS_IDS = ["claude", "grok", "agy", "cursor", "opencode"] as const;
+export const HARNESS_IDS = ["claude", "grok", "agy", "cursor", "opencode", "codex"] as const;
 export type HarnessId = (typeof HARNESS_IDS)[number];
 
 /**
@@ -12,6 +12,7 @@ export const HARNESS_BINARY_NAMES: Record<HarnessId, string> = {
   agy: "agy",
   cursor: "cursor-agent",
   opencode: "opencode",
+  codex: "codex",
 };
 
 export const CAPABILITY_TIERS = ["max", "high", "medium", "low"] as const;
@@ -22,6 +23,7 @@ export const COLLECTOR_KINDS = [
   "grok-stdio",
   "agy-cli",
   "cursor-dashboard",
+  "codex-app-server",
   "local-http",
   "manual",
 ] as const;

@@ -7,17 +7,39 @@ export interface ParsedTranscriptTurn {
   usage: TokenUsageSlice;
 }
 
-/** The newest turn in a Claude Code transcript that says how many tokens it used. */
+/** Codex logs the model and each request's tokens as separate rows. */
+function readCodexUsage(rows: Record<string, unknown>[]): ParsedTranscriptTurn | null {
+  type Payload = { type?: string; model?: string; info?: { last_token_usage?: Record<string, number> } };
+  let model = "gpt";
+  let last: ParsedTranscriptTurn | null = null;
+  for (const row of rows) {
+    const payload = row.payload as Payload | undefined;
+    if (row.type === "turn_context" && payload?.model) model = payload.model;
+    const usage = payload?.type === "token_count" ? payload.info?.last_token_usage : undefined;
+    if (!usage) continue;
+    const cached = usage.cached_input_tokens ?? 0;
+    last = {
+      message_id: String(row.timestamp),
+      model,
+      // Codex counts cached tokens as part of the input.
+      usage: { input: (usage.input_tokens ?? 0) - cached, output: usage.output_tokens ?? 0, cache_write: 0, cache_read: cached },
+    };
+  }
+  return last;
+}
+
+/** The newest turn in a Claude Code or Codex transcript that says how many tokens it used. */
 export function readLatestUsageFromTranscriptSync(
   transcriptPath: string,
   tailBytes: number = 256_000,
 ): ParsedTranscriptTurn | null {
   type Message = { id?: unknown; model?: unknown; usage?: Record<string, unknown> };
-  const messages = readJsonLinesTail(transcriptPath, tailBytes)
+  const rows = readJsonLinesTail(transcriptPath, tailBytes);
+  const messages = rows
     .map((row) => row.message as Message | undefined)
     .filter((message) => message?.usage);
   const last = messages.at(-1);
-  if (!last?.usage) return null;
+  if (!last?.usage) return readCodexUsage(rows);
   const tokens = (key: string): number => Number(last.usage![key] ?? 0);
   return {
     message_id: String(last.id ?? `line-${messages.length - 1}`),

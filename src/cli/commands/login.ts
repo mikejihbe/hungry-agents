@@ -12,6 +12,7 @@ import {
 import { detectOpenCodeEndpoint, stripTrailingV1 } from "../../config/opencode-endpoint.js";
 import { saveConfig } from "../../config/schema.js";
 import { type HungryPaths, toSafeFileSlug } from "../../paths.js";
+import { codexHome } from "../../launch/codex.js";
 import { type CursorIsolationPlan, ensureCursorIsolatedHome, planCursorIsolation } from "../../launch/cursor-isolation.js";
 import { ensureGrokProfileHooks, ensureOpenCodeProviderConfig } from "../../launch/profile-setup.js";
 import { findBinary } from "../../launch/find-binary.js";
@@ -187,6 +188,11 @@ async function signIn(
   const isClaude = cli === "claude";
   const env: NodeJS.ProcessEnv = { ...process.env, ...account.env };
   if (isClaude) env.CLAUDE_CONFIG_DIR = account.env.CLAUDE_CONFIG_DIR ?? profileDir;
+  // Not saved on the account: a `CODEX_HOME` there means the user fills that folder.
+  if (cli === "codex") {
+    env.CODEX_HOME = codexHome(account, profileDir);
+    mkdirSync(env.CODEX_HOME, { recursive: true, mode: 0o700 });
+  }
   // `claude login` would open a chat with "login" as its prompt.
   const args = isClaude ? ["auth", "login"] : ["login"];
   if (cli === "grok") args.push("--leader-socket", join(profileDir, "leader.sock"));

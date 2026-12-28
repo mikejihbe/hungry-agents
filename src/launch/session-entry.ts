@@ -37,6 +37,7 @@ import {
   type LeaseRecord,
   type ModelTierSpec,
 } from "../types.js";
+import { trustCodexHooks } from "./codex.js";
 import { prepareSessionLaunchConfig } from "./profile-setup.js";
 import { findBinary } from "./find-binary.js";
 
@@ -187,7 +188,7 @@ async function runSession(): Promise<void> {
   }
 
   /** Runs one harness until it exits, stopping it once the session should move. */
-  const runHarness = (
+  const runHarness = async (
     binary: string,
     userArgv: string[],
     headless: boolean,
@@ -206,6 +207,11 @@ async function runSession(): Promise<void> {
       paths,
       baseEnv: sessionEnv,
     });
+    if (account.cli === "codex") {
+      await trustCodexHooks(binary, env).catch((err: Error) =>
+        log(`Codex hooks are not trusted, so rollover is off (${err.message}). Trust them with /hooks.`),
+      );
+    }
     const running = spawn(binary, finalArgv, { stdio: "inherit", env });
     child = running;
     return new Promise((resolve, reject) => {

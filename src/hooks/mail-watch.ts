@@ -52,7 +52,7 @@ function watcherAlive(paths: HungryPaths, leaseId: string): boolean {
 
 /** What a parent runs in the background so that its harness wakes it on exit. */
 export function waitInstruction(leaseId: string, cli?: string): string {
-  if (cli === "opencode") {
+  if (cli === "opencode" || cli === "codex") {
     return "you are woken with each child's result, so carry on or end your turn. Do not poll or run `agents wait`.";
   }
   return (

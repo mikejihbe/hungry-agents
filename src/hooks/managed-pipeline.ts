@@ -71,8 +71,8 @@ function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
   if (event === "Stop") {
     const nudge = input.stopContinued ? null : handoffNudge(store, leaseId, paths);
     if (nudge) return { ...verdict, continueWith: nudge };
-    // Claude and OpenCode get no text on Stop, so leave mail unread for the next event.
-    if (harness === "claude") return verdict;
+    // Claude, Codex and OpenCode get no text on Stop, so leave mail unread for the next event.
+    if (harness === "claude" || harness === "codex") return verdict;
     if (harness === "opencode") return onlyOnStateChange(store, leaseId, verdict);
     // agy and grok take Stop output only as a reason to keep going.
     if (harness === "agy" || harness === "grok") {

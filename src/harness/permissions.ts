@@ -7,6 +7,7 @@ const BYPASS_FLAG: Record<HarnessId, string> = {
   agy: "--dangerously-skip-permissions",
   opencode: "--auto",
   cursor: "--force",
+  codex: "--dangerously-bypass-approvals-and-sandbox",
 };
 
 /** Flags by which the caller has already chosen; ours would override or clash. */
@@ -21,6 +22,12 @@ const CALLER_CHOICE = [
   "--auto-review",
 ];
 
+/** Short or generic flags that mean a choice on one harness only. */
+const HARNESS_CHOICE: Partial<Record<HarnessId, string[]>> = {
+  cursor: ["-f"],
+  codex: ["--dangerously-bypass-approvals-and-sandbox", "--sandbox", "-s", "--ask-for-approval", "-a", "--approve-for-me"],
+};
+
 /** The flag to launch with, or null to leave the harness asking as usual. */
 export function permissionBypassFlag(params: {
   account: AccountSpec;
@@ -28,10 +35,7 @@ export function permissionBypassFlag(params: {
   argv: string[];
 }): string | null {
   if ((params.account.permission_mode ?? params.defaultMode) !== "bypass") return null;
-  const chosen = params.argv.some(
-    (arg) =>
-      CALLER_CHOICE.includes(arg.split("=", 1)[0]!) ||
-      (params.account.cli === "cursor" && arg === "-f"),
-  );
+  const choices = [...CALLER_CHOICE, ...(HARNESS_CHOICE[params.account.cli] ?? [])];
+  const chosen = params.argv.some((arg) => choices.includes(arg.split("=", 1)[0]!));
   return chosen ? null : BYPASS_FLAG[params.account.cli];
 }

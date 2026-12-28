@@ -80,6 +80,7 @@ No terminal backend is involved.
 | --- | --- | --- |
 | Claude Code | An `asyncRewake` hook waits while children run | Not needed: the hook is automatic |
 | AGY, Grok | The parent runs `hungry-agents agents wait` in the background; the harness wakes it when the command exits | The Stop hook continues the turn once and tells it to |
+| Codex | The Stop hook waits while children run, then continues the turn with the report | Not needed: the hook is automatic |
 | OpenCode | The plugin waits from the idle hook and hands the report to the session; `opencode run` is held open until it arrives | Not needed: the plugin is automatic |
 
 The spawn result (`next_step`) and the session preamble carry the command.

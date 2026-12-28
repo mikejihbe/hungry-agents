@@ -77,11 +77,18 @@ async function main(): Promise<void> {
         l.pending_notice = notice;
       });
     }
+    // Codex calls this after every model request, not just the failed ones.
+    if (harness === "codex" && input.event === "StopFailure" && !input.failureError) return process.exit(0);
     const verdict = runManagedHookPipeline({ leaseId, input, paths, store, harness });
     try {
       probeInBackgroundIfStale(loadConfig(paths), store, paths, leaseId, resolveDistBundlePaths().cliMjs);
     } catch {
       // A failed refresh must never change the quota verdict.
+    }
+    // Nothing can wake an idle codex, so its turn stays open until a child reports.
+    const spent = verdict.leaseState === "ROLLING_OVER" || verdict.leaseState === "WRAPPING_UP";
+    if (harness === "codex" && input.event === "Stop" && !verdict.continueWith && !spent) {
+      verdict.continueWith = await watchForChildMail({ leaseId, store, paths });
     }
     const outcome = renderHookOutcome(harness, input, verdict);
     receipt(stdin, outcome.stdout, input.toolName);

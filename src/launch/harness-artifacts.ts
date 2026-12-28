@@ -50,7 +50,7 @@ export function currentRunner(dataDir: string, options?: { install?: boolean }):
 
 export function hookCommand(
   { file }: Runner,
-  harness: "claude" | "grok" | "agy",
+  harness: "claude" | "grok" | "agy" | "codex",
   event: string,
   timeout = 5,
 ): { type: "command"; command: string; timeout: number } {
@@ -59,7 +59,7 @@ export function hookCommand(
 }
 
 /** Our hooks in the `hooks.json` format that Claude Code and Grok share. */
-export function claudeFormatHooks(runner: Runner, harness: "claude" | "grok", timeout?: number) {
+export function claudeFormatHooks(runner: Runner, harness: "claude" | "grok" | "codex", timeout?: number) {
   const hook = (event: string) => hookCommand(runner, harness, event, timeout);
   return {
     PreToolUse: [{ matcher: ".*", hooks: [hook("PreToolUse")] }],

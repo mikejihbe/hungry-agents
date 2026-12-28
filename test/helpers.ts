@@ -16,7 +16,7 @@ import type { AccountSpec, HarnessId, ProbeStatus } from "../src/types.js";
 
 // Tests are often run from inside a managed session, which must not leak in.
 for (const name of Object.keys(process.env)) {
-  if (/^(HUNGRY_AGENTS|REX)_/.test(name)) delete process.env[name];
+  if (/^(HUNGRY_AGENTS|REX)_|^(CLAUDE_CONFIG_DIR|GROK_HOME|CODEX_HOME)$/.test(name)) delete process.env[name];
 }
 
 export const HOUR = 3_600_000;

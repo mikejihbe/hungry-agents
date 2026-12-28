@@ -15,12 +15,12 @@ function canonicalKeyScore(rawKey: string): number {
   if (k.startsWith("claude-")) return 90;
   if (k.includes("anthropic.claude-")) return 70;
   if (k.includes("claude-")) return 50;
-  if (k.includes("grok")) return 40;
+  if (k.includes("grok") || k.startsWith("gpt-")) return 40;
   return 0;
 }
 
 function extractModelPrefix(rawKey: string): string | null {
-  const match = rawKey.match(/(claude-[a-z0-9.-]+|grok-[a-z0-9.-]+|composer-[a-z0-9.-]+)/i);
+  const match = rawKey.match(/(claude-[a-z0-9.-]+|grok-[a-z0-9.-]+|composer-[a-z0-9.-]+|gpt-[a-z0-9.-]+)/i);
   if (!match) return null;
   return match[1]!
     .toLowerCase()
