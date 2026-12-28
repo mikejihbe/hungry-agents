@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { deliverNudgeForSpawn, resolveSpawnTerminalBackend } from "../src/orchestration/terminal-backends/registry.js";
@@ -13,6 +13,7 @@ import {
 } from "../src/orchestration/terminal-backends/rex-cli.js";
 import { rexBackend, spawnChildInRex } from "../src/orchestration/terminal-backends/rex.js";
 import type { SpawnRow } from "../src/orchestration/types.js";
+import { runSpawn } from "../src/orchestration/spawn.js";
 import { resolveDistBundlePaths } from "../src/launch/harness-artifacts.js";
 import { sandbox, tempDir, withEnv } from "./helpers.js";
 
@@ -93,4 +94,22 @@ test("rex-launch gives the command our environment and deletes the file", () => 
   assert.deepEqual(JSON.parse(run.stdout), ["a b\n'c'", null]);
   assert.equal(run.status, 3);
   assert.equal(existsSync(file), false);
+});
+
+test("a Rex child that never reports in is closed, and its environment file removed", async () => {
+  const s = sandbox();
+  const account = s.account("claude:work");
+  s.save();
+  s.quota(account.id, { "5h": [0.1, 1], "7d": [0.05, 100] });
+  const parent = s.lease(account.id);
+  const log = join(s.tmp, "rex-calls.jsonl");
+  await withEnv({ ...s.dirs, ...useFakeRex, FAKE_REX_LOG: log, FAKE_REX_SILENT: "1" }, () =>
+    assert.rejects(
+      runSpawn({ parent_lease_id: parent.lease_id, terminal_backend: "rex", prompt: "hi", leaseTimeoutMs: 200 }, s.paths),
+      /so it was stopped/,
+    ),
+  );
+  const calls = readFileSync(log, "utf8");
+  assert.match(calls, /"block","close","block:fake-rex-child"/);
+  assert.deepEqual(readdirSync(join(s.paths.stateDir, "rex-env")), []);
 });
