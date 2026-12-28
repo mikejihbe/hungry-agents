@@ -4,6 +4,7 @@ import { chmodSync, readdirSync, rmSync } from "node:fs";
 rmSync("dist", { recursive: true, force: true });
 rmSync("dist-test", { recursive: true, force: true });
 
+const forCoverage = Boolean(process.env.NODE_V8_COVERAGE);
 const shared = {
   bundle: true,
   platform: "node",
@@ -12,6 +13,10 @@ const shared = {
   outExtension: { ".js": ".mjs" },
   external: ["node:*", "node-pty"],
   logLevel: "warning",
+  // A coverage run finds its way back to src, and counts code that no program uses. We ship neither.
+  sourcemap: forCoverage,
+  sourcesContent: false,
+  treeShaking: !forCoverage,
 };
 
 const programs = {
