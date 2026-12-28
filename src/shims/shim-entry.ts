@@ -22,6 +22,8 @@ import {
   readSessionTask,
   rotatedArgs,
   rotationPrompt,
+  droppedFlags,
+  withDroppedFlags,
 } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
@@ -340,9 +342,14 @@ async function runShim(): Promise<void> {
     const account = config.accounts.find((a) => a.id === candidate.account_id)!;
     placement = { account, modelSpec: candidate.model_spec };
     moveLease(store, leaseId, candidate, graceCalls);
-    notifyParent(paths, leaseId, `Moved to ${account.id}.`);
+    const dropped = droppedFlags(task, candidate.cli);
+    const warning = dropped.length
+      ? ` Not enforced on ${candidate.cli}: \`${dropped.join(" ")}\`, from its ${task.cli} launch.`
+      : "";
+    if (warning) log(warning.trim());
+    notifyParent(paths, leaseId, `Moved to ${account.id}.${warning}`);
     binary = nextBinary;
-    argv = rotatedArgs(task, candidate.cli, prompt);
+    argv = rotatedArgs(task, candidate.cli, withDroppedFlags(prompt, task, candidate.cli));
     if (transcript) sessionEnv.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE = transcript;
     else delete sessionEnv.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE;
   }

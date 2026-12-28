@@ -49,7 +49,10 @@ export const AGENT_COMMANDS: Record<string, Command> = {
       label: option("<text>", "Rex window label"),
       ...JSON_FLAG,
     },
-    notes: ["Inside agy, run spawn from an unsandboxed shell when Rex or ~/.config must be reachable."],
+    notes: [
+      "Inside agy, run spawn from an unsandboxed shell when Rex or ~/.config must be reachable.",
+      "Args after -- go to the harness as given. They are not enforced if the session moves to another harness.",
+    ],
     examples: [
       'spawn --tier low --prompt "Summarize the diff" --detach',
       "spawn --tier high --spec-file task.md --cli grok --detach --json",

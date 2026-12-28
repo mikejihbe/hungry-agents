@@ -133,6 +133,31 @@ export function rotatedArgs(
   return [...task.args, ...buildInteractiveArgs(cli, prompt)];
 }
 
+/**
+ * The caller's flags that a move to `cli` leaves behind. They are not translated,
+ * so any limit they set is no longer enforced.
+ */
+export function droppedFlags(task: SessionTask, cli: HarnessId): string[] {
+  if (cli === task.cli) return [];
+  const flags: string[] = [];
+  for (let i = 0; i < task.args.length; i++) {
+    const arg = task.args[i]!;
+    if (i === task.promptAt || ["-p", "--print", "-i", "--prompt"].includes(arg)) continue;
+    if (task.cli === "opencode" && i === 0 && arg === "run") continue;
+    // The new account brings its own model.
+    if (["--model", "-m", "--effort"].includes(arg)) i++;
+    else if (!/^--(model|effort)=/.test(arg)) flags.push(arg);
+  }
+  return flags;
+}
+
+/** Tells the next harness what the last one was started with. */
+export function withDroppedFlags(prompt: string, task: SessionTask, cli: HarnessId): string {
+  const flags = droppedFlags(task, cli);
+  if (flags.length === 0) return prompt;
+  return `${prompt}\n\n## Flags not carried over\n\nThis session was started on ${task.cli} with \`${flags.join(" ")}\`. They do not apply on ${cli}, and nothing enforces them. If they were meant to limit what you do, keep to that limit yourself.`;
+}
+
 export function rotationPrompt(
   task: SessionTask,
   handoffPath: string | null,

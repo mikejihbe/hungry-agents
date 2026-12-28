@@ -242,6 +242,7 @@ export const SESSION_COMMANDS: Record<string, Command> = {
     summary: "Pick the best account and open its CLI",
     usage: ["open [--tier <t>] [--cli <c>] [-- <harness args...>]"],
     options: ROUTING_OPTIONS,
+    notes: ["Args after -- go to the harness as given. They are not enforced if the session moves to another harness."],
     examples: ["open", "open --cli claude -- --continue"],
     passthrough: true,
     async run({ paths, tier, cli, passthrough }) {
