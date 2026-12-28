@@ -91,6 +91,12 @@ feature intact. These are the habits that had let it grow.
 - **Imports point down.** `docs/principles.md` lists the layers in `src`, and
   `npm run check` fails on an import that points up. Its message says what to do
   instead.
+- **Coverage is checked.** `npm run coverage`, part of `npm run check`, runs the
+  tests and fails when lines or branches of `src` fall below
+  `coverage-floor.json`, or when tests run less than 90% of the lines changed
+  since `origin/main`. Raise the floor when coverage rises, staying 0.2 under what
+  is measured because lock races move it a little; lowering it fails. Don't write
+  a test only to raise the number.
 - **Parameters need two callers.** Add an option, callback or type parameter when
   two callers in `src` pass different values. The same goes for a new file or
   interface with one use.
