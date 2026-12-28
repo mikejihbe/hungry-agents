@@ -16,6 +16,7 @@ import {
   readJsonObject,
   writeJsonFile,
 } from "./harness-artifacts.js";
+import { readJson } from "../mcp/shared.js";
 import { readUserToml } from "./user-config.js";
 
 /** The layer we add with `--profile`, so the user's `config.toml` is never rewritten. */
@@ -66,7 +67,7 @@ export function ensureCodexHooks(home: string, dataDir: string, source: string |
   };
   const file = join(home, "hooks.json");
   const record = join(home, ".hungry-agents-user-hooks.json");
-  const root = readJsonObject(file);
+  const root = readJson(file);
   const hooks = { ...(root.hooks as HookEvents | undefined) };
   const copied = (existsSync(record) ? readJsonObject(record) : {}) as HookEvents;
   const theirs = source && source !== home ? userHooks(source) : {};

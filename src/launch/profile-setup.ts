@@ -91,10 +91,11 @@ function isGeneratedOpenCodeConfig(file: string): boolean {
   const config = readJsonObject(file);
   const providers = Object.values((config.provider ?? {}) as Record<string, { name?: string } | null>);
   const keys = Object.keys(config);
-  return (
-    (keys.length > 0 && keys.every((key) => ["$schema", "model", "small_model"].includes(key))) ||
-    providers.some((provider) => String(provider?.name ?? "").startsWith("Local Inference ("))
-  );
+  const onlyOurKeys = keys.every((key) => ["$schema", "model", "small_model", "provider"].includes(key));
+  const local = providers.length > 0 && providers.every((p) => String(p?.name ?? "").startsWith("Local Inference ("));
+  // Without a provider we write exactly these three, with one model for both.
+  const plain = !config.provider && keys.length === 3 && Boolean(config.$schema) && config.model === config.small_model;
+  return onlyOurKeys && (local || plain);
 }
 
 export function ensureOpenCodeProviderConfig(
