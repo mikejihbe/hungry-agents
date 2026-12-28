@@ -227,7 +227,7 @@ export const ACCOUNT_COMMANDS: Record<string, Command> = {
     },
     examples: [
       "account model claude:work --tier high --effort high",
-      "account model grok:work --tier low --model 'grok-*-build-fast'",
+      "account model cursor:work --tier low --model 'grok-*-low'",
       "account model claude:work --tier low --rm",
     ],
     positionals: true,
