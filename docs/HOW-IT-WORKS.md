@@ -52,8 +52,7 @@ Anything the account's folder already holds is left alone. Your Claude `settings
 
 ## Read usage per provider
 
-- **Claude, Antigravity:** read live.
-- **Grok:** Grok Build 2.x has no usage endpoint. Record it with `hungry-agents set-quota grok:<name> <window> <pct>`. Sign-ins from Grok CLI 1.x don't carry over.
+- **Claude, Antigravity, Grok:** read live. If a reading fails, record it with `hungry-agents set-quota <account> <window> <pct>`.
 - **Cursor:** read live, against the first-party pool and the billing cycle. If you map a tier to a Claude or Gemini model, bind it to the API pool: `hungry-agents account model cursor:team --tier high --model <id> --windows billing-cycle,billing-cycle-api`.
 - **OpenCode:** checked for health only. It has no quota.
 
