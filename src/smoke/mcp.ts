@@ -16,6 +16,7 @@ import { resolveAgyMcpConfigPath } from "../launch/agy-hooks.js";
 import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import type { HarnessId } from "../types.js";
 import { checksAbout, errorText, type SmokeCheck } from "./types.js";
+import { writeCodexProfile } from "../launch/codex.js";
 
 const PROBE = "hungry-smoke";
 
@@ -31,6 +32,7 @@ export function checkMcpRendering(harnesses: HarnessId[]): SmokeCheck[] {
       return readFileSync(join(dir, "mcp_config.json"), "utf8");
     },
     opencode: () => openCodeConfigContent(servers, undefined)!,
+    codex: () => readFileSync(writeCodexProfile({ home: dir, dataDir: dir, sharedMcp: servers, envNames: [] }), "utf8"),
   };
   try {
     return harnesses.flatMap((harness): SmokeCheck[] => {

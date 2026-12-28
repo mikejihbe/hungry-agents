@@ -13,14 +13,16 @@ import {
   type SharedMcpServers,
   syncAgyMcp,
   syncGrokMcp,
+  withoutGrokBlock,
   writeClaudeMcpConfig,
 } from "../mcp/shared.js";
 import { agentsDbPath } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import { type HungryPaths, toSafeFileSlug } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
-import type { AccountSpec, HarnessId, LeaseRecord, ModelTierSpec } from "../types.js";
+import type { AccountSpec, EffortLevel, HarnessId, LeaseRecord, ModelTierSpec } from "../types.js";
 import { buildAgySessionSettings, ensureAgyProfileIntegration, resolveAgyMcpConfigPath } from "./agy-hooks.js";
+import { CODEX_PROFILE, codexHome, ensureCodexHooks, ensureCodexRules, writeCodexProfile } from "./codex.js";
 import {
   claudeFormatHooks,
   currentRunner,
@@ -30,8 +32,11 @@ import {
   writeJsonFile,
 } from "./harness-artifacts.js";
 import {
-  shareClaudeUserConfig,
-  shareGrokUserConfig,
+  shareUserConfig,
+  isInside,
+  mergeCursorConfig,
+  mergeGrokConfig,
+  readUserToml,
   userConfigDir,
   writeClaudeSessionSettings,
 } from "./user-config.js";
@@ -161,12 +166,15 @@ function injectDefault(launch: Launch, flag: string, value: string | undefined, 
 
 /** The user's real home, whatever config dirs the parent session was given. */
 function userHome({ baseEnv }: Launch): string {
-  return baseEnv.HOME || homedir();
+  // An isolated cursor session has a HOME of ours, and hands the real one down.
+  return baseEnv.HUNGRY_AGENTS_USER_HOME || baseEnv.HOME || homedir();
 }
 
-/** The user's own config dir, or null when the account names one, which is then theirs to fill. */
-function userConfigSource(launch: Launch, variable: "CLAUDE_CONFIG_DIR" | "GROK_HOME", folder: string): string | null {
-  if (launch.account.env[variable]) return null;
+/** The user's own config dir, or null when the account names one of theirs. */
+function userConfigSource(launch: Launch, variable: "CLAUDE_CONFIG_DIR" | "GROK_HOME" | "CODEX_HOME", folder: string): string | null {
+  // `login grok` records a folder of ours here; only one of the user's own is theirs to fill.
+  const named = launch.account.env[variable];
+  if (named && !isInside(launch.paths.dataDir, named)) return null;
   const source = userConfigDir({
     env: launch.baseEnv,
     variable,
@@ -194,7 +202,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     env.CLAUDE_CONFIG_DIR = configDir;
     const source = userConfigSource(launch, "CLAUDE_CONFIG_DIR", ".claude");
     if (source) {
-      shareClaudeUserConfig(userHome(launch), source, launch.profileDir);
+      shareUserConfig("claude", userHome(launch), source, launch.profileDir);
       const alreadySet = [...account.extra_args, ...launch.userArgv].some((arg) => /^--settings(=|$)/.test(arg));
       // The one-time warning dialog would leave an unattended session waiting.
       const extra = launch.bypass ? { skipDangerousModePermissionPrompt: true } : {};
@@ -233,9 +241,13 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     env.GROK_AUTH_PATH = account.env.GROK_AUTH_PATH ?? join(grokHome, "auth.json");
     env.CLAUDE_CONFIG_DIR = account.env.CLAUDE_CONFIG_DIR ?? harnessArtifactPaths(paths).grokCompatConfigDir;
     mkdirSync(grokHome, { recursive: true, mode: 0o700 });
-    const source = userConfigSource(launch, "GROK_HOME", ".grok");
-    if (source) shareGrokUserConfig(userHome(launch), source, grokHome);
+    // Written first, so a file of this name in the user's hooks is never linked over it and written through.
     ensureGrokProfileHooks(grokHome, paths.dataDir);
+    const source = userConfigSource(launch, "GROK_HOME", ".grok");
+    if (source) {
+      shareUserConfig("grok", userHome(launch), source, grokHome);
+      mergeGrokConfig(source, grokHome, withoutGrokBlock);
+    }
     if (launch.sharedMcp) syncGrokMcp(launch.sharedMcp, grokHome);
     injectDefault(launch, "--leader-socket", join(launch.profileDir, "leader.sock"));
     injectDefault(launch, "--model", modelSpec.model, "-m");
@@ -249,6 +261,39 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
       const rules = buildHungryAgentsSessionPreamble(launch.leaseId, loadConfig(paths), new FsStateStore(paths));
       if (rules) injected.push(`--rules=${rules}`);
     }
+  },
+
+  codex(launch) {
+    const { account, modelSpec, env, injected, paths } = launch;
+    const home = codexHome(account, launch.profileDir);
+    env.CODEX_HOME = home;
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    const source = userConfigSource(launch, "CODEX_HOME", ".codex");
+    if (source) shareUserConfig("codex", userHome(launch), source, home);
+    ensureCodexHooks(home, paths.dataDir, source);
+    ensureCodexRules(home);
+    // The shared background server keeps another session's environment.
+    if (!userPassed(launch, "--no-daemon")) injected.push("--no-daemon");
+    // Interactive codex rejects `--effort`, which `resume-session` passes; the profile takes it.
+    const at = launch.userArgv.indexOf("--effort");
+    const asked = at === -1 ? undefined : (launch.userArgv.splice(at, 2)[1] as EffortLevel | undefined);
+    const effort = asked ?? modelSpec.effort;
+    if (!userPassed(launch, "--profile", "-p")) {
+      writeCodexProfile({
+        home,
+        dataDir: paths.dataDir,
+        effort,
+        sharedMcp: launch.sharedMcp,
+        envNames: Object.keys(env),
+        userConfig: source ? readUserToml(join(source, "config.toml")) : {},
+        // The folder-trust dialog would leave an unattended session waiting.
+        trustDir: launch.bypass ? process.cwd() : undefined,
+      });
+      injected.push("--profile", CODEX_PROFILE);
+    } else if (asked) {
+      injected.push("-c", `model_reasoning_effort="${asked}"`);
+    }
+    injectDefault(launch, "--model", modelSpec.model, "-m");
   },
 
   agy(launch) {
@@ -266,6 +311,32 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
   // redirected home/config dir — see cursor-isolation.ts); unnamed
   // accounts share the machine-wide keychain sign-in.
   cursor(launch) {
+    const { account, env, baseEnv, paths } = launch;
+    const { HOME: home, XDG_CONFIG_HOME: xdg } = account.env;
+    const ours = (dir: string | undefined): dir is string => !!dir && isInside(paths.dataDir, dir);
+    if (ours(home) || ours(xdg)) {
+      // Under a moved HOME or XDG_CONFIG_HOME, `hungry-agents` would not find its own files.
+      Object.assign(env, {
+        HUNGRY_AGENTS_USER_HOME: userHome(launch),
+        HUNGRY_AGENTS_CONFIG_DIR: paths.configDir,
+        HUNGRY_AGENTS_DATA_DIR: paths.dataDir,
+        HUNGRY_AGENTS_STATE_DIR: paths.stateDir,
+      });
+    }
+    if (ours(xdg)) {
+      const source = userConfigDir({
+        env: baseEnv,
+        variable: "CURSOR_CONFIG_DIR",
+        fallback: baseEnv.XDG_CONFIG_HOME
+          ? join(baseEnv.XDG_CONFIG_HOME, "cursor")
+          : join(userHome(launch), ".cursor"),
+        managedRoot: paths.dataDir,
+      });
+      env.HUNGRY_AGENTS_USER_CURSOR_CONFIG_DIR = source;
+      shareUserConfig("cursorConfig", userHome(launch), source, join(xdg, "cursor"));
+      mergeCursorConfig(source, join(xdg, "cursor"));
+    }
+    if (ours(home)) shareUserConfig("cursor", userHome(launch), join(userHome(launch), ".cursor"), join(home, ".cursor"));
     injectDefault(launch, "--model", launch.modelSpec.model, "-m");
   },
 

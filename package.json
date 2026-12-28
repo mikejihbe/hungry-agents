@@ -1,7 +1,7 @@
 {
   "name": "hungry-agents",
   "version": "0.4.0",
-  "description": "Spend expiring AI coding quota first, pace weekly limits, and hand off cleanly before overages across Claude Code, Grok Build, Antigravity, Cursor, and OpenCode",
+  "description": "Spend expiring AI coding quota first, pace weekly limits, and hand off cleanly before overages across Claude Code, Grok Build, Antigravity, Cursor, OpenCode, and Codex CLI",
   "license": "MIT",
   "author": "Mike Ihbe",
   "type": "module",
@@ -20,6 +20,7 @@
     "antigravity",
     "cursor",
     "opencode",
+    "codex",
     "quota",
     "scheduler"
   ],

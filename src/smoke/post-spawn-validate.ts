@@ -33,6 +33,7 @@ const REQUIRED_HOOKS: Partial<Record<HarnessId, Record<"rollover" | "context" | 
   agy: { rollover: "PreToolUse", context: "PreInvocation", wake: "Stop" },
   grok: { rollover: "PreToolUse", context: "PreToolUse", wake: "Stop" },
   opencode: { rollover: "PreToolUse", context: "SessionStart", wake: "MailWatch" },
+  codex: { rollover: "PreToolUse", context: "SessionStart", wake: "Stop" },
 };
 
 /** Waits for the child's hooks to be seen; the idle ones arrive after its result. */
@@ -278,7 +279,7 @@ export function passthroughCase(harness: HarnessId, seed: string, cwd: string): 
     return { args: ["--append-system-prompt", `Smoke passthrough code: ${code}`], code };
   }
   if (harness === "grok") return { args: ["--no-memory"] };
-  if (harness === "agy") return { args: ["--add-dir", cwd] };
+  if (harness === "agy" || harness === "codex") return { args: ["--add-dir", cwd] };
   return harness === "opencode" ? { args: ["--auto"] } : null;
 }
 

@@ -6,6 +6,7 @@ Recipes for specific jobs, once you've [got started](../README.md#get-started). 
 
 ```bash
 hungry-agents login agy
+hungry-agents login codex work
 hungry-agents login cursor team         # use a private window if your browser is on another account
 hungry-agents login opencode studio     # finds the endpoint and API key in your opencode.json
 hungry-agents login opencode studio --url http://mac-studio.local:11435 --model omlx/Qwen3.5-122B-A10B-4bit   # or set them yourself
@@ -54,12 +55,12 @@ The cap counts sessions run through Hungry Agents, at API list prices. It's an e
 
 Pass `--tier` to `open`, `dispatch` or `spawn`:
 
-| Tier | Typical work | `claude` | `grok` | `agy` | `cursor` | `opencode` |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `max` | Architecture | Fable, high | Grok, xhigh | Gemini Neon, high | Grok, xhigh | |
-| `high` | Specs, review, deep bugs | Opus, high | Grok, high | Gemini Carbon, high | Grok, high | |
-| `medium` (default) | Features, fixes | Sonnet, medium | Grok, medium | Gemini Carbon, medium | Composer | overflow |
-| `low` | Exploration, docs, lint | Haiku, low | Grok, low | Gemini Hydrogen, low | Composer | first choice |
+| Tier | Typical work | `claude` | `grok` | `agy` | `cursor` | `opencode` | `codex` |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `max` | Architecture | Fable, high | Grok, xhigh | Gemini Neon, high | Grok, xhigh | | GPT Astra, high |
+| `high` | Specs, review, deep bugs | Opus, high | Grok, high | Gemini Carbon, high | Grok, high | | GPT Sol, high |
+| `medium` (default) | Features, fixes | Sonnet, medium | Grok, medium | Gemini Carbon, medium | Composer | overflow | GPT Sol, medium |
+| `low` | Exploration, docs, lint | Haiku, low | Grok, low | Gemini Hydrogen, low | Composer | first choice | GPT Luna, low |
 
 Models in the same row have different strengths. Each account runs the newest version its CLI offers, checked once a day. Change any of them:
 

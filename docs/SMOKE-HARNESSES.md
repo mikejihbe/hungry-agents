@@ -1,6 +1,6 @@
 # Harness smoke tests (all CLIs)
 
-Hungry Agents ships a **smoke runner** for every harness (`claude`, `grok`, `agy`, `cursor`, `opencode`) and terminal backend (`hooks_only`, `rex`, `internal`).
+Hungry Agents ships a **smoke runner** for every harness (`claude`, `grok`, `agy`, `cursor`, `opencode`, `codex`) and terminal backend (`hooks_only`, `rex`, `internal`).
 
 ## Commands
 
@@ -93,6 +93,7 @@ Text mode prints `agent_feedback` markdown (failures + hints). JSON includes `ch
 | grok | SessionStart | GROK_HOME hooks | unified CLI |
 | agy | SessionStart + injectSteps | `mcp_config.json` | EPERM sandbox; headless vs TUI (`--prompt`) |
 | cursor | — | file-store isolation | no rollover hooks in hook.mjs |
+| codex | SessionStart | `$CODEX_HOME` hooks and `--profile` | runs with `--no-daemon` |
 | opencode | plugin | `plugins/hungry-agents.js` | local HTTP health |
 
 Terminal backends:

@@ -4,7 +4,7 @@
 
 If you pay for more than one subscription, one can hit its limit mid-task while quota on another resets unused. Hungry Agents starts each session on the account whose quota expires first, and moves it to another account before that one runs out.
 
-It works with Claude Code (`claude`), Grok Build (`grok`), Antigravity (`agy`), OpenCode (`opencode`) and Cursor (`cursor-agent`).
+It works with Claude Code (`claude`), Grok Build (`grok`), Antigravity (`agy`), OpenCode (`opencode`), Codex CLI (`codex`) and Cursor (`cursor-agent`).
 
 ![One task moving across three accounts as each one reaches 90%](assets/rollover.svg)
 
@@ -33,7 +33,7 @@ hungry-agents login grok personal
 hungry-agents open                     # starts a session on the best account
 ```
 
-Your own `claude`, `grok`, `agy` and `opencode` commands stay as they are.
+Your own `claude`, `grok`, `agy`, `opencode` and `codex` commands stay as they are.
 
 ## Use it every day
 
@@ -74,7 +74,6 @@ Every command takes `--help`.
 - **Not a proxy.** It starts the real CLI with its own sign-in. Your model traffic doesn't pass through it.
 - **Not a workspace app.** It has no worktrees, diff review or task board.
 - **Not a way to share accounts.** Every account should be your own. Check each provider's terms on using several.
-- **Not for Codex.** There's no support for it yet.
 
 If one of those is what you need, see the [alternatives](docs/ALTERNATIVES.md).
 

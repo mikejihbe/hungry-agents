@@ -14,14 +14,37 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { parse, stringify } from "smol-toml";
 
 /**
  * Pointing a harness at an account profile hides the user's own global config.
  * These bring it back without replacing anything the profile already holds.
  */
 
-/** Directories merged entry by entry, so a profile can also keep its own. */
 const SHARED_DIRS = ["rules", "skills", "agents", "commands"];
+const INSTRUCTIONS = ["AGENTS.md", "AGENTS.override.md"];
+
+/**
+ * What a profile takes from the user's config dir as it is. Directories are
+ * merged entry by entry, so a profile can also keep its own. Settings and hooks
+ * that need merging are handled by each harness's launch setup.
+ */
+const SHARED = {
+  claude: { files: ["keybindings.json"], dirs: [...SHARED_DIRS, "output-styles", "themes"] },
+  grok: {
+    files: [...INSTRUCTIONS, "keybindings.toml", "lsp.json", "pager.toml", "sandbox.toml"],
+    dirs: [...SHARED_DIRS, "hooks", "installed-plugins", "personas", "roles", "workflows"],
+  },
+  codex: { files: INSTRUCTIONS, dirs: [...SHARED_DIRS, "plugins/cache", "prompts", "themes"] },
+  // Only for an account that signs in under a home of its own.
+  cursor: {
+    files: ["hooks.json", "mcp.json", "statusline.sh"],
+    dirs: [...SHARED_DIRS, "hooks", "plugins/cache", "plugins/local", "plugins/marketplaces"],
+  },
+  // What cursor reads from its config dir, which is not always `~/.cursor`.
+  cursorConfig: { files: ["permissions.json", "sandbox.json"], dirs: [] },
+};
 
 /** `skills/synced` belongs to whichever account downloaded it. */
 const PER_ACCOUNT = new Set(["synced"]);
@@ -45,7 +68,7 @@ interface Sharing {
  */
 export function userConfigDir(params: {
   env: NodeJS.ProcessEnv;
-  variable: "CLAUDE_CONFIG_DIR" | "GROK_HOME";
+  variable: "CLAUDE_CONFIG_DIR" | "GROK_HOME" | "CODEX_HOME" | "CURSOR_CONFIG_DIR";
   fallback: string;
   managedRoot: string;
 }): string {
@@ -55,7 +78,7 @@ export function userConfigDir(params: {
   return own && !isInside(params.managedRoot, own) ? resolve(own) : params.fallback;
 }
 
-function isInside(root: string, path: string): boolean {
+export function isInside(root: string, path: string): boolean {
   const rel = relative(resolve(root), resolve(path));
   return !rel.startsWith("..") && !isAbsolute(rel);
 }
@@ -66,34 +89,16 @@ export function importLine(home: string, file: string): string {
   return `@${path.replace(/\\/g, "/").replace(/ /g, "\\ ")}`;
 }
 
-export function shareClaudeUserConfig(
+export function shareUserConfig(
+  cli: keyof typeof SHARED,
   home: string,
   source: string,
   profileDir: string,
   link: Link = symlinkSync,
 ): void {
   if (!isSeparate(source, profileDir)) return;
-  importClaudeMemory(home, source, profileDir);
-  share(home, source, profileDir, ["keybindings.json"], link);
-}
-
-export function shareGrokUserConfig(
-  home: string,
-  source: string,
-  grokHome: string,
-  link: Link = symlinkSync,
-): void {
-  if (!isSeparate(source, grokHome)) return;
-  share(home, source, grokHome, ["AGENTS.md"], link);
-}
-
-function share(
-  home: string,
-  source: string,
-  profileDir: string,
-  files: string[],
-  link: Link,
-): void {
+  if (cli === "claude") importClaudeMemory(home, source, profileDir);
+  const { files, dirs } = SHARED[cli];
   const manifest = join(profileDir, COPIES);
   let copied: string[] = [];
   try {
@@ -103,7 +108,7 @@ function share(
   }
   const sharing: Sharing = { home, profileDir, copies: new Set(copied), link };
   for (const name of files) shareEntry(sharing, join(source, name), join(profileDir, name));
-  for (const name of SHARED_DIRS) shareEntries(sharing, join(source, name), join(profileDir, name));
+  for (const name of dirs) shareEntries(sharing, join(source, name), join(profileDir, name));
   dropStaleCopies(sharing, source);
   bestEffort(manifest, () => {
     if (sharing.copies.size || copied.length) {
@@ -188,6 +193,93 @@ function shareEntry(sharing: Sharing, source: string, target: string): void {
     }
     copyFileSync(source, target);
     sharing.copies.add(key);
+  });
+}
+
+type Table = Record<string, unknown>;
+
+const isTable = (value: unknown): value is Table =>
+  typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Date);
+
+/** The parser's tables have no prototype, so none would compare equal to a copy read back from JSON. */
+const parseToml = (text: string): Table => structuredClone(parse(text));
+
+/** A TOML config as an object; empty when there is none, or it does not parse. */
+export function readUserToml(file: string): Table {
+  let config: Table = {};
+  if (existsSync(file)) {
+    bestEffort(file, () => {
+      config = parseToml(readFileSync(file, "utf8"));
+    });
+  }
+  return config;
+}
+
+/**
+ * Three-way merge: a key the account still has as we last copied it follows the
+ * user's file, and one the account set or changed itself is kept.
+ */
+function follow(account: Table, copied: Table, user: Table): Table {
+  const out: Table = {};
+  for (const key of new Set([...Object.keys(account), ...Object.keys(user)])) {
+    const [mine, was, theirs] = [account[key], copied[key], user[key]];
+    let value: unknown;
+    if (isTable(mine) && isTable(theirs)) value = follow(mine, isTable(was) ? was : {}, theirs);
+    else value = mine === undefined || isDeepStrictEqual(mine, was) ? theirs : mine;
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * For a harness with no config layer that takes every setting: the user's file
+ * is merged into the account's own, leaving out what belongs to the account.
+ */
+function mergeSettings(params: {
+  user: Table;
+  file: string;
+  parse: (text: string) => Table;
+  stringify: (config: Table) => string;
+  perAccount: string[];
+}): void {
+  const { file, parse, stringify, perAccount } = params;
+  const record = join(dirname(file), ".hungry-agents-user-config.json");
+  const user = Object.fromEntries(Object.entries(params.user).filter(([key]) => !perAccount.includes(key)));
+  bestEffort(file, () => {
+    const account = existsSync(file) ? parse(readFileSync(file, "utf8")) : {};
+    const copied = existsSync(record) ? (JSON.parse(readFileSync(record, "utf8")) as Table) : {};
+    const merged = follow(account, copied, user);
+    mkdirSync(dirname(file), { recursive: true });
+    // Either file can carry credentials.
+    if (!isDeepStrictEqual(merged, account)) writeFileSync(file, stringify(merged), { mode: 0o600 });
+    writeFileSync(record, JSON.stringify(user), { mode: 0o600 });
+  });
+}
+
+/** `consent` is each account's own answer. `keep` drops our block before the merge. */
+export function mergeGrokConfig(source: string, grokHome: string, keep: (toml: string) => string): void {
+  if (!isSeparate(source, grokHome)) return;
+  mergeSettings({
+    user: readUserToml(join(source, "config.toml")),
+    file: join(grokHome, "config.toml"),
+    parse: (text) => parseToml(keep(text)),
+    stringify,
+    perAccount: ["consent"],
+  });
+}
+
+/** `cli-config.json` also holds who is signed in, and what was fetched for them. */
+export function mergeCursorConfig(source: string, configDir: string): void {
+  const file = join(source, "cli-config.json");
+  if (!isSeparate(source, configDir) || !existsSync(file)) return;
+  bestEffort(file, () => {
+    mergeSettings({
+      user: JSON.parse(readFileSync(file, "utf8")) as Table,
+      file: join(configDir, "cli-config.json"),
+      parse: (text) => JSON.parse(text) as Table,
+      stringify: (config) => JSON.stringify(config, null, 2) + "\n",
+      perAccount: ["authInfo", "privacyCache", "serverConfigCache", "autoReviewAvailabilityCache"],
+    });
   });
 }
 

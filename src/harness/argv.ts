@@ -11,8 +11,11 @@ export function buildInteractiveArgs(cli: HarnessId, prompt: string, extraArgs: 
   return [...(cli === "opencode" ? ["--prompt"] : []), prompt, ...extraArgs];
 }
 
+/** How each harness is asked to run a prompt and exit, when not with `-p`. */
+const HEADLESS: Partial<Record<HarnessId, string>> = { opencode: "run", codex: "exec" };
+
 /** Args that run one prompt and exit; the caller's own flags replace ours. */
 export function buildHeadlessArgs(cli: HarnessId, prompt: string, extraArgs: string[] = []): string[] {
   if (extraArgs.length > 0) return prompt ? [...extraArgs, prompt] : extraArgs;
-  return [cli === "opencode" ? "run" : "-p", prompt];
+  return [HEADLESS[cli] ?? "-p", prompt];
 }

@@ -149,6 +149,16 @@ const HARNESS_DEFAULTS: Record<Exclude<HarnessId, "opencode">, HarnessDefaults> 
       ["low", 0.0005, "gemini-*-hydrogen-low"],
     ],
   },
+  codex: {
+    collector: "codex-app-server",
+    windows: [["5h", 5], ["7d", 168]],
+    models: [
+      ["max", 0.008, "gpt-*-astra", "high"],
+      ["high", 0.004, "gpt-*-sol", "high"],
+      ["medium", 0.0015, "gpt-*-sol", "medium"],
+      ["low", 0.0005, "gpt-*-luna", "low"],
+    ],
+  },
   cursor: {
     collector: "cursor-dashboard",
     // A ~30-day billing cycle, whose auto and api pools split usage by model.

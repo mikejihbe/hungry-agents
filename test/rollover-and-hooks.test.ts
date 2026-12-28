@@ -131,6 +131,7 @@ describe("Three-Stage Rollover, Per-Lease Handoff Isolation, & Cross-Harness Hoo
     writeFileSync(s.paths.configFile, "not toml [");
     const denied: Record<HookHarness, (res: ReturnType<typeof s.hook>) => boolean> = {
       claude: (res) => res.status === 2,
+      codex: (res) => res.status === 2,
       grok: (res) => JSON.parse(res.stdout).decision === "deny",
       agy: (res) => JSON.parse(res.stdout).decision === "deny",
       opencode: (res) => JSON.parse(res.stdout).allow === false,

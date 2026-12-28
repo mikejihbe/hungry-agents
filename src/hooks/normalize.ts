@@ -16,6 +16,7 @@ const TOOLS: Partial<Record<NormalizedToolCategory, string[]>> = {
     "edit_file",
     "replace_file_content",
     "str_replace_editor",
+    "apply_patch",
   ],
   subagent: ["task", "invoke_subagent", "agent", "spawn_agent"],
   read: ["read", "glob", "grep", "ls", "read_file", "view_file", "find_by_name", "grep_search"],
@@ -56,6 +57,12 @@ function readFailure(
   };
 }
 
+/** Codex edits by patch; only a patch of one file has a single target. */
+function patchedFile(args: Fields): string | undefined {
+  const files = [...(firstText(args, "command")?.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm) ?? [])];
+  return files.length === 1 ? files[0]![1]!.trim() : undefined;
+}
+
 function classifyTool(
   toolName: string | undefined,
   args: Fields,
@@ -69,7 +76,9 @@ function classifyTool(
     category,
     shellCommand: category === "shell" ? firstText(args, "command", "CommandLine", "cmd") : undefined,
     targetPath:
-      category === "write" ? firstText(args, "file_path", "filePath", "Path", "path", "TargetFile") : undefined,
+      category === "write"
+        ? (firstText(args, "file_path", "filePath", "Path", "path", "TargetFile") ?? patchedFile(args))
+        : undefined,
   };
 }
 

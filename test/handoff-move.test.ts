@@ -54,6 +54,7 @@ describe("proactive handoff", () => {
 /** What each harness's Stop reply must say to keep the agent going. */
 const KEEP_GOING: Record<HookHarness, string> = {
   claude: "block",
+  codex: "block",
   grok: "block",
   agy: "continue",
   opencode: "",

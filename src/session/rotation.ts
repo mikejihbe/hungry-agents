@@ -82,7 +82,30 @@ export interface SessionTask {
 const RESUME_FLAGS = new Set(["-c", "--continue"]);
 const RESUME_VALUE_FLAGS = new Set(["-r", "--resume", "--conversation", "--session"]);
 
+/** Codex flags that take a value, so the word after one is not the prompt. */
+const CODEX_VALUE_FLAGS = new Set([
+  "-c", "--config", "-m", "--model", "-s", "--sandbox", "-a", "--ask-for-approval", "-p", "--profile",
+  "-C", "--cd", "-i", "--image", "-o", "--output-last-message", "--add-dir", "--enable", "--disable",
+  "--effort", "--color", "--output-schema",
+]);
+
+/** `resume <id>` and `fork <id>` reopen a conversation the next account does not have. */
+function codexTask(args: string[]): SessionTask {
+  const kept = [...args];
+  const at = kept.findIndex((a) => a === "resume" || a === "fork");
+  if (at !== -1) {
+    const named = kept[at + 1] !== undefined && !kept[at + 1]!.startsWith("-");
+    kept.splice(at, named ? 2 : 1);
+  }
+  const reopened = kept.filter((a) => a !== "--last");
+  const last = reopened.length - 1;
+  const positional =
+    last >= 0 && !/^(-|exec$|e$)/.test(reopened[last]!) && !CODEX_VALUE_FLAGS.has(reopened[last - 1] ?? "");
+  return { cli: "codex", args: reopened, headless: reopened.includes("exec"), promptAt: positional ? last : -1 };
+}
+
 export function readSessionTask(cli: HarnessId, args: string[]): SessionTask {
+  if (cli === "codex") return codexTask(args);
   const kept: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
@@ -144,6 +167,7 @@ export function droppedFlags(task: SessionTask, cli: HarnessId): string[] {
     const arg = task.args[i]!;
     if (i === task.promptAt || ["-p", "--print", "-i", "--prompt"].includes(arg)) continue;
     if (task.cli === "opencode" && i === 0 && arg === "run") continue;
+    if (task.cli === "codex" && arg === "exec") continue;
     // The new account brings its own model.
     if (["--model", "-m", "--effort"].includes(arg)) i++;
     else if (!/^--(model|effort)=/.test(arg)) flags.push(arg);

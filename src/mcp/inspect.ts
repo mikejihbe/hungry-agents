@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { HungryPaths, toSafeFileSlug } from "../paths.js";
 import { resolveAgyMcpConfigPath } from "../launch/agy-hooks.js";
+import { codexHome } from "../launch/codex.js";
 import type { AccountSpec, HarnessId } from "../types.js";
 import { serversFor, sharedEntries } from "./registry.js";
 import { agyManagedPath, loadSharedMcp, withoutGrokBlock } from "./shared.js";
@@ -83,6 +84,10 @@ function nativeServers(
       ...list(read(claude).mcpServers, claude),
       ...list(read(project).mcpServers, project),
     ];
+  }
+  if (account.cli === "codex") {
+    const file = join(codexHome(account, profile), "config.toml");
+    return list(read(file, parseToml).mcp_servers, file);
   }
   if (account.cli === "agy") {
     const file = resolveAgyMcpConfigPath({ HOME: account.env.HOME ?? home });
