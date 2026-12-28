@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type HungryPaths, toSafeFileSlug } from "../paths.js";
-import { parseJsonLines } from "../session/jsonl.js";
+import { parseJsonLines } from "../jsonl.js";
 
 /**
  * Proof that a harness really called our hooks, and what it sent. Files on disk

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { HungryPaths } from "../paths.js";
-import { findBinary } from "../launch/find-binary.js";
+import { findBinary } from "../harness/find-binary.js";
 import type { AccountSpec } from "../types.js";
 import { clampFraction, parseTimestamp, percentReading, ProbeFailure, runProbe } from "./probe.js";
 import type { CollectorRunResult } from "./types.js";

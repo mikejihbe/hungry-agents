@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { findBinary } from "../launch/find-binary.js";
+import { findBinary } from "../harness/find-binary.js";
 import type { AccountSpec } from "../types.js";
 import { clampFraction, missingReading, parseTimestamp, percentReading, ProbeFailure, runProbe } from "./probe.js";
 import type { CollectorRunResult } from "./types.js";

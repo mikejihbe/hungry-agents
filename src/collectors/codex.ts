@@ -1,8 +1,8 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { codexHome, withCodexAppServer } from "../harness/codex-app-server.js";
+import { findBinary } from "../harness/find-binary.js";
 import { type HungryPaths, toSafeFileSlug } from "../paths.js";
-import { codexHome, withCodexAppServer } from "../launch/codex.js";
-import { findBinary } from "../launch/find-binary.js";
 import type { AccountSpec } from "../types.js";
 import { clampFraction, percentReading, ProbeFailure, runProbe } from "./probe.js";
 import type { CollectorRunResult, DiscoveredWindowMeta } from "./types.js";

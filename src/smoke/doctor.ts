@@ -1,13 +1,12 @@
 import { existsSync } from "node:fs";
 import { loadConfig } from "../config/schema.js";
 import { mcpWarnings } from "../mcp/inspect.js";
-import { type HungryPaths, resolveHungryPaths } from "../paths.js";
-import { findBinary } from "../launch/find-binary.js";
+import { type HungryPaths, oldShimsDir, resolveHungryPaths } from "../paths.js";
+import { findBinary } from "../harness/find-binary.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { anyAccountTagged, formatScopeWarning } from "../project/scope.js";
 import { resolveProjectScope } from "../project/resolve.js";
 import { HARNESS_BINARY_NAMES, HARNESS_IDS, type HungryConfig } from "../types.js";
-import { oldShimsDir } from "./installer.js";
 
 interface DoctorCheck {
   name: string;

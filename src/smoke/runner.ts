@@ -4,9 +4,9 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { runDoctor } from "../cli/doctor.js";
+import { runDoctor } from "./doctor.js";
 import { createEmptyConfig, loadConfig } from "../config/schema.js";
-import { CANARY_ENV, SMOKE_DRAIN_ENV } from "../hooks/canary.js";
+import { CANARY_ENV } from "../hooks/canary.js";
 import { closeChild } from "../orchestration/close.js";
 import { runSpawn } from "../orchestration/spawn.js";
 import { listTerminalBackends, resolveSpawnTerminalBackend } from "../orchestration/terminal-backends/registry.js";
@@ -14,7 +14,8 @@ import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { HUNGRY_AGY_HOOK_SET_ID, resolveAgyHooksJsonPath, resolveAgyMcpConfigPath } from "../launch/agy-hooks.js";
 import { harnessArtifactPaths, readJsonObject, resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import { prepareSessionLaunchConfig } from "../launch/profile-setup.js";
-import { findBinary } from "../launch/find-binary.js";
+import { findBinary } from "../harness/find-binary.js";
+import { SMOKE_DRAIN_ENV } from "../scheduler/rollover-engine.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   type AccountSpec,

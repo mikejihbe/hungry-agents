@@ -83,6 +83,9 @@ feature intact. These are the habits that had let it grow.
   validation from the definition they describe.
 - **Search, then write.** Look for an existing helper before adding one. When a
   second copy of something appears, move it to a shared place in the same change.
+- **Imports point down.** `docs/principles.md` lists the layers in `src`, and
+  `npm run check` fails on an import that points up. Its message says what to do
+  instead.
 - **Parameters need two callers.** Add an option, callback or type parameter when
   two callers in `src` pass different values. The same goes for a new file or
   interface with one use.

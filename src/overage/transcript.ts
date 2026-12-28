@@ -1,5 +1,5 @@
 import type { TokenUsageSlice } from "../pricing/types.js";
-import { readJsonLinesTail } from "../session/jsonl.js";
+import { readJsonLinesTail } from "../jsonl.js";
 
 export interface ParsedTranscriptTurn {
   message_id: string;

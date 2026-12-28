@@ -1,5 +1,4 @@
 import { accountMaxOverageUsd } from "../overage/account.js";
-import { SMOKE_DRAIN_ENV } from "../hooks/canary.js";
 import { attributeOverageTurn } from "../overage/attribution.js";
 import { loadOverageLedger } from "../overage/ledger.js";
 import type { HungryPaths } from "../paths.js";
@@ -16,6 +15,9 @@ import {
 } from "./rollover-policy.js";
 import type { HookVerdict, NormalizedHookInput } from "./rollover-types.js";
 import { detectHarnessQuotaExhaustion } from "./quota-signal.js";
+
+/** Set by the smoke matrix to have a child's lease treated as draining. */
+export const SMOKE_DRAIN_ENV = "HUNGRY_AGENTS_SMOKE_DRAIN";
 
 /** Records what a hook event says about quota use, and decides whether the session goes on. */
 export function evaluateHookEvent(

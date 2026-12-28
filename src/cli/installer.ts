@@ -28,7 +28,7 @@ import {
   writeJsonFile,
 } from "../launch/harness-artifacts.js";
 import { agyManagedPath, sharedMcpPath, syncAgyMcp, syncGrokMcp, withoutGrokBlock } from "../mcp/shared.js";
-import { type HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
+import { type HungryPaths, oldShimsDir, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { AccountSpec } from "../types.js";
 
@@ -91,8 +91,6 @@ function removeOldShims(change: Change, home: string, paths: HungryPaths): void 
   }
   removeIfPresent(change, shims);
 }
-
-export const oldShimsDir = (paths: HungryPaths) => join(paths.dataDir, "shims");
 
 const SKILL = "hungry-agents";
 /** What the skill used to be called; installing and uninstalling both clean these up. */
