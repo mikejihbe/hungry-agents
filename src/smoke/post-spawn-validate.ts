@@ -267,6 +267,52 @@ export async function validatePostSpawn(
   }
 }
 
+/**
+ * A harmless flag per harness, to spawn with after `--`. Only claude's has an
+ * effect a child can report: the code is in its system prompt and nowhere else.
+ * For the others, a child that reports shows the CLI accepted the flag.
+ */
+export function passthroughCase(harness: HarnessId, seed: string, cwd: string): { args: string[]; code?: string } | null {
+  if (harness === "claude") {
+    const code = `P-${seed}`;
+    return { args: ["--append-system-prompt", `Smoke passthrough code: ${code}`], code };
+  }
+  if (harness === "grok") return { args: ["--no-memory"] };
+  if (harness === "agy") return { args: ["--add-dir", cwd] };
+  return harness === "opencode" ? { args: ["--auto"] } : null;
+}
+
+export function buildPassthroughSpawnPrompt(harness: HarnessId): string {
+  const marker = smokeMarker(harness);
+  return `SMOKE passthrough ${harness}. Your whole task: report completion via MCP post_to_parent (kind="result", outcome="succeeded") or shell: hungry-agents agents post --kind result --outcome succeeded --body "..." run on its own. The body is ${marker} followed by the smoke passthrough code from your instructions, or NONE. Do not run commands or read files to find it.`;
+}
+
+/** An interactive child given its own harness args must still get its prompt, and them. */
+export async function validatePassthrough(
+  paths: HungryPaths,
+  harness: HarnessId,
+  backend: string,
+  childLeaseId: string,
+  code: string | undefined,
+  timeoutMs = 180_000,
+  pollMs = 2_500,
+): Promise<SmokeCheck> {
+  const latest = () => withAgentsStore(paths, (agents) => agents.getLatestResultForChild(childLeaseId)?.body);
+  const deadline = Date.now() + timeoutMs;
+  let body = latest();
+  while (!body && Date.now() < deadline) {
+    await delay(pollMs);
+    body = latest();
+  }
+  const ok = Boolean(body?.includes(smokeMarker(harness)) && (!code || body.includes(code)));
+  return matrixCheck(harness, backend)(
+    "passthrough_args",
+    ok,
+    body ? `result=${body.slice(0, 80)}` : `No result after ${timeoutMs}ms`,
+    { hint: ok ? undefined : "Check the child's window: the CLI may have refused or ignored the args after its prompt." },
+  );
+}
+
 export const HANDOFF_CASES = ["unfinished", "finished"] as const;
 type HandoffCase = (typeof HANDOFF_CASES)[number];
 

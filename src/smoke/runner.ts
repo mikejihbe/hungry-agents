@@ -28,8 +28,11 @@ import { checkMcpRendering, startMcpProbe } from "./mcp.js";
 import {
   buildHandoffSpawnPrompt,
   buildMatrixSpawnPrompt,
+  buildPassthroughSpawnPrompt,
   HANDOFF_CASES,
+  passthroughCase,
   validateHandoff,
+  validatePassthrough,
   validatePostSpawn,
 } from "./post-spawn-validate.js";
 import { checksAbout, errorText, type SmokeCheck, type SmokeReport, type SmokeRunOptions } from "./types.js";
@@ -269,6 +272,19 @@ async function spawnAndCheck(
         })),
       );
       if (mcp && ok) checks.push(await mcp.check(harness, backend));
+    }
+    // Args after `--` only reach an interactive child, and rex is the backend here that has one.
+    const extra = passthroughCase(harness, canary, process.cwd());
+    if (options.validateSpawn && backend === "rex" && extra) {
+      const child = await withEnv(childEnv, () =>
+        runSpawn(
+          { ...request, prompt: buildPassthroughSpawnPrompt(harness), interactive: true, extraArgs: extra.args },
+          paths,
+        ),
+      );
+      const id = child.child_lease_id ?? "";
+      const { spawnTimeoutMs, spawnPollMs } = options;
+      checks.push(await validatePassthrough(paths, harness, backend, id, extra.code, spawnTimeoutMs, spawnPollMs));
     }
     if (options.validateSpawn && backend === "hooks_only" && harness !== "cursor") {
       const { spawnTimeoutMs, spawnPollMs } = options;
