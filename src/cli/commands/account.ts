@@ -218,14 +218,18 @@ export const ACCOUNT_COMMANDS: Record<string, Command> = {
     usage: ["account model <account> --tier <max|high|medium|low> [options]"],
     options: {
       tier: ROUTING_OPTIONS.tier,
-      model: option("<id>"),
+      model: option("<id>", "An exact id, or `*` for the newest version: 'grok-*'"),
       effort: option("<level>"),
       role: option("<primary|overflow>"),
       "turn-cost": option("<pct>", "Estimated share of a window per turn"),
       windows: option("<a,b>", "Windows this model draws from"),
       rm: flag("Remove the tier"),
     },
-    examples: ["account model claude:work --tier high --effort high", "account model claude:work --tier low --rm"],
+    examples: [
+      "account model claude:work --tier high --effort high",
+      "account model cursor:work --tier low --model 'grok-*-low'",
+      "account model claude:work --tier low --rm",
+    ],
     positionals: true,
     run({ paths, config, values, tier, required }) {
       const account = requireAccount(config.accounts, required(0));

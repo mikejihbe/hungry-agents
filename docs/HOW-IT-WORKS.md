@@ -58,6 +58,15 @@ Anything the account's folder already holds is left alone. Your Claude `settings
 - **Cursor:** read live, against the first-party pool and the billing cycle. If you map a tier to a Claude or Gemini model, bind it to the API pool: `hungry-agents account model cursor:team --tier high --model <id> --windows billing-cycle,billing-cycle-api`.
 - **OpenCode:** checked for health only. It has no quota.
 
+## Keep models current
+
+A `*` in a model name is its version, so `grok-*` means the newest Grok. Hungry Agents asks `grok`, `agy` and `cursor-agent` for their models once a day per account.
+
+- **No list:** a list that ships with Hungry Agents is used, until the next check 10 minutes later.
+- **No match:** the session starts without `--model`, so the CLI's own default runs.
+- **Claude:** `fable`, `opus`, `sonnet` and `haiku` already follow the newest version.
+- **Accounts from before this:** models still on the old defaults move to the new ones. Any model you chose stays.
+
 ## Find the files
 
 These are the macOS and Linux defaults. `hungry-agents config show` prints yours.

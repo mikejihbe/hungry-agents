@@ -56,15 +56,18 @@ Pass `--tier` to `open`, `dispatch` or `spawn`:
 
 | Tier | Typical work | `claude` | `grok` | `agy` | `cursor` | `opencode` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `max` | Architecture | Fable, high | Grok, high | Gemini Neon, high | Grok, xhigh | |
-| `high` | Specs, review, deep bugs | Opus, high | Grok, medium | Gemini Carbon, high | Grok, high | |
-| `medium` (default) | Features, fixes | Sonnet, medium | Composer, medium | Gemini Carbon, medium | Composer | overflow |
-| `low` | Exploration, docs, lint | Haiku, low | Composer, low | Gemini Hydrogen, low | Composer | first choice |
+| `max` | Architecture | Fable, high | Grok, xhigh | Gemini Neon, high | Grok, xhigh | |
+| `high` | Specs, review, deep bugs | Opus, high | Grok, high | Gemini Carbon, high | Grok, high | |
+| `medium` (default) | Features, fixes | Sonnet, medium | Grok, medium | Gemini Carbon, medium | Composer | overflow |
+| `low` | Exploration, docs, lint | Haiku, low | Grok, low | Gemini Hydrogen, low | Composer | first choice |
 
-Models in the same row have different strengths. `hungry-agents config show` lists the exact model each account uses. Change any of them:
+Models in the same row have different strengths. Each account runs the newest version its CLI offers, checked once a day. Change any of them:
 
 ```bash
-hungry-agents account model claude:work --tier max --model claude-fable --effort high
+hungry-agents explain --tier high                                        # shows the exact model each account would run
+hungry-agents account model claude:work --tier max --model opus --effort max
+hungry-agents account model cursor:work --tier low --model 'grok-*-low'  # * is the newest version
+hungry-agents account model grok:work --tier high --model grok-4.6       # stay on one version
 hungry-agents config set default-tier high
 ```
 

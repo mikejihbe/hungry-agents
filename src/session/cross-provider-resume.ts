@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { expandTilde, type HungryPaths, toSafeFileSlug } from "../paths.js";
 import { harnessArtifactPaths } from "../launch/harness-artifacts.js";
+import { isModelPattern, modelPatternRegExp } from "../config/models.js";
 import { findBinary } from "../launch/find-binary.js";
 import {
   type AccountSpec,
@@ -240,7 +241,12 @@ export function tierForModel(
   for (const account of accounts) {
     if (account.cli !== cli) continue;
     for (const [tier, spec] of Object.entries(account.models)) {
-      if (spec?.model && model.includes(spec.model)) return tier as CapabilityTier;
+      const configured = spec?.model;
+      if (!configured) continue;
+      const same = isModelPattern(configured)
+        ? modelPatternRegExp(configured).test(model)
+        : model.includes(configured);
+      if (same) return tier as CapabilityTier;
     }
   }
   return null;
