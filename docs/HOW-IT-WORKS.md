@@ -1,10 +1,12 @@
 # How Hungry Agents Works
 
-The [README](../README.md) covers what it does and how to use it. This page covers how it picks accounts, moves sessions and counts spend.
+This page covers how Hungry Agents picks accounts, moves sessions and counts spend. To get something done, see the [guide](GUIDE.md).
 
-![How an account is picked](../assets/scheduling-logic.svg)
+![Three ways to start a session, and what happens to it](../assets/overview.svg)
 
 ## Pick an account
+
+![How an account is picked](../assets/scheduling-logic.svg)
 
 An account is picked when a new process starts: `open`, `dispatch` or `spawn`. Subagents inside a session run on that session's account.
 
