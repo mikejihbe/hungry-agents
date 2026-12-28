@@ -154,7 +154,7 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
   const bundles = resolveDistBundlePaths();
   const quiet = Boolean(process.env.HUNGRY_AGENTS_QUIET);
 
-  const backendId = resolveSpawnTerminalBackend(paths, opts.terminal_backend);
+  const backendId = resolveSpawnTerminalBackend(opts.terminal_backend);
   const wasAskedFor = opts.terminal_backend?.trim() || process.env.HUNGRY_AGENTS_TERMINAL_BACKEND?.trim();
   if (backendId === "rex" && !wasAskedFor && !quiet) {
     process.stderr.write("[hungry-agents] Spawn terminal backend: rex (inferred from REX_BLOCK)\n");

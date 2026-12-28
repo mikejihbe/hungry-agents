@@ -77,7 +77,7 @@ async function detectAuth(url: string): Promise<"oauth" | "none" | undefined> {
   }
 }
 
-export const proxyScript = (): string => join(resolveDistBundlePaths().mcpMjs, "..", "mcp-proxy.mjs");
+const proxyScript = (): string => join(resolveDistBundlePaths().mcpMjs, "..", "mcp-proxy.mjs");
 
 /** Opens the browser from a process of its own, so no caller waits on a person. */
 export function startSignIn(url: string, authDir: string): boolean {
