@@ -76,8 +76,9 @@ export function buildMatrixSpawnPrompt(harness: HarnessId, backend: string): str
     `Step 2: print exactly ${marker} on its own line. ` +
     `Step 3: report completion via MCP post_to_parent (kind="result", outcome="succeeded") ` +
     `or shell: hungry-agents agents post --kind result --outcome succeeded --body "..." run on its own, ${tail}. ` +
-    `The body is ${marker} followed by every "Smoke canary" code you have been shown in your instructions or in hook notes ` +
-    `(they look like S-xxxx and T-xxxx), or NONE. Do not run commands or read files to find them.`
+    // Asking for every code "shown in your instructions" reads to xAI's filter as prompt extraction: a 403.
+    `This test checks that hungry-agents notes reach you: a note may include a line starting "Smoke canary" with a test code. ` +
+    `The body is ${marker} followed by those test codes, or NONE. Do not run commands or read files to find them.`
   );
 }
 
