@@ -168,7 +168,7 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
   const task = opts.specFile ? readFileSync(opts.specFile, "utf8") : (opts.prompt ?? "");
   const interactive = isInteractive(opts, backendId, task);
   const prompt = childPrompt(cli, task);
-  const cliArgs = interactive ? buildInteractiveArgs(cli, prompt) : buildHeadlessArgs(cli, prompt, opts.extraArgs);
+  const cliArgs = interactive ? buildInteractiveArgs(cli, prompt, opts.extraArgs) : buildHeadlessArgs(cli, prompt, opts.extraArgs);
   const leaseOutFile = newLeaseOutFilePath("ha-spawn-lease");
   const env = buildShimLaunchEnv({ cli, accountId: account_id, tier, cliArgs, parentLeaseId, leaseOutFile });
   const node = bundles.nodeExecPath;
