@@ -24,7 +24,7 @@ Terminal plugins are documented in [TERMINAL-BACKENDS.md](TERMINAL-BACKENDS.md).
 |-----------|------|
 | **Messages** | Typed mail between leases (`context`, `nudge`, `status`, `result`, …) in `agents.sqlite` |
 | **Hooks** | Unread mail becomes `[hungry-agents overseer]` context on the next hook event. A `result` or `question` also wakes an idle parent (see Waking an idle parent) |
-| **Spawn** | New shimmed CLI process on a routed account (`spawn` / MCP `spawn_child`) |
+| **Spawn** | New CLI process on a routed account (`spawn` / MCP `spawn_child`) |
 | **Leases** | JSON lease records under state dir (account, tier, parent link, heartbeat) |
 
 Routing always happens at **new process launch**. In-process host subagents stay on the parent lease.

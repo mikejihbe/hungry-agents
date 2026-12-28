@@ -10,10 +10,10 @@ import { CANARY_ENV, SMOKE_DRAIN_ENV } from "../hooks/canary.js";
 import { runSpawn } from "../orchestration/spawn.js";
 import { listTerminalBackends, resolveSpawnTerminalBackend } from "../orchestration/terminal-backends/registry.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
-import { HUNGRY_AGY_HOOK_SET_ID, resolveAgyHooksJsonPath, resolveAgyMcpConfigPath } from "../shims/agy-hooks.js";
-import { harnessArtifactPaths, readJsonObject, resolveDistBundlePaths } from "../shims/harness-artifacts.js";
-import { prepareSessionLaunchConfig } from "../shims/profile-setup.js";
-import { resolveUpstreamBinary } from "../shims/resolve-binary.js";
+import { HUNGRY_AGY_HOOK_SET_ID, resolveAgyHooksJsonPath, resolveAgyMcpConfigPath } from "../launch/agy-hooks.js";
+import { harnessArtifactPaths, readJsonObject, resolveDistBundlePaths } from "../launch/harness-artifacts.js";
+import { prepareSessionLaunchConfig } from "../launch/profile-setup.js";
+import { findBinary } from "../launch/find-binary.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   type AccountSpec,
@@ -124,7 +124,7 @@ async function harnessChecks(harness: HarnessId, config: HungryConfig, paths: Hu
         account,
         check("artifacts:session_settings", existsSync(settings) ? "pass" : "warn", settings),
         check("profile:hooks_json", Boolean(readJsonObject(hooks)[HUNGRY_AGY_HOOK_SET_ID]), hooks, {
-          hint: "Launch agy via shim once to refresh profile hooks.",
+          hint: "Run `hungry-agents open --cli agy` once to refresh profile hooks.",
         }),
         check("profile:mcp_config", Boolean(servers?.["hungry-agents"]), mcp, {
           hint: "agy loads MCP from ~/.gemini/config/mcp_config.json (agy ignores GEMINI_CONFIG_DIR).",
@@ -309,7 +309,7 @@ async function liveSpawnChecks(
   if (!existsSync(join(paths.leasesDir, `${parentLeaseId}.json`))) {
     return [
       parentCheck("parent_lease", "fail", `Parent lease ${parentLeaseId} not in state`, {
-        hint: "Run smoke from a leased shim session (HUNGRY_AGENTS_LEASE_ID set).",
+        hint: "Run smoke from a hungry-agents session (HUNGRY_AGENTS_LEASE_ID set).",
       }),
     ];
   }
@@ -323,7 +323,7 @@ async function liveSpawnChecks(
       checks.push(check("skip", severity, "No account, so this harness was not tested", { hint }));
       continue;
     }
-    if (harness !== "opencode" && !resolveUpstreamBinary(HARNESS_BINARY_NAMES[harness], paths.shimsDir)) {
+    if (harness !== "opencode" && !findBinary(HARNESS_BINARY_NAMES[harness])) {
       checks.push(check("binary", "warn", "Upstream binary not on PATH"));
     }
     for (const backend of backends) {
@@ -397,7 +397,7 @@ export async function runSmoke(
     skillLinkCheck(),
     configReadableCheck(paths),
     ...runDoctor(paths).checks.map((c) => checksAbout("doctor")(c.name, c.status, c.detail)),
-    ...(["cliMjs", "shimMjs", "hookMjs", "mcpMjs"] as const).map((key) =>
+    ...(["cliMjs", "sessionMjs", "hookMjs", "mcpMjs"] as const).map((key) =>
       globalCheck(`bundle:${key}`, existsSync(bundles[key]), bundles[key]),
     ),
     ...(await Promise.all(harnesses.map((harness) => harnessChecks(harness, config, paths)))).flat(),
@@ -415,7 +415,7 @@ export async function runSmoke(
         "parent_lease",
         "warn",
         "No HUNGRY_AGENTS_LEASE_ID — skipped live hook subprocess probes",
-        { hint: "Start a shim session or pass --parent-lease for hook smoke." },
+        { hint: "Start a session with `hungry-agents open` or pass --parent-lease for hook smoke." },
       ),
     );
   }

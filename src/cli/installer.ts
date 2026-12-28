@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -13,38 +14,33 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeEmptyConfigIfMissing } from "../config/schema.js";
-import { HungryPaths, resolveHungryPaths } from "../paths.js";
+import {
+  computeClaudeKeychainServiceName,
+  deleteKeychainEntry,
+  hasKeychainEntry,
+} from "../collectors/claude-credential-store.js";
+import { loadConfig, writeEmptyConfigIfMissing } from "../config/schema.js";
+import { OUR_AGY_HOOK_SETS, resolveAgyHooksJsonPath, resolveAgyMcpConfigPath } from "../launch/agy-hooks.js";
 import {
   ensureHarnessPluginArtifacts,
   readJsonObject,
   resolveDistBundlePaths,
   writeJsonFile,
-} from "../shims/harness-artifacts.js";
+} from "../launch/harness-artifacts.js";
+import { agyManagedPath, sharedMcpPath, syncAgyMcp, syncGrokMcp, withoutGrokBlock } from "../mcp/shared.js";
+import { type HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
-import {
-  HARNESS_BINARY_NAMES,
-  HARNESS_IDS,
-  HarnessId,
-} from "../types.js";
-
-const FENCE_START = "# >>> hungry-agents initialize >>>";
-const FENCE_END = "# <<< hungry-agents initialize <<<";
+import type { AccountSpec } from "../types.js";
 
 interface InstallManifest {
   installed_at: string;
   platform: NodeJS.Platform;
-  shims_dir: string;
-  shimmed_clis: string[];
-  modified_rc_files: string[];
   skill_symlink: string | null;
   launchd_plist: string | null;
   systemd_unit_dir: string | null;
 }
 
 interface InstallOptions {
-  clis?: HarnessId[];
-  modifyPath?: boolean;
   /** Link the skill into the home directory. Off for throwaway installs. */
   linkSkill?: boolean;
   installDaemon?: boolean;
@@ -52,89 +48,51 @@ interface InstallOptions {
   platform?: NodeJS.Platform;
 }
 
-/** Put the block at the end, moving it there if something was added after it. */
-export function upsertFencedBlock(
-  existingContent: string,
-  blockLines: string[],
-): string {
-  const rest = removeFencedBlock(existingContent);
-  const fenced = `${FENCE_START}\n${blockLines.join("\n")}\n${FENCE_END}\n`;
-  return rest === "" ? fenced : `${rest}\n${fenced}`;
+/** Makes one change and says what it was; a dry run only says. */
+type Change = (what: string, apply: () => void) => void;
+
+const isPresent = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+
+function removeIfPresent(change: Change, path: string, before: () => void = () => {}): void {
+  if (!isPresent(path)) return;
+  change(path, () => {
+    before();
+    rmSync(path, { recursive: true, force: true });
+  });
 }
 
-export function removeFencedBlock(existingContent: string): string {
-  const regex = new RegExp(
-    `\\n*${escapeRegExp(FENCE_START)}[\\s\\S]*?${escapeRegExp(FENCE_END)}\\n?`,
-    "g",
-  );
-  if (!regex.test(existingContent)) return existingContent;
-  // A block in the middle leaves one line break between its neighbours.
-  const cleaned = existingContent.replace(regex, (block: string, at: number) =>
-    at > 0 && at + block.length < existingContent.length ? "\n" : "",
-  );
-  if (cleaned.trim() === "") return "";
-  return cleaned.endsWith("\n") ? cleaned : cleaned + "\n";
-}
+/** Startup files that releases up to 0.4 put a block in. */
+const SHELL_FILES = [
+  ".zshenv", ".zprofile", ".zshrc", ".zlogin",
+  ".bashrc", ".bash_profile", ".bash_login", ".profile",
+  join(".config", "fish", "conf.d", "hungry-agents.fish"),
+];
+const SHELL_BLOCK = /\n*# >>> hungry-agents initialize >>>[\s\S]*?# <<< hungry-agents initialize <<<\n?/g;
 
 /**
- * POSIX shell (sh, bash, zsh) that moves the shims to the front of PATH.
- * Adding them only when absent is not enough: a later line that prepends
- * another directory leaves them behind it.
+ * Releases up to 0.4 put wrappers named `claude`, `grok` and so on first on
+ * PATH. They run a file this version no longer has, so they must go. A block
+ * for another data directory belongs to another install.
  */
-function shimsFirstLines(shimsDir: string): string[] {
-  return [
-    `_ha_shims="${shimsDir}"`,
-    `_ha_path=":$PATH:"`,
-    `while case "$_ha_path" in *":$_ha_shims:"*) true ;; *) false ;; esac; do`,
-    `  _ha_path="\${_ha_path%%":$_ha_shims:"*}:\${_ha_path#*":$_ha_shims:"}"`,
-    `done`,
-    `_ha_path="\${_ha_path#:}"`,
-    `_ha_path="\${_ha_path%:}"`,
-    `export PATH="$_ha_shims\${_ha_path:+:$_ha_path}"`,
-    `unset _ha_shims _ha_path`,
-  ];
-}
-
-/**
- * Where the block goes. Shells read these in order and any of them may prepend
- * to PATH, so the block is needed at the end of each kind of session's last file.
- */
-function shellRcFiles(home: string): string[] {
-  // zsh: .zshenv for scripts, .zprofile for login shells, .zshrc for interactive.
-  const always = [".zshenv", ".zprofile", ".zshrc", ".bashrc"];
-  // Creating these would change which files bash and zsh read, so only extend them.
-  const ifPresent = [".zlogin", ".bash_profile", ".bash_login", ".profile"];
-  return [
-    ...always,
-    ...ifPresent.filter((name) => existsSync(join(home, name))),
-  ].map((name) => join(home, name));
-}
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/** Puts a command in the shims folder that runs one of our bundles with fixed first arguments. */
-function writeWrapper(shimsDir: string, platform: NodeJS.Platform, name: string, bundle: string, args = ""): void {
-  const run = `"${resolveDistBundlePaths().nodeExecPath}" "${bundle}"${args}`;
-  if (platform === "win32") {
-    writeFileSync(join(shimsDir, `${name}.cmd`), `@echo off\r\n${run} %*\r\n`, "utf8");
-    if (args) writeFileSync(join(shimsDir, `${name}.ps1`), `& ${run} @args\r\nexit $LASTEXITCODE\r\n`, "utf8");
-    return;
+function removeOldShims(change: Change, home: string, paths: HungryPaths): void {
+  const shims = oldShimsDir(paths);
+  for (const file of SHELL_FILES.map((name) => join(home, name))) {
+    if (!existsSync(file)) continue;
+    const before = readFileSync(file, "utf8");
+    const after = before.replace(SHELL_BLOCK, (block: string, at: number) => {
+      if (!block.includes(shims)) return block;
+      // A block in the middle leaves one line break between its neighbours.
+      return at > 0 ? "\n" : "";
+    });
+    if (after === before) continue;
+    // We created the files that hold nothing else. A link is the user's own.
+    const remove = after.trim() === "" && !lstatSync(file).isSymbolicLink();
+    change(`PATH block in ${file}`, () => (remove ? rmSync(file) : writeFileSync(file, after, "utf8")));
   }
-  const file = join(shimsDir, name);
-  writeFileSync(file, `#!/bin/sh\nexec ${run} "$@"\n`, "utf8");
-  chmodSync(file, 0o755);
+  removeIfPresent(change, shims);
 }
 
-function writeShimWrappers({ shimsDir }: HungryPaths, clis: HarnessId[], platform: NodeJS.Platform): void {
-  const { shimMjs, cliMjs } = resolveDistBundlePaths();
-  mkdirSync(shimsDir, { recursive: true });
-  for (const cli of clis) {
-    writeWrapper(shimsDir, platform, HARNESS_BINARY_NAMES[cli], shimMjs, ` --shim-cli ${cli} --`);
-  }
-  writeWrapper(shimsDir, platform, "hungry-agents", cliMjs);
-}
+export const oldShimsDir = (paths: HungryPaths) => join(paths.dataDir, "shims");
 
 const SKILL = "hungry-agents";
 /** What the skill used to be called; installing and uninstalling both clean these up. */
@@ -175,7 +133,6 @@ const systemctl = (...args: string[]) => runQuietly("systemctl", "--user", ...ar
 const plistPath = (home: string) => join(home, "Library", "LaunchAgents", "dev.hungry-agents.poller.plist");
 const systemdUnitDir = (home: string) => join(home, ".config", "systemd", "user");
 const SYSTEMD_SERVICE = "hungry-agents-poller.service";
-const fishFile = (home: string) => join(home, ".config", "fish", "conf.d", "hungry-agents.fish");
 
 function installLaunchdDaemon(home: string, logFile: string): string {
   const { nodeExecPath, cliMjs } = resolveDistBundlePaths();
@@ -237,41 +194,78 @@ WantedBy=default.target
   return dir;
 }
 
-/** Puts the shims first on PATH in every shell; returns the files that do it. */
-function putShimsOnPath(home: string, shimsDir: string): string[] {
-  const files = shellRcFiles(home);
-  for (const rc of files) {
-    const before = existsSync(rc) ? readFileSync(rc, "utf8") : "";
-    const after = upsertFencedBlock(before, shimsFirstLines(shimsDir));
-    if (after !== before) writeFileSync(rc, after, "utf8");
-  }
-  if (!existsSync(join(home, ".config", "fish"))) return files;
-  const fish = fishFile(home);
-  mkdirSync(dirname(fish), { recursive: true });
-  writeFileSync(fish, upsertFencedBlock("", [`fish_add_path --move --prepend "${shimsDir}"`]), "utf8");
-  return [...files, fish];
-}
-
-export function runInstall(paths: HungryPaths = resolveHungryPaths(), opts: InstallOptions = {}): InstallManifest {
-  const { platform = process.platform, homeDir: home = homedir(), clis = [...HARNESS_IDS] } = opts;
+export function runInstall(
+  paths: HungryPaths = resolveHungryPaths(),
+  opts: InstallOptions = {},
+): InstallManifest & { removed: string[] } {
+  const { platform = process.platform, homeDir: home = homedir() } = opts;
   writeEmptyConfigIfMissing(paths, false);
   new FsStateStore(paths);
   ensureHarnessPluginArtifacts(paths, { install: true });
-  writeShimWrappers(paths, clis, platform);
+  const removed: string[] = [];
+  removeOldShims((what, apply) => (apply(), removed.push(what)), home, paths);
   const manifest: InstallManifest = {
     installed_at: new Date().toISOString(),
     platform,
-    shims_dir: paths.shimsDir,
-    shimmed_clis: clis,
-    modified_rc_files:
-      opts.modifyPath !== false && platform !== "win32" ? putShimsOnPath(home, paths.shimsDir) : [],
     skill_symlink: opts.linkSkill === false ? null : installSkillLink(home),
     launchd_plist:
       opts.installDaemon && platform === "darwin" ? installLaunchdDaemon(home, paths.daemonLogFile) : null,
     systemd_unit_dir: opts.installDaemon && platform === "linux" ? installSystemdDaemon(home) : null,
   };
   writeJsonFile(paths.installManifestFile, manifest);
-  return manifest;
+  return { ...manifest, removed };
+}
+
+/** Takes keys out of a JSON file we share with the user; deletes it if nothing else is in it. */
+function editJson(change: Change, file: string, edit: (root: Record<string, unknown>) => void): void {
+  const root = readJsonObject(file);
+  const before = JSON.stringify(root);
+  edit(root);
+  if (JSON.stringify(root) === before) return;
+  const rest = Object.values(root).some((value) => Object.keys(Object(value)).length > 0 || Object(value) !== value);
+  change(`hungry-agents entries in ${file}`, () => (rest ? writeJsonFile(file, root) : rmSync(file)));
+}
+
+/** What launching a session leaves in the folders its harness reads. */
+function removeHarnessEntries(change: Change, paths: HungryPaths, accounts: AccountSpec[], home: string): void {
+  const profileDir = (a: AccountSpec) => a.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(a.id));
+
+  const agyHomes = accounts.filter((a) => a.cli === "agy").map((a) => a.env.HOME ?? home);
+  for (const HOME of new Set([home, ...agyHomes])) {
+    const mcpFile = resolveAgyMcpConfigPath({ HOME });
+    const managedFile = agyManagedPath(paths);
+    const shared = (readJsonObject(managedFile)[mcpFile] ?? []) as string[];
+    if (shared.length) {
+      change(`shared MCP servers in ${mcpFile} (${shared.join(", ")})`, () => syncAgyMcp({}, mcpFile, managedFile));
+    }
+    editJson(change, mcpFile, (root) => {
+      delete (root.mcpServers as Record<string, unknown> | undefined)?.["hungry-agents"];
+    });
+    editJson(change, resolveAgyHooksJsonPath({ HOME }), (root) => {
+      for (const name of OUR_AGY_HOOK_SETS) delete root[name];
+    });
+  }
+
+  for (const account of accounts.filter((a) => a.cli === "grok")) {
+    const grokHome = account.env.GROK_HOME ?? join(profileDir(account), "grok");
+    removeIfPresent(change, join(grokHome, "hooks", "hungry-agents.json"));
+    const config = join(grokHome, "config.toml");
+    const text = existsSync(config) ? readFileSync(config, "utf8") : "";
+    if (withoutGrokBlock(text) !== text) change(`shared MCP servers in ${config}`, () => syncGrokMcp({}, grokHome));
+  }
+  for (const account of accounts.filter((a) => a.cli === "opencode")) {
+    const configDir = account.env.OPENCODE_CONFIG_DIR ?? profileDir(account);
+    removeIfPresent(change, join(configDir, "plugins", "hungry-agents.js"));
+  }
+}
+
+/** On macOS Claude Code keeps each profile's sign-in in the Keychain, not in its folder. */
+function removeClaudeKeychainEntries(change: Change, { profilesDir }: HungryPaths): void {
+  if (process.platform !== "darwin" || !existsSync(profilesDir)) return;
+  for (const name of readdirSync(profilesDir).filter((dir) => dir.startsWith("claude__"))) {
+    const service = computeClaudeKeychainServiceName(join(profilesDir, name));
+    if (hasKeychainEntry(service)) change(`Keychain entry "${service}"`, () => deleteKeychainEntry(service));
+  }
 }
 
 export function runUninstall(
@@ -279,6 +273,7 @@ export function runUninstall(
   opts: {
     purgeState?: boolean;
     purgeProfiles?: boolean;
+    purgeConfig?: boolean;
     /** Report what would be removed without touching anything. */
     dryRun?: boolean;
     homeDir?: string;
@@ -286,50 +281,52 @@ export function runUninstall(
 ): { removed: string[]; preserved: string[] } {
   const home = opts.homeDir ?? homedir();
   const manifest = readJsonObject(paths.installManifestFile) as Partial<InstallManifest>;
+  const { accounts } = loadConfig(paths);
   const removed: string[] = [];
-  /** Every change goes through here, so a dry run cannot make one. */
-  const change = (what: string, apply: () => void) => {
+  const change: Change = (what, apply) => {
     if (!opts.dryRun) apply();
     removed.push(what);
   };
-  const removeIfPresent = (path: string, before: () => void = () => {}) => {
-    if (!existsSync(path)) return;
-    change(path, () => {
-      before();
-      rmSync(path, { recursive: true, force: true });
-    });
-  };
+  const remove = (path: string, before?: () => void) => removeIfPresent(change, path, before);
 
   const plist = manifest.launchd_plist ?? plistPath(home);
-  removeIfPresent(plist, () => launchctl("bootout", plist));
-  removeIfPresent(join(manifest.systemd_unit_dir ?? systemdUnitDir(home), SYSTEMD_SERVICE), () =>
+  remove(plist, () => launchctl("bootout", plist));
+  remove(join(manifest.systemd_unit_dir ?? systemdUnitDir(home), SYSTEMD_SERVICE), () =>
     systemctl("disable", "--now", SYSTEMD_SERVICE),
   );
-
-  for (const rc of new Set([...(manifest.modified_rc_files ?? []), ...shellRcFiles(home), fishFile(home)])) {
-    const before = existsSync(rc) ? readFileSync(rc, "utf8") : "";
-    const after = removeFencedBlock(before);
-    if (after === before) continue;
-    const isOurFile = rc.endsWith("hungry-agents.fish") && after.trim() === "";
-    change(`PATH block in ${rc}`, () => (isOurFile ? rmSync(rc, { force: true }) : writeFileSync(rc, after, "utf8")));
-  }
-
-  removeIfPresent(paths.shimsDir);
-  removeIfPresent(paths.pluginsDir);
+  removeOldShims(change, home, paths);
+  removeHarnessEntries(change, paths, accounts, home);
   for (const link of [
     manifest.skill_symlink ?? skillLinkPath(home, SKILL),
     ...LEGACY_SKILLS.map((name) => skillLinkPath(home, name)),
   ]) {
-    if (isSymlink(link)) change(link, () => unlinkSync(link));
+    if (isSymlink(link)) remove(link);
   }
-  removeIfPresent(paths.installManifestFile);
-  if (opts.purgeState) removeIfPresent(paths.stateDir);
-  if (opts.purgeProfiles) removeIfPresent(paths.profilesDir);
+  remove(paths.pluginsDir);
+  remove(join(paths.dataDir, "run.mjs"));
+  remove(paths.installManifestFile);
 
-  const preserved = [
+  if (opts.purgeState) remove(paths.stateDir);
+  if (opts.purgeProfiles) {
+    removeClaudeKeychainEntries(change, paths);
+    remove(paths.profilesDir);
+  }
+  const configFiles = [paths.configFile, sharedMcpPath(paths)];
+  if (opts.purgeConfig) configFiles.forEach((file) => remove(file));
+  if (!opts.dryRun) {
+    for (const dir of [paths.dataDir, paths.configDir]) {
+      try {
+        rmdirSync(dir);
+      } catch {
+        // Gone already, or it still holds something.
+      }
+    }
+  }
+
+  const kept = [
     ...(opts.purgeState ? [] : [paths.stateDir]),
     ...(opts.purgeProfiles ? [] : [paths.profilesDir]),
-    paths.configFile,
-  ].filter((path) => existsSync(path));
-  return { removed, preserved };
+    ...(opts.purgeConfig ? [] : configFiles),
+  ];
+  return { removed, preserved: kept.filter((path) => existsSync(path)) };
 }

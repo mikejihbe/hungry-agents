@@ -5,12 +5,12 @@ import { describe, it } from "node:test";
 import { createEmptyConfig } from "../src/config/schema.js";
 import { writeExplicitHandoff } from "../src/handoff/fallback.js";
 import type { HookHarness } from "../src/hooks/adapters.js";
-import { evaluateHookEvent } from "../src/scheduler/fuse-engine.js";
-import { computeWindowThresholds, wrapUpShellObjection } from "../src/scheduler/fuse-policy.js";
+import { evaluateHookEvent } from "../src/scheduler/rollover-engine.js";
+import { computeWindowThresholds, wrapUpShellObjection } from "../src/scheduler/rollover-policy.js";
 import type { WindowEvaluation } from "../src/types.js";
 import { sandbox } from "./helpers.js";
 
-describe("Three-Stage Fuse, Per-Lease Handoff Isolation, & Cross-Harness Hooks", () => {
+describe("Three-Stage Rollover, Per-Lease Handoff Isolation, & Cross-Harness Hooks", () => {
   it("isolates concurrent handoffs per lease in the exact same worktree without git dirtiness", () => {
     const { store, lease, tmp } = sandbox();
     const repo = join(tmp, "shared-repo");
@@ -64,7 +64,7 @@ describe("Three-Stage Fuse, Per-Lease Handoff Isolation, & Cross-Harness Hooks",
     assert.equal(wrapUpShellObjection("git commit --no-verify -m x", true), null);
   });
 
-  it("blocks tools past the fuse, counts down grace, and tells each harness in its own way", () => {
+  it("blocks tools past the limit, counts down grace, and tells each harness in its own way", () => {
     const s = sandbox();
     s.account("claude:work", { included_only: true });
     s.save();
@@ -112,7 +112,7 @@ describe("Three-Stage Fuse, Per-Lease Handoff Isolation, & Cross-Harness Hooks",
     assert.equal(s.hook("agy", "PreToolUse", lease.lease_id, agyShell).stdout, "");
     s.quota("claude:work", { "5h": [0.1, 3], "7d": [0.2, 80] });
     const spent = before({ toolName: "Bash", category: "shell", shellCommand: "git status" });
-    assert.deepEqual([spent.allow, spent.leaseState], [false, "FUSED"]);
+    assert.deepEqual([spent.allow, spent.leaseState], [false, "ROLLING_OVER"]);
   });
 
   it("warns when any window is near its limit, not only the last", () => {
@@ -121,7 +121,7 @@ describe("Three-Stage Fuse, Per-Lease Handoff Isolation, & Cross-Harness Hooks",
       [near("5h", 0.87), near("7d", 0.1)] as WindowEvaluation[],
       createEmptyConfig().defaults,
     );
-    assert.deepEqual([verdict.triggeredWarn, verdict.triggeredFuse], [true, false]);
+    assert.deepEqual([verdict.triggeredWarn, verdict.triggeredRollover], [true, false]);
   });
 
   it("refuses the tool when the hook itself fails, and lets every other event pass", () => {

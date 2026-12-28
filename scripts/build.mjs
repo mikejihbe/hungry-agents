@@ -16,7 +16,7 @@ const shared = {
 
 const programs = {
   cli: "src/cli/main.ts",
-  shim: "src/shims/shim-entry.ts",
+  session: "src/launch/session-entry.ts",
   hook: "src/hooks/hook-entry.ts",
   mcp: "src/mcp/mcp-entry.ts",
   "mcp-probe": "src/smoke/mcp-probe.ts",

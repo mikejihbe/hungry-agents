@@ -1,11 +1,10 @@
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 export interface HungryPaths {
   configDir: string;
   configFile: string;
   dataDir: string;
-  shimsDir: string;
   profilesDir: string;
   pluginsDir: string;
   stateDir: string;
@@ -66,7 +65,6 @@ export function resolveHungryPaths(
     configDir,
     configFile,
     dataDir,
-    shimsDir: join(dataDir, "shims"),
     profilesDir: join(dataDir, "profiles"),
     pluginsDir: join(dataDir, "plugins"),
     stateDir,
@@ -79,14 +77,4 @@ export function resolveHungryPaths(
     installManifestFile: join(stateDir, "install-manifest.json"),
     daemonLogFile: join(stateDir, "poller.log"),
   };
-}
-
-export function normalizePathForComparison(
-  p: string,
-  platform: NodeJS.Platform = process.platform,
-): string {
-  const resolved = isAbsolute(p) ? resolve(p) : p;
-  return platform === "win32" || platform === "darwin"
-    ? resolved.toLowerCase()
-    : resolved;
 }

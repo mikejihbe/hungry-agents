@@ -60,12 +60,10 @@ test("logout --purge --dry-run keeps the account and its sign-in", () => {
 test("uninstall --dry-run removes nothing", () => {
   const s = sandbox();
   assert.equal(s.cli("install").status, 0);
-  const rc = join(s.tmp, ".zshenv");
-  const before = readFileSync(rc, "utf8");
-  const res = s.cli("uninstall", "--purge-state", "--purge-profiles", "--dry-run");
+  const res = s.cli("uninstall", "--purge", "--dry-run");
   assert.equal(res.status, 0, res.stderr);
-  assert.match(res.stdout, /Would remove:[\s\S]*shims/);
-  assert.equal(readFileSync(rc, "utf8"), before);
+  assert.match(res.stdout, /Would remove:[\s\S]*plugins/);
   assert.ok(existsSync(s.paths.stateDir));
-  assert.ok(existsSync(join(s.paths.shimsDir, "claude")));
+  assert.ok(existsSync(s.paths.pluginsDir));
+  assert.ok(existsSync(s.paths.configFile));
 });

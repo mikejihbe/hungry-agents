@@ -12,21 +12,14 @@ Needs Node.js 22 or newer.
 
 ```bash
 npm install -g hungry-agents
-hungry-agents install      # wraps claude, grok, agy, opencode and cursor-agent; edits your shell startup files
+hungry-agents install      # hooks and the agent skill; also removes the shims older versions put on your PATH
 hungry-agents doctor       # checks the setup
 
 # from a checkout instead of npm
 npm run install-global
 ```
 
-Commands for accounts you haven't added go straight to the real CLI.
-
-To leave your shell alone, and start sessions with `hungry-agents open`:
-
-```bash
-HUNGRY_AGENTS_SKIP_POSTINSTALL=1 npm install -g hungry-agents
-hungry-agents install --no-modify-path
-```
+Your own `claude`, `grok`, `agy` and `opencode` commands stay as they are.
 
 ## Add your accounts
 
@@ -51,11 +44,10 @@ A permission flag you pass after `--` only applies to that CLI. If the session m
 
 ## Run sessions
 
-Keep typing `claude`, `grok`, `agy` or `opencode`. To let Hungry Agents choose the CLI too:
-
 ```bash
 hungry-agents open                          # best account, any CLI
 hungry-agents open --cli claude --tier high
+hungry-agents open --cli claude -- --resume   # anything after -- goes to the CLI
 hungry-agents dispatch --tier medium --prompt "Add retry backoff and run the tests"   # unattended
 hungry-agents pick --tier medium --json     # just tell me which account
 ```
@@ -147,8 +139,8 @@ Servers follow your work and personal tags. Running sessions need a restart to s
 ## Change the limits
 
 ```bash
-hungry-agents config set warn-at 85%    # when the agent is told to wrap up
-hungry-agents config set fuse-at 90%    # when the session rolls over
+hungry-agents config set warn-at 85%        # when the agent is told to wrap up
+hungry-agents config set rollover-at 90%    # when the session rolls over
 hungry-agents account set claude:work --hard-limit 80% --concurrency 3
 hungry-agents account window grok:work 7d --duration 168h --pacing corridor --target 90%
 hungry-agents set-quota grok:work 7d 40%   # Grok Build doesn't report usage, so record it by hand
@@ -178,9 +170,10 @@ Hungry Agents is for moving one task between different CLIs as quota runs out, a
 ## Uninstall
 
 ```bash
-hungry-agents uninstall --dry-run                          # list what would go
-hungry-agents uninstall                                    # keeps your sign-ins
-hungry-agents uninstall --purge-state --purge-profiles     # removes them too
+hungry-agents uninstall --dry-run    # list what would go
+hungry-agents uninstall              # keeps your config, sign-ins and history
+hungry-agents uninstall --purge      # removes those too
+npm uninstall -g hungry-agents
 ```
 
 For pacing, file locations and what carries over from your own setup, see [how it works](docs/HOW-IT-WORKS.md).

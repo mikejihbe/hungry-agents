@@ -4,12 +4,12 @@ import { join, resolve } from "node:path";
 import { describe, it, mock } from "node:test";
 import { probeAndRecordAccounts } from "../src/collectors/index.js";
 import { computeRateLimitCooldownMs, parseRetryAfterMs } from "../src/collectors/rate-limit.js";
-import { evaluateHookEvent } from "../src/scheduler/fuse-engine.js";
+import { evaluateHookEvent } from "../src/scheduler/rollover-engine.js";
 import { accountNeedsRoutingProbeRefresh, probeInBackgroundIfStale } from "../src/scheduler/probe-refresh.js";
 import { detectHarnessQuotaExhaustion, parseQuotaResetFromText } from "../src/scheduler/quota-signal.js";
 import { isRotationDue, moveLease } from "../src/session/rotation.js";
-import { ensureHarnessPluginArtifacts } from "../src/shims/harness-artifacts.js";
-import { ensureGrokProfileHooks } from "../src/shims/profile-setup.js";
+import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
+import { ensureGrokProfileHooks } from "../src/launch/profile-setup.js";
 import { HOUR, sandbox, writeJsonLines } from "./helpers.js";
 
 const MINUTE = 60_000;
@@ -218,7 +218,7 @@ describe("Harness over-quota detection & quota state updates across claude, grok
     }
   });
 
-  it("updates stored quota to 100%, fuses lease for rotation, and blocks paid-overage routing across all 4 harnesses", () => {
+  it("updates stored quota to 100%, marks the lease for rollover, and blocks paid-overage routing across all 4 harnesses", () => {
     const s = sandbox();
     s.account("claude:personal", { max_overage_usd: 200 });
     s.account("grok:work");
@@ -249,9 +249,9 @@ describe("Harness over-quota detection & quota state updates across claude, grok
       assert.equal(res.status, 0, res.stderr);
       if (lease.cli === "agy") assert.deepEqual(JSON.parse(res.stdout), {});
       assert.equal(s.store.getWindowQuote(accountId, windowId)?.utilization, 1, accountId);
-      const fused = s.store.getLease(lease.lease_id)!;
-      assert.equal(fused.state, "FUSED", accountId);
-      assert.equal(isRotationDue(fused, Date.now() + 4_000, "/nonexistent"), true, accountId);
+      const spent = s.store.getLease(lease.lease_id)!;
+      assert.equal(spent.state, "ROLLING_OVER", accountId);
+      assert.equal(isRotationDue(spent, Date.now() + 4_000, "/nonexistent"), true, accountId);
     }
 
     // The message named the 7-day limit, so the 5h window is left alone.

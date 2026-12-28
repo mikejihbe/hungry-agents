@@ -16,8 +16,8 @@ interface ClosedSession {
   detail: string;
 }
 
-/** True when `pid` is still one of our shim processes, not a recycled id. */
-function isShimProcess(lease: LeaseRecord): boolean {
+/** True when `pid` is still one of our session processes, not a recycled id. */
+function isSessionProcess(lease: LeaseRecord): boolean {
   if (lease.host !== hostname()) return false;
   try {
     process.kill(lease.pid, 0);
@@ -27,14 +27,14 @@ function isShimProcess(lease: LeaseRecord): boolean {
       ["-p", String(lease.pid), "-o", "command="],
       { encoding: "utf8" },
     );
-    return command.includes("shim.mjs") || command.startsWith("ha:");
+    return command.includes("session.mjs") || command.startsWith("ha:");
   } catch {
     return false;
   }
 }
 
 function isRunning(lease: LeaseRecord): boolean {
-  return lease.state !== "EXITED" && isShimProcess(lease);
+  return lease.state !== "EXITED" && isSessionProcess(lease);
 }
 
 async function closeOne(
@@ -62,12 +62,12 @@ async function closeOne(
     } catch {
       // exited between the check and the signal
     }
-    for (let i = 0; i < 50 && isShimProcess(lease); i++) {
+    for (let i = 0; i < 50 && isSessionProcess(lease); i++) {
       await delay(100);
     }
   }
 
-  const stopped = !isShimProcess(lease);
+  const stopped = !isSessionProcess(lease);
   if (stopped) {
     store.updateLease(lease.lease_id, (l) => {
       if (l.state === "EXITED") return;

@@ -1,4 +1,4 @@
-import type { HookVerdict, NormalizedHookInput } from "../scheduler/fuse-types.js";
+import type { HookVerdict, NormalizedHookInput } from "../scheduler/rollover-types.js";
 
 export type HookHarness = "claude" | "grok" | "agy" | "opencode";
 
@@ -8,7 +8,7 @@ export interface HookIoResult {
   stderr: string;
 }
 
-const DEFAULT_BLOCK_REASON = "Blocked by hungry-agents quota fuse";
+const DEFAULT_BLOCK_REASON = "Blocked by hungry-agents: out of quota";
 const SILENT: HookIoResult = { exitCode: 0, stdout: "", stderr: "" };
 
 function reply(payload: unknown): HookIoResult {
@@ -90,7 +90,7 @@ export function renderHookError(
 ): HookIoResult {
   const msg = err instanceof Error ? err.message : String(err);
   const stderr = `[hungry-agents] hook error: ${msg}\n`;
-  const reason = `[hungry-agents] Quota fuse error: ${msg}`;
+  const reason = `[hungry-agents] Quota check failed: ${msg}`;
   const blocked = isPreTool(explicitEvent);
   switch (harness) {
     case "opencode":
@@ -104,7 +104,7 @@ export function renderHookError(
         ? {
             ...SILENT,
             exitCode: 2,
-            stderr: `${stderr}[hungry-agents] Quota fuse unavailable; blocking tool to avoid unbounded spend.\n`,
+            stderr: `${stderr}[hungry-agents] Quota check unavailable; blocking tool to avoid unbounded spend.\n`,
           }
         : { ...SILENT, stderr };
   }

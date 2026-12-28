@@ -69,7 +69,7 @@ function linkOpenCodePlugin(stubPath: string, pluginPath: string): void {
 }
 
 /**
- * Writes the hungry-agents fuse hooks into a Grok profile's `GROK_HOME`.
+ * Writes our hooks into a Grok profile's `GROK_HOME`.
  *
  * The unified Grok Build CLI (2.x) discovers Claude-format `hooks.json`
  * files under `$GROK_HOME/hooks/` but no longer honors `CLAUDE_CONFIG_DIR`,
@@ -263,7 +263,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
   // cursor-agent encodes effort in the model id (e.g. `claude-opus-5-thinking-high`);
   // it has no separate --effort flag. Isolated (named) accounts carry their
   // file-store sign-in via account.env (AGENT_CLI_CREDENTIAL_STORE=file plus a
-  // redirected home/config dir — see shims/cursor-isolation.ts); unnamed
+  // redirected home/config dir — see cursor-isolation.ts); unnamed
   // accounts share the machine-wide keychain sign-in.
   cursor(launch) {
     injectDefault(launch, "--model", launch.modelSpec.model, "-m");

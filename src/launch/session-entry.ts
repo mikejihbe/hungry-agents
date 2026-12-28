@@ -1,11 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { basename } from "node:path";
 import { loadConfig } from "../config/schema.js";
 import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
-import { captureNativeAdd, isMcpAdd } from "../mcp/capture.js";
 import { ATTACH_CHILD_ENV, attachChildSession } from "../orchestration/attach.js";
-import { type HungryPaths, resolveHungryPaths } from "../paths.js";
+import { resolveHungryPaths } from "../paths.js";
 import { describeCandidates, waitForAccount } from "../scheduler/recovery.js";
 import { routeWorkForTier } from "../session/routed-launcher.js";
 import {
@@ -36,10 +34,9 @@ import {
   type HungryConfig,
   type LeaseRecord,
   type ModelTierSpec,
-  resolveHarnessIdForBinaryName,
 } from "../types.js";
 import { prepareSessionLaunchConfig } from "./profile-setup.js";
-import { buildPathWithoutShims, resolveUpstreamBinary } from "./resolve-binary.js";
+import { findBinary } from "./find-binary.js";
 
 const WATCH_MS = 1_000;
 const KILL_AFTER_MS = 5_000;
@@ -55,45 +52,13 @@ function restoreTerminal(): void {
   spawnSync("stty", ["sane"], { stdio: ["inherit", "ignore", "ignore"] });
 }
 
-/** First arguments that manage the CLI itself instead of starting an agent session. */
-const ADMIN_SUBCOMMANDS = new Set([
-  "-v", "version", "help", "login", "logout", "auth", "mcp", "plugin", "plugins", "usage", "doctor",
-  "update", "upgrade", "install", "completions", "inspect", "models", "agents", "sessions",
-  "conversations", "leader", "du", "disk-usage", "purge", "setup-token",
-  // cursor-agent
-  "status", "whoami", "ls", "team", "about", "create-chat", "generate-rule", "rule", "bedrock",
-  "worker", "install-shell-integration", "uninstall-shell-integration",
-]);
-
-function startsSession(argv: string[]): boolean {
-  return !ADMIN_SUBCOMMANDS.has(argv[0] ?? "") && !argv.some((a) => ["--help", "-h", "--version"].includes(a));
-}
-
-/** Which CLI this shim stands in for: `--shim-cli <id> --`, or the name it was run as. */
-function detectInvokedCli(argv: string[]): { cli: HarnessId; forwardedArgs: string[] } {
-  if (argv[0] === "--shim-cli" && argv[1]) {
-    const cli = argv[1] as HarnessId;
-    if (!HARNESS_IDS.includes(cli)) throw new Error(`Unsupported shim CLI "${cli}"`);
-    return { cli, forwardedArgs: argv.slice(argv[2] === "--" ? 3 : 2) };
+/** What the launcher runs us with: `--cli <id> -- <the CLI's own arguments>`. */
+function parseArgv([flag, id, dashes, ...userArgs]: string[]): { cli: HarnessId; userArgs: string[] } {
+  const cli = HARNESS_IDS.find((known) => known === id);
+  if (flag !== "--cli" || !cli || dashes !== "--") {
+    throw new Error(`Usage: session.mjs --cli <${HARNESS_IDS.join("|")}> -- [args]. Run "hungry-agents open" instead`);
   }
-  const invokedName = basename(process.argv[1] ?? "")
-    .replace(/\.(cmd|ps1|exe|mjs|js)$/i, "")
-    .toLowerCase();
-  const cli = HARNESS_IDS.find((id) => id === invokedName) ?? resolveHarnessIdForBinaryName(invokedName);
-  if (cli) return { cli, forwardedArgs: argv };
-  throw new Error(
-    `Cannot infer target CLI from argv0 "${invokedName}". Pass --shim-cli <${HARNESS_IDS.join("|")}>.`,
-  );
-}
-
-/** Runs the real CLI as if we were not here. */
-function passThrough(binary: string, args: string[], env: NodeJS.ProcessEnv, paths: HungryPaths): void {
-  spawn(binary, args, { stdio: "inherit", env }).on("exit", async (code) => {
-    if (code === 0 && isMcpAdd(args)) {
-      process.stderr.write(`${await captureNativeAdd(paths, args)}\n`);
-    }
-    process.exit(code ?? 0);
-  });
+  return { cli, userArgs };
 }
 
 interface Placement {
@@ -175,38 +140,17 @@ function openLease(
   return lease;
 }
 
-async function runShim(): Promise<void> {
-  const depth = Number(process.env.HUNGRY_AGENTS_SHIM_DEPTH ?? "0");
-  if (depth >= 2) {
-    log("Fatal: recursive shim loop detected (HUNGRY_AGENTS_SHIM_DEPTH >= 2).");
-    process.exit(1);
-  }
-  const { cli, forwardedArgs } = detectInvokedCli(process.argv.slice(2));
+async function runSession(): Promise<void> {
+  const { cli, userArgs } = parseArgv(process.argv.slice(2));
   process.title = `ha:${cli}`;
   const paths = resolveHungryPaths();
-  const upstreamBinary = (id: HarnessId) => resolveUpstreamBinary(HARNESS_BINARY_NAMES[id], paths.shimsDir);
-  const realBinary = upstreamBinary(cli);
+  const realBinary = findBinary(HARNESS_BINARY_NAMES[cli]);
   if (!realBinary) {
-    log(`Upstream binary "${HARNESS_BINARY_NAMES[cli]}" not found on PATH (excluding ${paths.shimsDir}).`);
+    log(`"${HARNESS_BINARY_NAMES[cli]}" not found on PATH. Install it, or pick another CLI with --cli.`);
     process.exit(127);
   }
-  const sessionEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    HUNGRY_AGENTS_SHIM_DEPTH: String(depth + 1),
-    PATH: buildPathWithoutShims(paths.shimsDir, process.env.PATH ?? ""),
-  };
-
+  const sessionEnv: NodeJS.ProcessEnv = { ...process.env };
   const config = loadConfig(paths);
-  if (!config.accounts.some((a) => a.enabled && a.cli === cli)) {
-    // Nobody registered this CLI, so its sessions are not ours to manage.
-    delete sessionEnv.HUNGRY_AGENTS_ACCOUNT_ID;
-    delete sessionEnv.HUNGRY_AGENTS_LEASE_ID;
-    delete sessionEnv.HUNGRY_AGENTS_HANDOFF_FILE;
-    delete sessionEnv.HUNGRY_AGENTS_TIER;
-    return passThrough(realBinary, forwardedArgs, sessionEnv, paths);
-  }
-  if (!startsSession(forwardedArgs)) return passThrough(realBinary, forwardedArgs, sessionEnv, paths);
-
   const store = new FsStateStore(paths);
   const graceCalls = config.defaults.wrap_up_grace_calls;
   const tier =
@@ -289,11 +233,11 @@ async function runShim(): Promise<void> {
   };
 
   // `open --cli` or `agy` picks where to start; a later move may go anywhere.
-  const task = readSessionTask(cli, forwardedArgs);
+  const task = readSessionTask(cli, userArgs);
   const maxMoves = Number(process.env.HUNGRY_AGENTS_MAX_ROLLOVERS ?? Infinity);
   delete sessionEnv.HUNGRY_AGENTS_MAX_ROLLOVERS;
   let binary = realBinary;
-  let argv = forwardedArgs;
+  let argv = userArgs;
 
   for (let moves = 0; ; moves++) {
     const { code, stopped } = await runHarness(binary, argv, task.headless);
@@ -333,7 +277,7 @@ async function runShim(): Promise<void> {
       requested && !spent
         ? pickRequestedMove((await route()).candidates, left, heldAccounts(left))
         : (await waitForQuota()).candidate;
-    const nextBinary = candidate && upstreamBinary(candidate.cli);
+    const nextBinary = candidate && findBinary(HARNESS_BINARY_NAMES[candidate.cli]);
     if (!nextBinary) {
       log(`Cannot move this session; the handoff is at ${handoffPath}. Run "hungry-agents status" to see why.`);
       return finish(EXIT_QUOTA_ROLLOVER);
@@ -355,7 +299,7 @@ async function runShim(): Promise<void> {
   }
 }
 
-runShim().catch((err) => {
-  log(`Shim error: ${err instanceof Error ? err.message : String(err)}`);
+runSession().catch((err) => {
+  log(`Session error: ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
 });

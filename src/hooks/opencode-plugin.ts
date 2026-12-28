@@ -72,7 +72,7 @@ async function runHook(event: string, payload: unknown): Promise<HookReply> {
   } catch (err) {
     // Same stance as the other harnesses: no verdict before a tool means no tool.
     return event === "PreToolUse"
-      ? { allow: false, reason: `[hungry-agents] Quota fuse error: ${err}` }
+      ? { allow: false, reason: `[hungry-agents] Quota check failed: ${err}` }
       : { allow: true };
   }
 }
@@ -111,7 +111,7 @@ async function setup(ctx: OpenCodeContext): Promise<void> {
     });
     if (reply.notice) notices.push(reply.notice);
     if (!reply.allow) {
-      throw new Error(reply.reason ?? "Blocked by hungry-agents quota fuse");
+      throw new Error(reply.reason ?? "Blocked by hungry-agents: out of quota");
     }
   };
   await ctx.tool.hook("execute.before", toolHook("PreToolUse"));
@@ -142,7 +142,7 @@ async function setup(ctx: OpenCodeContext): Promise<void> {
       | null;
     const sessionError =
       snap?.error ?? snap?.data?.error ?? snap?.status?.error;
-    // Tells the shim the turn is over, so a spent session can move.
+    // Tells the session process the turn is over, so a spent session can move.
     const stop = await runHook("Stop", {
       sessionID,
       cwd: process.cwd(),

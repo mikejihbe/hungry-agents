@@ -191,9 +191,9 @@ function buildDefaultModelsForCli(
   );
 }
 
-/** Accounts that may not overflow stop at the fuse; the rest may run slightly past it. */
-function defaultHardLimit(includedOnly: boolean, { fuse_watermark: fuse }: DefaultsConfig): number {
-  return includedOnly ? fuse : Math.min(0.92, fuse + 0.02);
+/** Accounts that may not overflow stop at the rollover limit; the rest may run slightly past it. */
+function defaultHardLimit(includedOnly: boolean, { rollover_watermark: rollover }: DefaultsConfig): number {
+  return includedOnly ? rollover : Math.min(0.92, rollover + 0.02);
 }
 
 export function buildDefaultAccountSpec(params: {
@@ -260,14 +260,14 @@ export function applyAutoDiscoveryToAccount(params: {
     probeResult.extra_usage_enabled === true &&
     !account.included_only
   ) {
-    const fuse = defaults.fuse_watermark;
+    const rollover = defaults.rollover_watermark;
     account.included_only = true;
     for (const w of account.windows) {
-      if (w.hard_limit > fuse) Object.assign(w, { hard_limit: fuse, target: Math.min(w.target, fuse) });
+      if (w.hard_limit > rollover) Object.assign(w, { hard_limit: rollover, target: Math.min(w.target, rollover) });
     }
     changed = true;
     notes.push(
-      `detected extra_usage=enabled -> auto-enabled included_only=true (hard_limit=${Math.round(fuse * 100)}%)`,
+      `detected extra_usage=enabled -> auto-enabled included_only=true (hard_limit=${Math.round(rollover * 100)}%)`,
     );
   }
   if (!defaults.auto_discover_windows || !probeResult.discovered_windows?.length) return { changed, notes };

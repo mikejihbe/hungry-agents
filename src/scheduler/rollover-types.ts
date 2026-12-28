@@ -48,7 +48,7 @@ export interface HookVerdict {
 export interface ThresholdVerdict {
   maxUtil: number;
   triggeredHardAbort: boolean;
-  triggeredFuse: boolean;
+  triggeredRollover: boolean;
   triggeredWarn: boolean;
   summary: string;
 }

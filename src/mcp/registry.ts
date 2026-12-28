@@ -11,7 +11,7 @@ import { loadConfig } from "../config/schema.js";
 import type { HungryPaths } from "../paths.js";
 import { resolveProjectScope } from "../project/resolve.js";
 import { normalizeTagArray } from "../project/scope.js";
-import { resolveDistBundlePaths } from "../shims/harness-artifacts.js";
+import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import { SharedOAuth } from "./oauth.js";
 import { loadSharedMcp, saveSharedMcp, SharedMcpServer, SharedMcpServers } from "./shared.js";
 

@@ -4,7 +4,7 @@ import { buildHeadlessArgs, buildInteractiveArgs } from "../harness/argv.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { describeCandidates, waitForAccount } from "../scheduler/recovery.js";
 import { buildImportSeedPrompt } from "../session/import-context.js";
-import { routeWorkForTier, runShimSessionSync } from "../session/routed-launcher.js";
+import { routeWorkForTier, runSessionSync } from "../session/routed-launcher.js";
 import { EXIT_QUOTA_ROLLOVER } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { CapabilityTier, HarnessId } from "../types.js";
@@ -103,8 +103,8 @@ export async function runDispatch(
     cliArgs.unshift("--model", model, ...(effort ? ["--effort", effort] : []));
   }
 
-  // The shim moves the session between accounts itself.
-  const { status, leaseId } = runShimSessionSync({
+  // The session moves between accounts by itself.
+  const { status, leaseId } = runSessionSync({
     cli: candidate.cli,
     accountId: candidate.account_id,
     tier,

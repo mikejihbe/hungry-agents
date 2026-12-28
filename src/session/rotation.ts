@@ -26,7 +26,7 @@ const IDLE_MS = 5 * 60_000;
 const LEFT_ACCOUNT_HOLD_MS = 15 * 60_000;
 
 export function isQuotaSpent(lease: LeaseRecord): boolean {
-  return lease.state === "WRAPPING_UP" || lease.state === "FUSED";
+  return lease.state === "WRAPPING_UP" || lease.state === "ROLLING_OVER";
 }
 
 /**

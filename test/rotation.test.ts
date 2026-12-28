@@ -32,10 +32,10 @@ const ASK_TO_MOVE = `execFileSync(process.execPath, [${JSON.stringify(resolve("d
   "handoff", "--move", "--summary", "half done"]);`;
 
 /**
- * Runs agy through the shim. This agy runs `beforeStop`, ends its turn through
+ * Runs agy in a session. This agy runs `beforeStop`, ends its turn through
  * the real Stop hook and then sits there like an idle TUI; claude records its argv.
  */
-function runShim(
+function runAgy(
   t: ReturnType<typeof workspace>,
   prompt: string,
   env: NodeJS.ProcessEnv = {},
@@ -60,7 +60,7 @@ require("node:fs").writeFileSync(${ran("claude")},
   JSON.stringify({ lease: process.env.HUNGRY_AGENTS_LEASE_ID, argv: process.argv.slice(2) }));
 `,
   );
-  const res = t.run("shim", ["--shim-cli", "agy", "--", "-i", prompt], { env });
+  const res = t.run("session", ["--cli", "agy", "--", "-i", prompt], { env });
   assert.equal(res.status, 0, res.stderr);
   return {
     leaseId: readFileSync(join(t.tmp, "agy-ran"), "utf8"),
@@ -71,7 +71,7 @@ require("node:fs").writeFileSync(${ran("claude")},
 describe("a session that runs out of quota", () => {
   it("is stopped and carried on by another account, with no terminal backend", () => {
     const t = workspace();
-    const { leaseId, next } = runShim(t, "fix the bug");
+    const { leaseId, next } = runAgy(t, "fix the bug");
     assert.equal(next.lease, leaseId);
     assert.match(next.argv.at(-1)!, /## Original task\n\nfix the bug[\s\S]*## Handoff/);
     const lease = t.store.getLease(leaseId)!;
@@ -80,7 +80,7 @@ describe("a session that runs out of quota", () => {
 
   it("moves before that when the agent runs handoff --move", () => {
     const t = workspace();
-    const { leaseId, next } = runShim(t, "fix the bug", {}, ASK_TO_MOVE);
+    const { leaseId, next } = runAgy(t, "fix the bug", {}, ASK_TO_MOVE);
     assert.equal(next.lease, leaseId);
     assert.match(next.argv.at(-1)!, /handed off before its account reached the limit[\s\S]*half done/);
     assert.equal(t.store.getLease(leaseId)!.move_requested, undefined);
@@ -89,7 +89,7 @@ describe("a session that runs out of quota", () => {
   it("tells a parent, and keeps the id its reports and close_child use", () => {
     const t = workspace();
     const parent = t.lease("claude:default").lease_id;
-    const { leaseId } = runShim(t, "do the subtask", {
+    const { leaseId } = runAgy(t, "do the subtask", {
       HUNGRY_AGENTS_PARENT_LEASE_ID: parent,
       HUNGRY_AGENTS_ATTACH_CHILD: "1",
     });

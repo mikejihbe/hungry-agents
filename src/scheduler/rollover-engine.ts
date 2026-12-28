@@ -13,8 +13,8 @@ import {
   computeWindowThresholds,
   decidePreToolUseVerdict,
   resolveLeaseStateTransition,
-} from "./fuse-policy.js";
-import type { HookVerdict, NormalizedHookInput } from "./fuse-types.js";
+} from "./rollover-policy.js";
+import type { HookVerdict, NormalizedHookInput } from "./rollover-types.js";
 import { detectHarnessQuotaExhaustion } from "./quota-signal.js";
 
 /** Records what a hook event says about quota use, and decides whether the session goes on. */
@@ -67,16 +67,16 @@ export function evaluateHookEvent(
         now_ms: nowMs,
       });
     }
-    setLeaseState("FUSED", 0);
+    setLeaseState("ROLLING_OVER", 0);
     return {
       allow: false,
-      leaseState: "FUSED",
+      leaseState: "ROLLING_OVER",
       graceRemaining: 0,
       maxUtilization: 1,
       systemNotice: buildPostHookNotice({
         accountId: account.id,
         handoffTarget,
-        transition: { nextState: "FUSED", graceRemaining: 0 },
+        transition: { nextState: "ROLLING_OVER", graceRemaining: 0 },
         summary: exhausted.summary,
       }),
     };
@@ -124,7 +124,7 @@ export function evaluateHookEvent(
           thresholds,
         })
       : {
-          allow: transition.nextState !== "FUSED",
+          allow: transition.nextState !== "ROLLING_OVER",
           leaseState: transition.nextState,
           graceRemaining: transition.graceRemaining,
           maxUtilization: thresholds.maxUtil,

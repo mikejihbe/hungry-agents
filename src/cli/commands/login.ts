@@ -12,9 +12,9 @@ import {
 import { detectOpenCodeEndpoint, stripTrailingV1 } from "../../config/opencode-endpoint.js";
 import { saveConfig } from "../../config/schema.js";
 import { type HungryPaths, toSafeFileSlug } from "../../paths.js";
-import { type CursorIsolationPlan, ensureCursorIsolatedHome, planCursorIsolation } from "../../shims/cursor-isolation.js";
-import { ensureGrokProfileHooks, ensureOpenCodeProviderConfig } from "../../shims/profile-setup.js";
-import { resolveUpstreamBinary } from "../../shims/resolve-binary.js";
+import { type CursorIsolationPlan, ensureCursorIsolatedHome, planCursorIsolation } from "../../launch/cursor-isolation.js";
+import { ensureGrokProfileHooks, ensureOpenCodeProviderConfig } from "../../launch/profile-setup.js";
+import { findBinary } from "../../launch/find-binary.js";
 import {
   type AccountSpec,
   CAPABILITY_TIERS,
@@ -50,7 +50,7 @@ const LOGIN_OPTIONS = {
   "api-key": option("<key>", "Endpoint key (opencode)"),
   model: option("<id>", "Default model"),
   "register-only": flag("Save the account without signing in"),
-  "no-install": flag("Do not install shims on first use"),
+  "no-install": flag("Do not link the skill on first use"),
   ...JSON_FLAG,
 };
 type LoginValues = OptionValues<typeof LOGIN_OPTIONS>;
@@ -158,11 +158,10 @@ function isCursorSignedIn(binary: string, env: NodeJS.ProcessEnv = process.env):
 async function signIn(
   account: AccountSpec,
   profileDir: string,
-  paths: HungryPaths,
   isolation: CursorIsolationPlan | null,
 ): Promise<void> {
   const { cli, id } = account;
-  const binary = resolveUpstreamBinary(HARNESS_BINARY_NAMES[cli], paths.shimsDir);
+  const binary = findBinary(HARNESS_BINARY_NAMES[cli]);
   if (!binary) {
     throw new Error(
       `Upstream binary "${HARNESS_BINARY_NAMES[cli]}" not found on PATH ` +
@@ -214,12 +213,12 @@ async function signIn(
   }
 }
 
-/** Shims go in on first use. An isolated setup must not reach into the real home. */
+/** For installs where npm skipped our postinstall script. An isolated setup must not reach into the real home. */
 function installOnFirstUse(paths: HungryPaths): void {
-  if (existsSync(paths.shimsDir)) return;
+  if (existsSync(paths.installManifestFile)) return;
   const { HUNGRY_AGENTS_CONFIG_DIR, HUNGRY_AGENTS_DATA_DIR, HUNGRY_AGENTS_STATE_DIR } = process.env;
   const isolated = Boolean(HUNGRY_AGENTS_CONFIG_DIR || HUNGRY_AGENTS_DATA_DIR || HUNGRY_AGENTS_STATE_DIR);
-  runInstall(paths, { modifyPath: !isolated, linkSkill: !isolated });
+  runInstall(paths, { linkSkill: !isolated });
 }
 
 function upsertAccount(config: HungryConfig, account: AccountSpec): void {
@@ -239,7 +238,7 @@ async function login(invocation: Invocation<typeof LOGIN_OPTIONS>): Promise<void
   const profileDir = account.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(account.id));
   const isolation = isolateProfile(account, profileDir, paths, target.name);
   const signedIn = !values["register-only"] && account.cli !== "opencode";
-  if (signedIn) await signIn(account, profileDir, paths, isolation);
+  if (signedIn) await signIn(account, profileDir, isolation);
 
   upsertAccount(config, account);
   saveConfig(config, paths);

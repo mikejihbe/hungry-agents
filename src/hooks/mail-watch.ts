@@ -8,7 +8,7 @@ import { FsStateStore, isProcessAlive } from "../state/fs-store.js";
 
 /** Messages that should not wait for the parent's next turn. */
 const WAKE_KINDS = new Set(["result", "question"]);
-/** A just-spawned child has no lease file until its shim starts. */
+/** A just-spawned child has no lease file until its session process starts. */
 const SPAWN_GRACE_MS = 120_000;
 
 function awaitingChildren(

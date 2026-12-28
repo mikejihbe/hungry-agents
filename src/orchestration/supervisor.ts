@@ -5,7 +5,7 @@ import { createConnection, createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { HungryPaths } from "../paths.js";
-import type { DistBundlePaths } from "../shims/harness-artifacts.js";
+import type { DistBundlePaths } from "../launch/harness-artifacts.js";
 import { isProcessAlive } from "../state/fs-store.js";
 import { type PtySpawnParams, PtyRegistry } from "./supervisor-pty.js";
 import type { TerminalNudgeResult } from "./terminal-backends/types.js";

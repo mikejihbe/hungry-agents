@@ -25,7 +25,7 @@ class ConfigValidationError extends Error {
 const DEFAULT_CONFIG_VALUES: DefaultsConfig = {
   default_tier: "medium",
   warn_watermark: 0.85,
-  fuse_watermark: 0.90,
+  rollover_watermark: 0.90,
   hard_abort_watermark: 0.93,
   wrap_up_grace_calls: 4,
   probe_interval_sec: 180,
@@ -138,18 +138,18 @@ class Table {
 function parseDefaults(t: Table): DefaultsConfig {
   const d = DEFAULT_CONFIG_VALUES;
   const warn = t.fraction("warn_watermark", d.warn_watermark);
-  const fuse = t.fraction("fuse_watermark", d.fuse_watermark);
+  const rollover = t.fraction("rollover_watermark", d.rollover_watermark);
   const hardAbort = t.fraction("hard_abort_watermark", d.hard_abort_watermark);
-  if (!(warn < fuse && fuse <= hardAbort)) {
+  if (!(warn < rollover && rollover <= hardAbort)) {
     throw new ConfigValidationError(
-      `Watermarks must satisfy warn_watermark (${warn}) < fuse_watermark (${fuse}) <= hard_abort_watermark (${hardAbort})`,
+      `Watermarks must satisfy warn_watermark (${warn}) < rollover_watermark (${rollover}) <= hard_abort_watermark (${hardAbort})`,
     );
   }
   const probeInterval = t.number("probe_interval_sec", d.probe_interval_sec, (n) => n >= 10, "must be >= 10");
   return {
     default_tier: t.choice("default_tier", CAPABILITY_TIERS, d.default_tier),
     warn_watermark: warn,
-    fuse_watermark: fuse,
+    rollover_watermark: rollover,
     hard_abort_watermark: hardAbort,
     wrap_up_grace_calls: t.number(
       "wrap_up_grace_calls",

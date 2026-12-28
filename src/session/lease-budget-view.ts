@@ -56,7 +56,7 @@ export function buildLeaseBudgetView(
     should_wrap_up_now:
       lease.state === "DRAINING" ||
       lease.state === "WRAPPING_UP" ||
-      lease.state === "FUSED",
+      lease.state === "ROLLING_OVER",
     windows,
   };
 }

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { HookReceipt } from "../hooks/receipts.js";
 import { HungryPaths } from "../paths.js";
 import { parseJsonLines } from "../session/jsonl.js";
-import { resolveUpstreamBinary } from "../shims/resolve-binary.js";
+import { findBinary } from "../launch/find-binary.js";
 import { HARNESS_BINARY_NAMES, HarnessId } from "../types.js";
 import { checksAbout, type SmokeCheck } from "./types.js";
 
@@ -23,9 +23,9 @@ export interface HarnessObservation {
   permission_refusals: number;
 }
 
-export function harnessVersion(harness: HarnessId, paths: HungryPaths): string {
+export function harnessVersion(harness: HarnessId): string {
   const name = HARNESS_BINARY_NAMES[harness];
-  const bin = resolveUpstreamBinary(name, paths.shimsDir) ?? name;
+  const bin = findBinary(name) ?? name;
   try {
     return execFileSync(bin, ["--version"], { encoding: "utf8", timeout: 20_000 })
       .trim()

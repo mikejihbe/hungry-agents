@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { HungryPaths } from "../paths.js";
-import { resolveUpstreamBinary } from "../shims/resolve-binary.js";
+import { findBinary } from "../launch/find-binary.js";
 import type { AccountSpec } from "../types.js";
 import { clampFraction, missingReading, parseTimestamp, percentReading, ProbeFailure, runProbe } from "./probe.js";
 import type { CollectorRunResult } from "./types.js";
@@ -17,8 +17,8 @@ interface AgyUsageJson {
   command?: { data?: { groups?: { name: string; buckets?: AgyBucket[] }[] } };
 }
 
-async function readAgyUsage(account: AccountSpec, paths: HungryPaths): Promise<AgyUsageJson> {
-  const binary = account.collector_options.binary ?? resolveUpstreamBinary("agy", paths.shimsDir);
+async function readAgyUsage(account: AccountSpec): Promise<AgyUsageJson> {
+  const binary = account.collector_options.binary ?? findBinary("agy");
   if (!binary) throw new ProbeFailure("unreachable", "agy binary not found on PATH");
   try {
     const { stdout } = await promisify(execFile)(binary, ["usage", "--json"], {
@@ -48,7 +48,7 @@ export function collectAntigravityQuota(
   nowMs: number = Date.now(),
 ): Promise<CollectorRunResult> {
   return runProbe(account, async () => {
-    const usage = await readAgyUsage(account, paths);
+    const usage = await readAgyUsage(account);
     const groups = usage?.command?.data?.groups;
     if (!Array.isArray(groups)) {
       throw new ProbeFailure("parse_err", "agy usage --json missing command.data.groups array", {

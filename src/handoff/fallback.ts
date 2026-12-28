@@ -4,8 +4,8 @@ import { dirname } from "node:path";
 import type { FsStateStore } from "../state/fs-store.js";
 import type { LeaseRecord } from "../types.js";
 
-/** Marks a handoff the shim wrote because the agent left none. */
-export const FALLBACK_HANDOFF_TITLE = "Automatic Quota Fuse Handoff (Zero-Token Fallback)";
+/** Marks a handoff we wrote because the agent left none. */
+export const FALLBACK_HANDOFF_TITLE = "Automatic Rollover Handoff (Zero-Token Fallback)";
 
 function gitOutput(cwd: string, ...args: string[]): string | null {
   try {
@@ -86,7 +86,7 @@ function afterHandoff(lease: LeaseRecord, move = false): string {
 }
 
 /**
- * Zero-token fallback for the outer shim: a session that ran out of quota
+ * Zero-token fallback, written after the CLI exits: a session that ran out of quota
  * without writing its handoff still leaves one behind.
  */
 export function ensureFallbackHandoffOnExit(
@@ -94,7 +94,7 @@ export function ensureFallbackHandoffOnExit(
   lease: LeaseRecord,
   nowMs: number = Date.now(),
 ): string | null {
-  if (!["DRAINING", "WRAPPING_UP", "FUSED"].includes(lease.state)) return null;
+  if (!["DRAINING", "WRAPPING_UP", "ROLLING_OVER"].includes(lease.state)) return null;
   let handoffPath = store.handoffFilePath(lease.lease_id);
   if (!existsSync(handoffPath) || statSync(handoffPath).mtimeMs < lease.started_at_ms) {
     const lastCommit = gitOutput(lease.worktree_path, "log", "-1", "--oneline") ?? "none";

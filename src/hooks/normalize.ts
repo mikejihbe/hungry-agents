@@ -1,4 +1,4 @@
-import type { NormalizedHookInput, NormalizedToolCategory } from "../scheduler/fuse-types.js";
+import type { NormalizedHookInput, NormalizedToolCategory } from "../scheduler/rollover-types.js";
 
 type Fields = Record<string, unknown>;
 

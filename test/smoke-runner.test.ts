@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ensureHarnessPluginArtifacts } from "../src/shims/harness-artifacts.js";
+import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
 import { runSmoke } from "../src/smoke/runner.js";
 import { sandbox, withEnv } from "./helpers.js";
 

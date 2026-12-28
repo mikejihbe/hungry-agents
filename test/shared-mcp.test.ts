@@ -7,11 +7,11 @@ import { parseMcpAdd } from "../src/mcp/add-args.js";
 import { mcpStatus, mcpWarnings } from "../src/mcp/inspect.js";
 import { checkMcpRendering } from "../src/smoke/mcp.js";
 import { loadSharedMcp, saveSharedMcp, syncAgyMcp, syncGrokMcp } from "../src/mcp/shared.js";
-import { captureNativeAdd, isMcpAdd, nativeMcpAdd } from "../src/mcp/capture.js";
+import { captureNativeAdd, nativeMcpAdd } from "../src/mcp/capture.js";
 import { PREAPPROVED_TOOLS } from "../src/mcp/preapproved.js";
 import { addSharedServer, serversFor, sharedEntries } from "../src/mcp/registry.js";
 import { handleMcpToolCall, MCP_TOOLS } from "../src/mcp/tools.js";
-import { prepareSessionLaunchConfig } from "../src/shims/profile-setup.js";
+import { prepareSessionLaunchConfig } from "../src/launch/profile-setup.js";
 import type { HarnessId } from "../src/types.js";
 import { type Sandbox, sandbox, writeJson } from "./helpers.js";
 
@@ -136,7 +136,6 @@ test("a native add is captured into the shared list", async () => {
 });
 
 test("agents can add a server by asking, but not without permission", async () => {
-  assert.equal(isMcpAdd(["mcp", "add", "x"]), true);
   assert.deepEqual(
     MCP_TOOLS.map((t) => t.name).filter((n) => !PREAPPROVED_TOOLS.includes(n)),
     ["add_mcp_server"],
@@ -145,14 +144,6 @@ test("agents can add a server by asking, but not without permission", async () =
   const said = await handleMcpToolCall("add_mcp_server", { name: "files", command: "npx", args: ["-y", "p"] }, s.paths);
   assert.match(String(said), /Added files for all agents/);
   await assert.rejects(addSharedServer(s.paths, { name: "files", server: { command: "other" }, tags: [] }), /--force/);
-});
-
-test("the shim captures a successful mcp add", { skip: process.platform === "win32" }, () => {
-  const s = sandbox();
-  s.fakeCli("claude", "#!/bin/sh\nexit 0\n");
-  const out = s.run("shim", ["--shim-cli", "claude", "--", "mcp", "add", "a", "https://example.invalid"]);
-  assert.equal(out.status, 0);
-  assert.match(out.stderr, /Added a for all agents/);
 });
 
 test("agy sets aside its own entry for the same URL, and gets it back", () => {

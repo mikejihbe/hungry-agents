@@ -1,6 +1,6 @@
 import { rmSync } from "node:fs";
 import type { HungryPaths } from "../../paths.js";
-import { resolveDistBundlePaths } from "../../shims/harness-artifacts.js";
+import { resolveDistBundlePaths } from "../../launch/harness-artifacts.js";
 import {
   execRex,
   listRexSessionBlocks,

@@ -14,7 +14,7 @@ if (isGlobalInstall && !isCi && !skip) {
     try {
       spawnSync(process.execPath, [cliMjs, "install"], { stdio: "inherit" });
     } catch {
-      // Never fail package installation if shell profile setup is restricted
+      // Never fail package installation if setup is restricted
     }
   }
 }
