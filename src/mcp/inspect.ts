@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { HungryPaths, toSafeFileSlug } from "../paths.js";
-import { resolveAgyMcpConfigPath } from "../shims/agy-hooks.js";
+import { resolveAgyMcpConfigPath } from "../launch/agy-hooks.js";
 import type { AccountSpec, HarnessId } from "../types.js";
 import { serversFor, sharedEntries } from "./registry.js";
 import { agyManagedPath, loadSharedMcp, withoutGrokBlock } from "./shared.js";

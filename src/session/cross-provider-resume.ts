@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { expandTilde, type HungryPaths, toSafeFileSlug } from "../paths.js";
-import { harnessArtifactPaths } from "../shims/harness-artifacts.js";
-import { buildPathWithoutShims, resolveUpstreamBinary } from "../shims/resolve-binary.js";
+import { harnessArtifactPaths } from "../launch/harness-artifacts.js";
+import { findBinary } from "../launch/find-binary.js";
 import {
   type AccountSpec,
   type CapabilityTier,
@@ -46,12 +46,9 @@ function runExport(
   account: AccountSpec | undefined,
   paths: HungryPaths,
 ): string | null {
-  const binary = resolveUpstreamBinary(HARNESS_BINARY_NAMES[cli], paths.shimsDir);
+  const binary = findBinary(HARNESS_BINARY_NAMES[cli]);
   if (!binary) return null;
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    PATH: buildPathWithoutShims(paths.shimsDir, process.env.PATH ?? ""),
-  };
+  const env: NodeJS.ProcessEnv = { ...process.env };
   if (account) {
     const profileDir = accountProfileDir(account, paths);
     if (cli === "grok") {

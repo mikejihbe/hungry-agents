@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { HungryPaths } from "../paths.js";
-import { resolveUpstreamBinary } from "../shims/resolve-binary.js";
+import { findBinary } from "../launch/find-binary.js";
 import type { AccountSpec } from "../types.js";
 import { clampFraction, parseTimestamp, percentReading, ProbeFailure, runProbe } from "./probe.js";
 import type { CollectorRunResult } from "./types.js";
@@ -151,7 +151,7 @@ function requestGrokBilling(account: AccountSpec, binary: string, socket: string
 
 export function collectGrokQuota(account: AccountSpec, paths: HungryPaths): Promise<CollectorRunResult> {
   return runProbe(account, async () => {
-    const binary = account.collector_options.binary ?? resolveUpstreamBinary("grok", paths.shimsDir);
+    const binary = account.collector_options.binary ?? findBinary("grok");
     if (!binary) throw new ProbeFailure("unreachable", "grok binary not found on PATH");
 
     const profileDir = account.profile_dir ?? join(paths.profilesDir, account.id);

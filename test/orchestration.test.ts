@@ -113,9 +113,9 @@ test("a resumed session rejoins its parent and takes a tree title", () => {
 
 test("only an ancestor closes a child, and only after its result unless forced", async () => {
   const s = sandbox();
-  const shim = join(s.tmp, "shim.mjs");
-  writeFileSync(shim, "setInterval(() => {}, 1000);\n");
-  const proc = spawn(process.execPath, [shim], { stdio: "ignore" });
+  const script = join(s.tmp, "session.mjs");
+  writeFileSync(script, "setInterval(() => {}, 1000);\n");
+  const proc = spawn(process.execPath, [script], { stdio: "ignore" });
   const parent = s.lease().lease_id;
   const child = s.lease("claude:work", { parent_lease_id: parent, pid: proc.pid! }).lease_id;
   const close = (actor_lease_id: string, child_lease_id: string, force = false) =>

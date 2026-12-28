@@ -8,7 +8,7 @@ import {
   shareGrokUserConfig,
   userConfigDir,
   writeClaudeSessionSettings,
-} from "../src/shims/user-config.js";
+} from "../src/launch/user-config.js";
 import { tempDir } from "./helpers.js";
 
 let home: string;

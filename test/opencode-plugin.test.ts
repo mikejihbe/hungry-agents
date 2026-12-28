@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { parseOpenCodeHookPayload } from "../src/hooks/normalize.js";
 import { waitInstruction } from "../src/hooks/mail-watch.js";
-import { withPrivateOpenCodeServer } from "../src/shims/profile-setup.js";
+import { withPrivateOpenCodeServer } from "../src/launch/profile-setup.js";
 import plugin from "../src/hooks/opencode-plugin.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import type { WindowSpec } from "../src/types.js";
@@ -114,7 +114,7 @@ describe("opencode", () => {
 
   it("stops the tool when the hook cannot answer", async () => {
     const p = await loadPlugin({ env: { HUNGRY_AGENTS_NODE: "/nonexistent/node" } });
-    await assert.rejects(p.tool("ls"), /Quota fuse error/);
+    await assert.rejects(p.tool("ls"), /Quota check failed/);
   });
 
   it("holds a headless run open until its child reports", async () => {
@@ -142,7 +142,7 @@ describe("opencode", () => {
     const error = { name: "FreeUsageLimitError", message: "Usage limit reached" };
     const p = await loadPlugin({ sessions: { ses_1: { error } } });
     await p.idle();
-    assert.equal(p.store.getLease(p.lease_id)?.state, "FUSED");
+    assert.equal(p.store.getLease(p.lease_id)?.state, "ROLLING_OVER");
   });
 
   it("does not tell an opencode parent to run the wait command", () => {

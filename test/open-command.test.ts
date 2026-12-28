@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { runOpen } from "../src/cli/commands/session.js";
-import type { ShimLaunchRequest } from "../src/session/routed-launcher.js";
+import type { SessionLaunchRequest } from "../src/session/routed-launcher.js";
 import { sandbox } from "./helpers.js";
 
 describe("hungry-agents open", () => {
@@ -16,7 +16,7 @@ describe("hungry-agents open", () => {
     s.quota("claude:work", { "5h": [0.2, 1], "7d": [0.1, 100] });
     s.quota("agy:personal", { "gemini-5h": [0.2, 4], "gemini-weekly": [0.1, 100] });
 
-    const launched: ShimLaunchRequest[] = [];
+    const launched: SessionLaunchRequest[] = [];
     const open = (query: { cli?: "agy"; extraArgs?: string[] }) =>
       runOpen({ tier: "medium", worktreePath: s.tmp, ...query }, s.paths, (request) => {
         launched.push(request);

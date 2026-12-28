@@ -9,7 +9,7 @@ export interface PtySpawnParams {
   argv: string[];
   env: NodeJS.ProcessEnv;
   cwd: string;
-  /** Where the child's shim writes its lease id once it has one. */
+  /** Where the child writes its lease id once it has one. */
   leaseOutFile: string;
 }
 

@@ -15,7 +15,7 @@ import { HOUR, mail, type Sandbox, sandbox, withEnv } from "./helpers.js";
 
 const MINUTE = 60_000;
 
-/** A process that stays until killed; close only signals one that runs our shim. */
+/** A process that stays until killed; close only signals one that runs our session process. */
 function running(s: Sandbox, script: string) {
   writeFileSync(join(s.tmp, script), "setInterval(() => {}, 1000);\n");
   return spawn(process.execPath, [join(s.tmp, script)], { stdio: "ignore" });
@@ -60,10 +60,10 @@ test("a spent session moves once its turn has settled, or once it is stuck", () 
   const now = Date.now();
   const due = (change: Partial<LeaseRecord>) =>
     isRotationDue({ ...sandbox().lease(), heartbeat_at_ms: now, ...change }, now, "/nonexistent");
-  assert.equal(due({ state: "FUSED", turn_ended_at_ms: now - 1_000 }), false);
-  assert.equal(due({ state: "FUSED", turn_ended_at_ms: now - 4_000 }), true);
-  assert.equal(due({ state: "FUSED" }), false);
-  assert.equal(due({ state: "FUSED", heartbeat_at_ms: now - 6 * MINUTE }), true);
+  assert.equal(due({ state: "ROLLING_OVER", turn_ended_at_ms: now - 1_000 }), false);
+  assert.equal(due({ state: "ROLLING_OVER", turn_ended_at_ms: now - 4_000 }), true);
+  assert.equal(due({ state: "ROLLING_OVER" }), false);
+  assert.equal(due({ state: "ROLLING_OVER", heartbeat_at_ms: now - 6 * MINUTE }), true);
   assert.equal(due({ state: "ACTIVE", heartbeat_at_ms: now - 6 * MINUTE }), false);
 });
 
@@ -83,12 +83,12 @@ test("leaves a fallback handoff only for a session low on quota, and not over a 
   assert.equal(exit("ACTIVE"), null);
 
   writeExplicitHandoff({ store: s.store, lease: s.store.getLease(lease_id)!, summaryMarkdown: "by the agent" });
-  exit("FUSED");
+  exit("ROLLING_OVER");
   assert.match(readFileSync(file, "utf8"), /by the agent/);
 
   // From before this account's stint, so it says nothing about the work since.
   utimesSync(file, new Date(0), new Date(0));
-  exit("FUSED");
+  exit("ROLLING_OVER");
   assert.doesNotMatch(readFileSync(file, "utf8"), /by the agent/);
 });
 
@@ -108,13 +108,13 @@ test("status flags a child that died silently and one that has gone quiet", () =
 
 test("closing a child spares its running children, a reused pid and the user's own window", async () => {
   const s = sandbox();
-  const procs = [running(s, "shim.mjs"), running(s, "editor.mjs")] as const;
-  const [shim, stranger] = procs;
-  const shimEnded = once(shim, "exit");
+  const procs = [running(s, "session.mjs"), running(s, "editor.mjs")] as const;
+  const [session, stranger] = procs;
+  const sessionEnded = once(session, "exit");
   const log = join(s.tmp, "rex.log");
   const parent = s.lease().lease_id;
   const child = s.lease("claude:work", { parent_lease_id: parent, pid: stranger.pid! }).lease_id;
-  const grandchild = s.lease("claude:work", { parent_lease_id: child, pid: shim.pid! }).lease_id;
+  const grandchild = s.lease("claude:work", { parent_lease_id: child, pid: session.pid! }).lease_id;
   withAgentsStore(s.paths, (agents) => {
     agents.insertMessage(mail(child, parent, "done", { kind: "result" }));
     agents.upsertSpawn({
@@ -134,7 +134,7 @@ test("closing a child spares its running children, a reused pid and the user's o
   try {
     await assert.rejects(close(false), /1 running child session/);
     assert.equal((await close(true)).ok, true);
-    assert.deepEqual([(await shimEnded)[1], stranger.signalCode], ["SIGTERM", null]);
+    assert.deepEqual([(await sessionEnded)[1], stranger.signalCode], ["SIGTERM", null]);
     assert.equal(s.store.getLease(grandchild)?.state, "EXITED");
     assert.ok(!existsSync(log) || !readFileSync(log, "utf8").includes("block:users"));
   } finally {

@@ -1,9 +1,8 @@
 import { existsSync } from "node:fs";
 import { hostname } from "node:os";
-import { delimiter, join } from "node:path";
 import { resolveResumeParent } from "../../orchestration/attach.js";
 import { writeExplicitHandoff } from "../../handoff/fallback.js";
-import { type HungryPaths, normalizePathForComparison } from "../../paths.js";
+import type { HungryPaths } from "../../paths.js";
 import { selectAccount } from "../../scheduler/engine.js";
 import { ensureFreshProbesForRouting } from "../../scheduler/probe-refresh.js";
 import {
@@ -15,11 +14,10 @@ import {
 } from "../../session/cross-provider-resume.js";
 import {
   routeWorkForTier,
-  runShimSessionSync,
+  runSessionSync,
 } from "../../session/routed-launcher.js";
-import { resolveDistBundlePaths } from "../../shims/harness-artifacts.js";
-import { prepareSessionLaunchConfig } from "../../shims/profile-setup.js";
-import { resolveUpstreamBinary } from "../../shims/resolve-binary.js";
+import { prepareSessionLaunchConfig } from "../../launch/profile-setup.js";
+import { findBinary } from "../../launch/find-binary.js";
 import { FsStateStore, newLease } from "../../state/fs-store.js";
 import {
   type CapabilityTier,
@@ -57,7 +55,7 @@ export async function routeFresh(
 export async function runOpen(
   opts: { tier?: CapabilityTier; cli?: HarnessId; extraArgs?: string[]; worktreePath?: string },
   paths: HungryPaths,
-  launchSession: typeof runShimSessionSync = runShimSessionSync,
+  launchSession: typeof runSessionSync = runSessionSync,
 ) {
   const config = loadConfig(paths);
   const store = new FsStateStore(paths);
@@ -89,7 +87,7 @@ export async function runOpen(
   };
 }
 
-/** The env and args a shim would launch the chosen account with, without a real lease. */
+/** The env and args a session would launch the chosen account with, without a real lease. */
 function previewLaunch(
   config: HungryConfig,
   store: FsStateStore,
@@ -366,7 +364,7 @@ export const SESSION_COMMANDS: Record<string, Command> = {
   }),
 
   which: command({
-    summary: "Show which account, env, args and binary a shim would use",
+    summary: "Show which account, env, args and binary a session would use",
     usage: [`which <${HARNESS_IDS.join("|")}> [--tier <t>] [--json]`],
     options: { tier: ROUTING_OPTIONS.tier, ...JSON_FLAG },
     examples: ["which claude --tier high"],
@@ -376,29 +374,21 @@ export const SESSION_COMMANDS: Record<string, Command> = {
       const cli = parseChoice(invocation.required(0), HARNESS_IDS, "CLI");
       const { chosen } = await routeFresh(invocation, cli);
       const binaryName = HARNESS_BINARY_NAMES[cli];
-      const shim = join(paths.shimsDir, process.platform === "win32" ? `${binaryName}.cmd` : binaryName);
-      const shimsDir = normalizePathForComparison(paths.shimsDir);
       const launch = chosen ? previewLaunch(config, store, paths, tier, chosen) : { env: {}, finalArgv: [] };
       const report = {
         cli,
         tier,
-        shim_path: existsSync(shim) ? shim : null,
-        shim_active_on_path: (process.env.PATH ?? "")
-          .split(delimiter)
-          .some((dir) => normalizePathForComparison(dir) === shimsDir),
         selected_account: chosen?.account_id ?? null,
         injected_env: launch.env,
         injected_args: launch.finalArgv,
-        upstream_binary: resolveUpstreamBinary(binaryName, paths.shimsDir),
+        upstream_binary: findBinary(binaryName),
       };
       if (values.json) return sayJson(report);
-      const onPath = report.shim_active_on_path ? "active on PATH" : "NOT on PATH";
       say(`CLI resolution for "${cli}" (tier=${tier}):`);
-      say(`  1. Shim:      ${report.shim_path ?? "(not installed)"} (${onPath})`);
-      say(`  2. Account:   ${report.selected_account ?? "NONE (passthrough if 0 accounts registered)"}`);
-      say(`  3. Env:       ${JSON.stringify(report.injected_env)}`);
-      say(`  4. Args:      ${report.injected_args.join(" ") || "(none)"}`);
-      say(`  5. Real bin:  ${report.upstream_binary ?? "NOT FOUND"}`);
+      say(`  1. Account:   ${report.selected_account ?? "NONE"}`);
+      say(`  2. Env:       ${JSON.stringify(report.injected_env)}`);
+      say(`  3. Args:      ${report.injected_args.join(" ") || "(none)"}`);
+      say(`  4. Binary:    ${report.upstream_binary ?? "NOT FOUND"}`);
     },
   }),
 };

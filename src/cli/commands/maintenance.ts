@@ -92,27 +92,24 @@ export const MAINTENANCE_COMMANDS: Record<string, Command> = {
   }),
 
   install: command({
-    summary: "Install PATH shims, hooks, the skill and the optional poller",
-    usage: ["install [--no-modify-path] [--daemon] [--clis a,b] [--json]"],
+    summary: "Set up hooks, the skill and the optional poller",
+    usage: ["install [--daemon] [--json]"],
     options: {
-      "no-modify-path": flag("Leave shell RC files alone"),
       daemon: flag("Also install the background quota poller"),
-      clis: option("<a,b>", "Only shim these harnesses (default: all)"),
       ...JSON_FLAG,
     },
-    examples: ["install", "install --clis claude,grok --no-modify-path"],
+    examples: ["install", "install --daemon"],
     run({ paths, values }) {
-      const manifest = runInstall(paths, {
-        clis: values.clis ? parseHarnesses(values.clis, "--clis") : undefined,
-        modifyPath: !values["no-modify-path"],
-        installDaemon: values.daemon,
-      });
+      const manifest = runInstall(paths, { installDaemon: values.daemon });
       if (values.json) return sayJson(manifest);
+      if (manifest.removed.length) {
+        say(`Removed the PATH shims of an older version:\n${manifest.removed.map((item) => `  - ${item}`).join("\n")}
+"claude" and the other CLIs now run on their own. Use "hungry-agents open" for a managed session,
+and open a new terminal if this one can't find a CLI.\n`);
+      }
       say(`Installed hungry-agents:
   Config:      ${paths.configFile}
   State dir:   ${paths.stateDir}
-  Shims dir:   ${manifest.shims_dir} (${manifest.shimmed_clis.join(", ")})
-  Shell RCs:   ${manifest.modified_rc_files.join(", ") || "(skipped)"}
   Skill link:  ${manifest.skill_symlink ?? "(already present or skipped)"}
 
 Register accounts directly from the CLI:
@@ -120,25 +117,30 @@ Register accounts directly from the CLI:
   hungry-agents login grok personal
   hungry-agents login agy
   hungry-agents login opencode studio --url http://mac-studio.local:11435
-  hungry-agents login cursor work`);
+  hungry-agents login cursor work
+
+Then start a session:
+  hungry-agents open`);
     },
   }),
 
   uninstall: command({
-    summary: "Remove shims, the RC PATH block and hooks",
-    usage: ["uninstall [--purge-state] [--purge-profiles] [--dry-run] [--json]"],
+    summary: "Remove everything hungry-agents added",
+    usage: ["uninstall [--purge | --purge-state --purge-profiles] [--dry-run] [--json]"],
     options: {
+      purge: flag("Also delete state, sign-ins, config and the shared MCP list"),
       "purge-state": flag("Also delete leases, quota readings and handoffs"),
       "purge-profiles": flag("Also delete every account's sign-in"),
       "dry-run": flag("List what would be removed; change nothing"),
       ...JSON_FLAG,
     },
-    examples: ["uninstall --dry-run", "uninstall --purge-state --purge-profiles --dry-run"],
+    examples: ["uninstall --dry-run", "uninstall --purge --dry-run"],
     run({ paths, values }) {
       const dryRun = values["dry-run"];
       const { removed, preserved } = runUninstall(paths, {
-        purgeState: values["purge-state"],
-        purgeProfiles: values["purge-profiles"],
+        purgeState: values.purge || values["purge-state"],
+        purgeProfiles: values.purge || values["purge-profiles"],
+        purgeConfig: values.purge,
         dryRun,
       });
       if (values.json) return sayJson({ removed, preserved });
@@ -147,7 +149,8 @@ Register accounts directly from the CLI:
       };
       say(dryRun ? "Dry run: nothing was changed." : "Uninstalled hungry-agents.");
       list(dryRun ? "Would remove" : "Removed", removed);
-      list(`${dryRun ? "Would preserve" : "Preserved"} (use --purge-state / --purge-profiles to delete)`, preserved);
+      list(`${dryRun ? "Would preserve" : "Preserved"} (use --purge to delete)`, preserved);
+      say("To remove the command itself: npm uninstall -g hungry-agents");
     },
   }),
 

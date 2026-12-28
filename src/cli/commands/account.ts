@@ -64,7 +64,7 @@ type PolicySetting = {
 
 const POLICY: Record<string, PolicySetting> = {
   "warn-at": ["warn_watermark", parseFlexibleFraction],
-  "fuse-at": ["fuse_watermark", parseFlexibleFraction],
+  "rollover-at": ["rollover_watermark", parseFlexibleFraction],
   "abort-at": ["hard_abort_watermark", parseFlexibleFraction],
   "grace-calls": ["wrap_up_grace_calls", Number],
   "default-tier": ["default_tier", (value) => parseChoice(value, CAPABILITY_TIERS, "--tier")],
@@ -195,7 +195,7 @@ export const ACCOUNT_COMMANDS: Record<string, Command> = {
       let window = account.windows.find((w) => w.id === windowId);
       if (!window) {
         const hours = duration || (windowId.includes("5h") ? 5 : 168);
-        window = buildDefaultWindowSpec(windowId, hours, config.defaults.fuse_watermark);
+        window = buildDefaultWindowSpec(windowId, hours, config.defaults.rollover_watermark);
         account.windows.push(window);
       }
       if (duration) window.duration_hours = duration;

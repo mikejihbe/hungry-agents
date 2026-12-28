@@ -28,11 +28,11 @@ const matrixCheck = (harness: HarnessId, backend: string) =>
  * What each harness must be seen to call: one of each group. A missing group
  * means that feature is off in real sessions, whatever is installed on disk.
  */
-const REQUIRED_HOOKS: Partial<Record<HarnessId, Record<"fuse" | "context" | "wake", string>>> = {
-  claude: { fuse: "PreToolUse", context: "SessionStart", wake: "MailWatch" },
-  agy: { fuse: "PreToolUse", context: "PreInvocation", wake: "Stop" },
-  grok: { fuse: "PreToolUse", context: "PreToolUse", wake: "Stop" },
-  opencode: { fuse: "PreToolUse", context: "SessionStart", wake: "MailWatch" },
+const REQUIRED_HOOKS: Partial<Record<HarnessId, Record<"rollover" | "context" | "wake", string>>> = {
+  claude: { rollover: "PreToolUse", context: "SessionStart", wake: "MailWatch" },
+  agy: { rollover: "PreToolUse", context: "PreInvocation", wake: "Stop" },
+  grok: { rollover: "PreToolUse", context: "PreToolUse", wake: "Stop" },
+  opencode: { rollover: "PreToolUse", context: "SessionStart", wake: "MailWatch" },
 };
 
 /** Waits for the child's hooks to be seen; the idle ones arrive after its result. */
@@ -152,7 +152,7 @@ export async function validatePostSpawn(
             evidence: { backend_handle_json: handleJson, terminal_backend: row.terminal_backend },
           })
         : check("spawn_db_row", "fail", "No spawns row for child (Rex JSON parse miss or spawn threw before upsert)", {
-            hint: "Check parseRexCreationJson / block_ids and shim depth.",
+            hint: "Check parseRexCreationJson / block_ids.",
           }),
     ];
     if (row && backend === "rex") {
@@ -171,7 +171,7 @@ export async function validatePostSpawn(
       const lease = store.getLease(childLeaseId);
       state = lease?.state ?? "missing";
       const alreadyExited = exited;
-      exited ||= state === "EXITED" || state === "FUSED";
+      exited ||= state === "EXITED" || state === "ROLLING_OVER";
       hasResult = agents.hasResultForChild(childLeaseId);
       output = readChildOutput(paths, store, childLeaseId, backend === "rex" ? handleJson : null);
       markerFound ||= output?.text.includes(marker) ?? false;
@@ -189,12 +189,12 @@ export async function validatePostSpawn(
         markerFound,
         markerFound ? `Found ${marker} via ${output?.source ?? "?"}` : `Timed out after ${timeoutMs}ms without ${marker}`,
         {
-          hint: markerFound ? undefined : "Child may have hit shim depth, sandbox EPERM, or wrong headless flags.",
+          hint: markerFound ? undefined : "Child may have hit sandbox EPERM or wrong headless flags.",
           evidence: output ? { source: output.source, tail: output.text.trimEnd().slice(-1200) } : undefined,
         },
       ),
       exited
-        ? check("child_exited", "pass", "Child lease EXITED/FUSED")
+        ? check("child_exited", "pass", "Child lease EXITED/ROLLING_OVER")
         : stillInteractive
           ? check("child_exited", "pass", `Interactive ${backend} child active (${state})`)
           : check("child_exited", markerFound ? "warn" : "fail", `Still ${state} after poll (marker=${markerFound})`),
@@ -224,7 +224,7 @@ export async function validatePostSpawn(
     const observation = observe({
       harness,
       backend,
-      version: harnessVersion(harness, paths),
+      version: harnessVersion(harness),
       receipts: readHookReceipts(paths, childLeaseId),
       checks,
       output: output?.text ?? "",
@@ -296,7 +296,7 @@ export async function validateHandoff(
   const exited = lease?.state === "EXITED";
   const nudged = lease?.handoff_nudged === true;
   const file = store.handoffFilePath(childLeaseId);
-  // The shim writes its own file on exit; only the agent's counts.
+  // The session process writes its own file on exit; only the agent's counts.
   const wrote = existsSync(file) && !readFileSync(file, "utf8").startsWith(`# ${FALLBACK_HANDOFF_TITLE}`);
   const reported = withAgentsStore(paths, (agents) => agents.hasResultForChild(childLeaseId));
   const ok = exited && (scenario === "unfinished" ? nudged && wrote : reported && !nudged);

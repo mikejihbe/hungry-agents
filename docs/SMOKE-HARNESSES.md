@@ -15,7 +15,7 @@ hungry-agents smoke --live --json
 hungry-agents smoke --live-spawn --backend hooks_only,rex --json
 
 # Full matrix with post-spawn validators (marker in output, spawn DB, Rex block_id, agents result)
-export HUNGRY_AGENTS_LEASE_ID=<parent-shim-lease>
+export HUNGRY_AGENTS_LEASE_ID=<parent-lease>
 hungry-agents smoke --matrix --backend hooks_only,rex --matrix-output /tmp/matrix.json
 
 # Lighter spawn without preamble hook checks
@@ -48,7 +48,7 @@ npm run test:smoke:matrix   # live matrix + validators (needs lease; unsandboxed
 
 `hook.mjs` notes each event a lease's harness calls it for, in
 `state/hook-receipts/<lease>.jsonl`. The matrix fails a spawned child that was never
-seen to call its quota fuse, context and wake hooks. Only this shows the harness
+seen to call its rollover, context and wake hooks. Only this shows the harness
 loaded what we installed: the other checks run our own code, and a child with no
 hooks can still print the marker and post a result.
 
@@ -73,7 +73,7 @@ Text mode prints `agent_feedback` markdown (failures + hints). JSON includes `ch
 ## Environment
 
 - Run from an **unsandboxed** shell when probing Rex or when agy blocks `~/.config` (EPERM).
-- **Parent lease:** export `HUNGRY_AGENTS_LEASE_ID` from a shim parent before `--live` / `--live-spawn`.
+- **Parent lease:** export `HUNGRY_AGENTS_LEASE_ID` from a parent session before `--live` / `--live-spawn`.
 - Filter: `--harness agy` or `--backend rex,hooks_only`.
 - **Spawn poll:** `--spawn-timeout-ms` (default 180000), `--spawn-poll-ms` (default 2500), or `HUNGRY_AGENTS_SPAWN_TIMEOUT_MS`.
 - **Artifacts:** `--matrix-output path` writes the report; its JSON includes full `checks[]`, top-level **`child_sessions[]`** (status, terminal output, result body, parent hook-drain preview, optional quota probe), and `agent_feedback` for agent loops.
@@ -89,10 +89,10 @@ Text mode prints `agent_feedback` markdown (failures + hints). JSON includes `ch
 
 | Harness | Hooks smoke | MCP / plugins | Spawn notes |
 |---------|-------------|---------------|-------------|
-| claude | SessionStart | plugin `.mcp.json` | `--plugin-dir` via shim |
+| claude | SessionStart | plugin `.mcp.json` | `--plugin-dir` at launch |
 | grok | SessionStart | GROK_HOME hooks | unified CLI |
 | agy | SessionStart + injectSteps | `mcp_config.json` | EPERM sandbox; headless vs TUI (`--prompt`) |
-| cursor | — | file-store isolation | no fuse hooks in hook.mjs |
+| cursor | — | file-store isolation | no rollover hooks in hook.mjs |
 | opencode | plugin | `plugins/hungry-agents.js` | local HTTP health |
 
 Terminal backends:

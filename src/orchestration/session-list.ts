@@ -56,18 +56,18 @@ function ps(args: string[]): string {
   return spawnSync("ps", args, { encoding: "utf8" }).stdout ?? "";
 }
 
-/** The agent processes under a shim (which renames itself and hides its own env). */
-function agentPids(shimPid: number): string[] {
+/** The agent processes under a session process (which renames itself and hides its own env). */
+function agentPids(sessionPid: number): string[] {
   return ps(["-axo", "pid=,ppid="])
     .split("\n")
     .map((row) => row.trim().split(/\s+/))
-    .filter(([, ppid]) => Number(ppid) === shimPid)
+    .filter(([, ppid]) => Number(ppid) === sessionPid)
     .map(([pid]) => pid!);
 }
 
 /** Sessions started before the block was recorded still carry it in their env. */
-function blockFromProcess(shimPid: number): string | null {
-  for (const pid of agentPids(shimPid)) {
+function blockFromProcess(sessionPid: number): string | null {
+  for (const pid of agentPids(sessionPid)) {
     const env = ps(["eww", "-p", pid, "-o", "command="]);
     const block = env.match(/\sREX_BLOCK=(\S+)/)?.[1];
     if (block) return block;
@@ -76,8 +76,8 @@ function blockFromProcess(shimPid: number): string | null {
 }
 
 /** Where a session is when no terminal backend can say: its tty, or headless. */
-function terminalOf(shimPid: number): string | null {
-  const tty = ps(["-o", "tty=", "-p", String(shimPid)]).trim();
+function terminalOf(sessionPid: number): string | null {
+  const tty = ps(["-o", "tty=", "-p", String(sessionPid)]).trim();
   if (!tty) return null;
   return /^\?+$/.test(tty) ? "headless" : tty;
 }
@@ -135,7 +135,7 @@ export function buildSessionTree(
   const agents = openAgentsStore(paths);
   try {
     let locations: Map<string, string> | null = null;
-    const hasRex = resolveRexBinary(paths, env) !== null;
+    const hasRex = resolveRexBinary(env) !== null;
     const toNode = (lease: LeaseRecord): SessionNode => {
       const running = lease.state !== "EXITED" && isProcessAlive(lease.pid);
       let where: string | null = null;

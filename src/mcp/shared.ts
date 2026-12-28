@@ -6,7 +6,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { HungryPaths } from "../paths.js";
-import { currentRunner } from "../shims/harness-artifacts.js";
+import { currentRunner } from "../launch/harness-artifacts.js";
 import { authDirFor, serversFor, sharedEntries } from "./registry.js";
 
 export interface SharedMcpServer {

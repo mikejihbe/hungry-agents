@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ensureRunner } from "../src/shims/runner.js";
+import { ensureRunner } from "../src/launch/runner.js";
 import { tempDir } from "./helpers.js";
 
 test("shared settings run the session's build, else the installed one", () => {

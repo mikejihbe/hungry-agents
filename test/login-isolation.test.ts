@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { ensureCursorIsolatedHome, planCursorIsolation } from "../src/shims/cursor-isolation.js";
-import { ensureGrokProfileHooks } from "../src/shims/profile-setup.js";
+import { ensureCursorIsolatedHome, planCursorIsolation } from "../src/launch/cursor-isolation.js";
+import { ensureGrokProfileHooks } from "../src/launch/profile-setup.js";
 import type { AccountSpec, HungryConfig } from "../src/types.js";
 import { sandbox, tempDir, withEnv } from "./helpers.js";
 
@@ -85,7 +85,7 @@ describe("cursor isolation", () => {
 });
 
 describe("grok isolation", () => {
-  it("writes Claude-format fuse hooks under $GROK_HOME/hooks, however often it runs", () => {
+  it("writes Claude-format hooks under $GROK_HOME/hooks, however often it runs", () => {
     const home = join(tempDir(), "grok-home");
     ensureGrokProfileHooks(home, tempDir());
     const file = ensureGrokProfileHooks(home, tempDir());
@@ -98,7 +98,7 @@ describe("grok isolation", () => {
     }
   });
 
-  it("puts GROK_HOME and GROK_AUTH_PATH on the account and writes fuse hooks at login", () => {
+  it("puts GROK_HOME and GROK_AUTH_PATH on the account and writes hooks at login", () => {
     const s = loginSandbox();
     s.login("grok", "work");
     const home = join(s.paths.profilesDir, "grok__work", "grok");

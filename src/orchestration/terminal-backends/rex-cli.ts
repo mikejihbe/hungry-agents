@@ -3,15 +3,12 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import type { HungryPaths } from "../../paths.js";
-import { resolveUpstreamBinary } from "../../shims/resolve-binary.js";
+import { findBinary } from "../../launch/find-binary.js";
 
-export function resolveRexBinary(
-  paths: HungryPaths,
-  env: NodeJS.ProcessEnv = process.env,
-): string | null {
+export function resolveRexBinary(env: NodeJS.ProcessEnv = process.env): string | null {
   const override = env.HUNGRY_AGENTS_REX_BIN?.trim();
   if (override) return existsSync(override) ? override : null;
-  return resolveUpstreamBinary("rex", paths.shimsDir, env);
+  return findBinary("rex", env);
 }
 
 export function execRex(
@@ -19,7 +16,7 @@ export function execRex(
   args: string[],
   { env = process.env }: { env?: NodeJS.ProcessEnv } = {},
 ): { stdout: string; stderr: string; status: number } {
-  const binary = resolveRexBinary(paths, env);
+  const binary = resolveRexBinary(env);
   if (!binary) return { stdout: "", stderr: "rex binary not found", status: 127 };
   const res = spawnSync(binary, args, { env, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
   return {

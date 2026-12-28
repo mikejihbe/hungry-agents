@@ -39,6 +39,19 @@ const readKeychain: KeychainReader = (service) => {
   }
 };
 
+function security(...args: string[]): boolean {
+  try {
+    execFileSync("security", args, { timeout: 4000, stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Asks for the entry, not its secret, so macOS shows no prompt. */
+export const hasKeychainEntry = (service: string) => security("find-generic-password", "-s", service);
+export const deleteKeychainEntry = (service: string) => security("delete-generic-password", "-s", service);
+
 export interface ClaudeCredentials {
   token: string | null;
   expiresAtMs: number | null;

@@ -4,7 +4,7 @@ import { loadConfig } from "../config/schema.js";
 import { captureNativeAdd, nativeMcpAdd } from "../mcp/capture.js";
 import { resolveHungryPaths } from "../paths.js";
 import { probeInBackgroundIfStale } from "../scheduler/probe-refresh.js";
-import { resolveDistBundlePaths } from "../shims/harness-artifacts.js";
+import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   applyHookIo,
@@ -69,7 +69,7 @@ async function main(): Promise<void> {
     const store = new FsStateStore(paths);
     const parse = harness === "opencode" ? parseOpenCodeHookPayload : parseStdinHookPayload;
     const input = parse(stdin, explicitEvent);
-    // Inside a session our shims are off PATH, so a native `mcp add` is seen here.
+    // A native `mcp add` run by the agent.
     const added = input.event === "PostToolUse" && input.shellCommand ? nativeMcpAdd(input.shellCommand) : null;
     if (added) {
       const notice = await captureNativeAdd(paths, added);
@@ -81,7 +81,7 @@ async function main(): Promise<void> {
     try {
       probeInBackgroundIfStale(loadConfig(paths), store, paths, leaseId, resolveDistBundlePaths().cliMjs);
     } catch {
-      // A failed refresh must never change the fuse verdict.
+      // A failed refresh must never change the quota verdict.
     }
     const outcome = renderHookOutcome(harness, input, verdict);
     receipt(stdin, outcome.stdout, input.toolName);

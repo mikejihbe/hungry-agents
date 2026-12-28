@@ -1,6 +1,6 @@
 import { readJsonLinesTail } from "../session/jsonl.js";
 import type { AccountSpec, WindowSpec } from "../types.js";
-import type { NormalizedHookInput } from "./fuse-types.js";
+import type { NormalizedHookInput } from "./rollover-types.js";
 
 const DEFAULT_FALLBACK_HOLD_MS = 30 * 60_000;
 

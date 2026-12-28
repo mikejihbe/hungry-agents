@@ -6,7 +6,7 @@ The [README](../README.md) covers what it does and how to use it. This page cove
 
 ## Pick an account
 
-An account is picked when a new process starts: a wrapped CLI, `open`, `dispatch` or `spawn`. Subagents inside a session run on that session's account.
+An account is picked when a new process starts: `open`, `dispatch` or `spawn`. Subagents inside a session run on that session's account.
 
 1. **Tags.** Accounts whose tags don't match the repository are out.
 2. **Pace.** Long windows, such as 7 days, follow a line from 0% to 90% used, plus a 15% burst allowance. An account ahead of that line rests until the clock catches up.
@@ -24,11 +24,11 @@ Hooks estimate usage on every tool call, between live readings.
 | Below 85% | `ACTIVE` | Everything |
 | 85% to 90% | `DRAINING` | Everything. It is told to finish the edit, commit and write a handoff |
 | 90% | `WRAPPING_UP` | Four more calls: git status, diff, add, commit and stash, and the handoff |
-| 93%, or the calls are used up | `FUSED` | Nothing. The session moves |
+| 93%, or the calls are used up | `ROLLING_OVER` | Nothing. The session moves |
 
-These are the `warn-at`, `fuse-at`, `grace-calls` and `abort-at` settings. A new account that isn't `--no-overage` gets a 92% limit instead of 90%, and the other two shift with it.
+These are the `warn-at`, `rollover-at`, `grace-calls` and `abort-at` settings. A new account that isn't `--no-overage` gets a 92% limit instead of 90%, and the other two shift with it.
 
-When the turn ends, the wrapper stops the CLI and starts the next account in the same terminal, with the original task, the transcript and the handoff. The session keeps its id, so parents and children still reach it. A child that has reported its result is left alone.
+When the turn ends, Hungry Agents stops the CLI and starts the next account in the same terminal, with the original task, the transcript and the handoff. The session keeps its id, so parents and children still reach it. A child that has reported its result is left alone.
 
 ## Count paid overflow
 
@@ -52,8 +52,7 @@ Anything the account's folder already holds is left alone. Your Claude `settings
 
 ## Read usage per provider
 
-- **Claude, Antigravity:** read live.
-- **Grok:** Grok Build 2.x has no usage endpoint. Record it with `hungry-agents set-quota grok:<name> <window> <pct>`. Sign-ins from Grok CLI 1.x don't carry over.
+- **Claude, Antigravity, Grok:** read live. If a reading fails, record it with `hungry-agents set-quota <account> <window> <pct>`.
 - **Cursor:** read live, against the first-party pool and the billing cycle. If you map a tier to a Claude or Gemini model, bind it to the API pool: `hungry-agents account model cursor:team --tier high --model <id> --windows billing-cycle,billing-cycle-api`.
 - **OpenCode:** checked for health only. It has no quota.
 
@@ -66,7 +65,7 @@ These are the macOS and Linux defaults. `hungry-agents config show` prints yours
 | `~/.config/hungry-agents/config.toml` | Accounts, windows, tiers |
 | `~/.config/hungry-agents/mcp.json` | Shared MCP servers |
 | `~/.local/share/hungry-agents/profiles/` | One sign-in folder per account |
-| `~/.local/share/hungry-agents/shims/` | The wrappers |
+| `~/.local/share/hungry-agents/plugins/` | The hooks and plugins each CLI loads |
 | `~/.local/state/hungry-agents/quotas/` | Latest usage readings |
 | `~/.local/state/hungry-agents/leases/` | Running sessions |
 | `~/.local/state/hungry-agents/handoffs/` | Handoffs, kept out of your git worktree |

@@ -13,7 +13,7 @@ import {
 } from "../src/orchestration/terminal-backends/rex-cli.js";
 import { rexBackend, spawnChildInRex } from "../src/orchestration/terminal-backends/rex.js";
 import type { SpawnRow } from "../src/orchestration/types.js";
-import { resolveDistBundlePaths } from "../src/shims/harness-artifacts.js";
+import { resolveDistBundlePaths } from "../src/launch/harness-artifacts.js";
 import { sandbox, tempDir, withEnv } from "./helpers.js";
 
 const fakeRex = resolve("test/fixtures/fake-rex.mjs");
@@ -45,7 +45,7 @@ test("resolveRexBinary finds rex on the PATH it is given", () => {
   const bin = tempDir();
   copyFileSync(fakeRex, join(bin, "rex"));
   chmodSync(join(bin, "rex"), 0o755);
-  assert.equal(resolveRexBinary(sandbox().paths, { PATH: bin }), join(bin, "rex"));
+  assert.equal(resolveRexBinary({ PATH: bin }), join(bin, "rex"));
 });
 
 test("rex backend delivers nudges and reads the tail", async () => {

@@ -7,7 +7,7 @@ Hungry Agents orchestration is **complete without any terminal integration**.
 | **agents.sqlite + hooks** | Yes (core) | Parent↔child messages, drain into `additionalContext`, `agents status` |
 | **Terminal backend** | No (add-on) | Where the child TUI runs, PTY nudge wake, optional tail ring log |
 
-Default backend id: **`hooks_only`** — you launch the child yourself (`dispatch`, shim, tmux, etc.); HA only tracks leases and IPC messages.
+Default backend id: **`hooks_only`** — you launch the child yourself (`open`, `dispatch`, tmux, etc.); HA only tracks leases and IPC messages.
 
 ## Built-in backends
 

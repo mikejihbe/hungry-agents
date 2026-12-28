@@ -8,7 +8,7 @@ export interface DistBundlePaths {
   nodeExecPath: string;
   distDir: string;
   cliMjs: string;
-  shimMjs: string;
+  sessionMjs: string;
   hookMjs: string;
   mcpMjs: string;
   rexLaunchMjs: string;
@@ -17,12 +17,12 @@ export interface DistBundlePaths {
 export function resolveDistBundlePaths(): DistBundlePaths {
   const here = dirname(fileURLToPath(import.meta.url));
   // Tests are bundled next to `dist`, not in it.
-  const distDir = [here, resolve(here, "..", "dist")].find((dir) => existsSync(join(dir, "shim.mjs"))) ?? here;
+  const distDir = [here, resolve(here, "..", "dist")].find((dir) => existsSync(join(dir, "session.mjs"))) ?? here;
   return {
     nodeExecPath: process.execPath,
     distDir,
     cliMjs: join(distDir, "cli.mjs"),
-    shimMjs: join(distDir, "shim.mjs"),
+    sessionMjs: join(distDir, "session.mjs"),
     hookMjs: join(distDir, "hook.mjs"),
     mcpMjs: join(distDir, "mcp.mjs"),
     rexLaunchMjs: join(distDir, "rex-launch.mjs"),
@@ -92,7 +92,7 @@ export function ensureHarnessPluginArtifacts(
   writeJsonFile(join(artifacts.claudePluginDir, ".claude-plugin", "plugin.json"), {
     name: "hungry-agents",
     version: "0.4.0",
-    description: "Quota-paced 85% drain warning, 90% wrap-up fuse, and budget MCP tools",
+    description: "Quota-paced 85% drain warning, 90% rollover, and budget MCP tools",
   });
   // Stays running while the session is idle, so a child's result can start a turn.
   const mailWatch = { ...hookCommand(runner, "claude", "MailWatch", 86_400), asyncRewake: true };

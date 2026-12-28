@@ -3,13 +3,13 @@ name: hungry-agents
 description: >-
   Quota-routed child sessions and parent/child IPC when HUNGRY_AGENTS_LEASE_ID is set.
   Use for "spawn a child", "delegate to another account", "hungry-agents", fan-out,
-  supervise workers, orchestration under Hungry Agents shims — NOT Orca worktree workers.
+  supervise workers, orchestration under Hungry Agents — NOT Orca worktree workers.
   Replaces the old quota-dispatch skill name; do not confuse with Orca's orchestration skill.
 ---
 
 # Hungry Agents orchestration
 
-**Trigger:** `HUNGRY_AGENTS_LEASE_ID` is set (agy/claude/grok shim session), or the user asks to spawn a **quota-routed child** / use another account.
+**Trigger:** `HUNGRY_AGENTS_LEASE_ID` is set (a session Hungry Agents started), or the user asks to spawn a **quota-routed child** / use another account.
 
 **Mandatory:** Use Hungry Agents `spawn` / MCP `spawn_child` plus `agents` IPC. **Never** use the host's in-process `Task` / `invoke_subagent` / subagent tools for delegatable work — those stay on the parent lease and ignore quota routing.
 
@@ -52,7 +52,7 @@ agy’s default **command sandbox** blocks reads under `~/.config` and `~/Librar
 
 ## agy hooks, MCP, and Rex
 
-- SessionStart / hooks inject `[hungry-agents]` lease context when the agy shim is used; Hooks and MCP servers are installed in `~/.gemini/config` (agy ignores `GEMINI_CONFIG_DIR`); they do nothing outside a hungry-agents lease.
+- SessionStart / hooks inject `[hungry-agents]` lease context when Hungry Agents starts agy; Hooks and MCP servers are installed in `~/.gemini/config` (agy ignores `GEMINI_CONFIG_DIR`); they do nothing outside a hungry-agents lease.
 - Inside Rex (`REX_BLOCK` + `REX_SERVER`): default backend is `rex`. If `rex ls` fails (often sandbox), spawn **errors** unless you pass `--terminal-backend hooks_only` explicitly.
 
 ```bash

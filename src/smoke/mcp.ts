@@ -12,8 +12,8 @@ import {
   writeClaudeMcpConfig,
 } from "../mcp/shared.js";
 import type { HungryPaths } from "../paths.js";
-import { resolveAgyMcpConfigPath } from "../shims/agy-hooks.js";
-import { resolveDistBundlePaths } from "../shims/harness-artifacts.js";
+import { resolveAgyMcpConfigPath } from "../launch/agy-hooks.js";
+import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import type { HarnessId } from "../types.js";
 import { checksAbout, errorText, type SmokeCheck } from "./types.js";
 

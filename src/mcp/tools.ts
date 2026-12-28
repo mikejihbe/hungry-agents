@@ -81,7 +81,7 @@ const TOOLS: Tool[] = [
   ),
   tool(
     "budget_status",
-    "Return this agent session's live quota utilization, pace-corridor ceiling, lease state (ACTIVE/DRAINING/WRAPPING_UP/FUSED), dedicated handoff_file path, and remaining wrap-up grace calls.",
+    "Return this agent session's live quota utilization, pace-corridor ceiling, lease state (ACTIVE/DRAINING/WRAPPING_UP/ROLLING_OVER), dedicated handoff_file path, and remaining wrap-up grace calls.",
     {},
     [],
     ({ config, store }) => buildLeaseBudgetView(config, store, process.env.HUNGRY_AGENTS_LEASE_ID ?? null),

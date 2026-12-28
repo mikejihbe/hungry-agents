@@ -8,7 +8,7 @@ import type { HungryPaths } from "../paths.js";
 import { emitScopeWarning } from "../project/scope.js";
 import { selectAccount } from "../scheduler/engine.js";
 import { ensureFreshProbesForRouting, ROUTING_PROBE_MIN_INTERVAL_SEC } from "../scheduler/probe-refresh.js";
-import { type DistBundlePaths, resolveDistBundlePaths } from "../shims/harness-artifacts.js";
+import { type DistBundlePaths, resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import type { FsStateStore } from "../state/fs-store.js";
 import type { CapabilityTier, HarnessId, HungryConfig, RoutingResult } from "../types.js";
 
@@ -30,7 +30,7 @@ export async function routeWorkForTier(
   return routing;
 }
 
-/** Where a launched shim writes its lease id, so that the launcher learns it. */
+/** Where a launched session writes its lease id, so that the launcher learns it. */
 export function newLeaseOutFilePath(prefix = "ha-lease"): string {
   return join(tmpdir(), `${prefix}-${process.pid}-${randomUUID().slice(0, 8)}.txt`);
 }
@@ -51,7 +51,7 @@ export async function waitForLeaseOutFile(leaseOutFile: string, timeoutMs: numbe
   return null;
 }
 
-export interface ShimLaunchRequest {
+export interface SessionLaunchRequest {
   cli: HarnessId;
   accountId: string;
   tier: CapabilityTier;
@@ -62,18 +62,16 @@ export interface ShimLaunchRequest {
   importContextFile?: string | null;
   leaseOutFile?: string;
   attachAsChild?: boolean;
-  /** Most times the shim may move the session to another account. */
+  /** Most times the session may move to another account. */
   maxRollovers?: number;
 }
 
-export function buildShimLaunchEnv(req: ShimLaunchRequest): NodeJS.ProcessEnv {
+export function buildSessionLaunchEnv(req: SessionLaunchRequest): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     HUNGRY_AGENTS_FORCE_ACCOUNT: req.accountId,
     HUNGRY_AGENTS_TIER: req.tier,
     HUNGRY_AGENTS_LEASE_OUT_FILE: req.leaseOutFile ?? newLeaseOutFilePath(),
-    // The shim runs as `node shim.mjs` here, not through PATH, so this is no loop.
-    HUNGRY_AGENTS_SHIM_DEPTH: "0",
   };
   if (req.resumeLeaseId) env.HUNGRY_AGENTS_RESUME_LEASE = req.resumeLeaseId;
   if (req.parentLeaseId) {
@@ -86,17 +84,17 @@ export function buildShimLaunchEnv(req: ShimLaunchRequest): NodeJS.ProcessEnv {
   return env;
 }
 
-export function buildShimNodeArgv(bundles: DistBundlePaths, cli: HarnessId, cliArgs: string[]): string[] {
-  return [bundles.shimMjs, "--shim-cli", cli, "--", ...cliArgs];
+export function buildSessionNodeArgv(bundles: DistBundlePaths, cli: HarnessId, cliArgs: string[]): string[] {
+  return [bundles.sessionMjs, "--cli", cli, "--", ...cliArgs];
 }
 
 /** Runs a session in this terminal until it ends. */
-export function runShimSessionSync(req: ShimLaunchRequest): { status: number | null; leaseId: string | null } {
+export function runSessionSync(req: SessionLaunchRequest): { status: number | null; leaseId: string | null } {
   const bundles = resolveDistBundlePaths();
   const leaseOutFile = newLeaseOutFilePath();
-  const { status } = spawnSync(bundles.nodeExecPath, buildShimNodeArgv(bundles, req.cli, req.cliArgs), {
+  const { status } = spawnSync(bundles.nodeExecPath, buildSessionNodeArgv(bundles, req.cli, req.cliArgs), {
     stdio: "inherit",
-    env: buildShimLaunchEnv({ ...req, leaseOutFile }),
+    env: buildSessionLaunchEnv({ ...req, leaseOutFile }),
   });
   return { status, leaseId: takeLeaseId(leaseOutFile) };
 }

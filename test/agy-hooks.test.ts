@@ -9,7 +9,7 @@ import {
   HUNGRY_AGY_HOOK_SET_ID,
   resolveAgyHooksJsonPath,
   resolveAgyMcpConfigPath,
-} from "../src/shims/agy-hooks.js";
+} from "../src/launch/agy-hooks.js";
 import { tempDir, writeJson } from "./helpers.js";
 
 test("ensureAgyProfileHooks merges into gemini config hooks.json and mcp_config.json", () => {

@@ -7,13 +7,13 @@ import { buildHeadlessArgs, buildInteractiveArgs } from "../harness/argv.js";
 import { waitInstruction } from "../hooks/mail-watch.js";
 import type { HungryPaths } from "../paths.js";
 import {
-  buildShimLaunchEnv,
-  buildShimNodeArgv,
+  buildSessionLaunchEnv,
+  buildSessionNodeArgv,
   newLeaseOutFilePath,
   routeWorkForTier,
   waitForLeaseOutFile,
 } from "../session/routed-launcher.js";
-import { resolveDistBundlePaths } from "../shims/harness-artifacts.js";
+import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { CapabilityTier, HarnessId } from "../types.js";
 import { type AgentsStore, tailLogPath, withAgentsStore } from "./db.js";
@@ -170,9 +170,9 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
   const prompt = childPrompt(cli, task);
   const cliArgs = interactive ? buildInteractiveArgs(cli, prompt, opts.extraArgs) : buildHeadlessArgs(cli, prompt, opts.extraArgs);
   const leaseOutFile = newLeaseOutFilePath("ha-spawn-lease");
-  const env = buildShimLaunchEnv({ cli, accountId: account_id, tier, cliArgs, parentLeaseId, leaseOutFile });
+  const env = buildSessionLaunchEnv({ cli, accountId: account_id, tier, cliArgs, parentLeaseId, leaseOutFile });
   const node = bundles.nodeExecPath;
-  const shimArgv = buildShimNodeArgv(bundles, cli, cliArgs);
+  const sessionArgv = buildSessionNodeArgv(bundles, cli, cliArgs);
   const spawnId = randomUUID();
 
   const startInRex = (): StartedChild => {
@@ -181,7 +181,7 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
       collectRexAnchorWindows(agents, rootLeaseId, parentLeaseId),
     ]);
     const handle = spawnChildInRex(paths, {
-      argv: [node, ...shimArgv],
+      argv: [node, ...sessionArgv],
       env,
       cwd: process.cwd(),
       label: opts.label?.trim() || `ha-${cli}-${seq}-${rootLeaseId.slice(0, 6)}`,
@@ -195,7 +195,7 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
   };
   const startUnderSupervisor = async (): Promise<StartedChild> => {
     const pid = await supervisorSpawnPty(paths, rootLeaseId, {
-      argv: [node, ...shimArgv],
+      argv: [node, ...sessionArgv],
       env,
       cwd: process.cwd(),
       leaseOutFile,
@@ -206,8 +206,8 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
   let started: StartedChild;
   if (backendId === "rex") started = startInRex();
   else if (backendId === "internal") started = await startUnderSupervisor();
-  else if (detached) started = startDetached(node, shimArgv, env, tailLogPath(paths, rootLeaseId, spawnId));
-  else started = startInShell(node, shimArgv, env);
+  else if (detached) started = startDetached(node, sessionArgv, env, tailLogPath(paths, rootLeaseId, spawnId));
+  else started = startInShell(node, sessionArgv, env);
 
   const result = {
     root_lease_id: rootLeaseId,

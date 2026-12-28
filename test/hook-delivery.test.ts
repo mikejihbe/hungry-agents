@@ -6,7 +6,7 @@ import { runManagedHookPipeline } from "../src/hooks/managed-pipeline.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import { drainAgentsForHook } from "../src/orchestration/hook-drain.js";
 import { parseStdinHookPayload } from "../src/hooks/normalize.js";
-import type { HookVerdict, NormalizedHookInput } from "../src/scheduler/fuse-types.js";
+import type { HookVerdict, NormalizedHookInput } from "../src/scheduler/rollover-types.js";
 import { mail, sandbox } from "./helpers.js";
 
 const render = (harness: "claude" | "grok" | "agy", event: NormalizedHookInput["event"], systemNotice?: string) =>
@@ -60,8 +60,8 @@ test("mail stays unread on an event that cannot show it", () => {
     ["claude", "Stop", "ACTIVE"],
     ["agy", "PostToolUse", "ACTIVE"],
     // About to move, so its mail is for the next account.
-    ["agy", "Stop", "FUSED"],
-    ["grok", "Stop", "FUSED"],
+    ["agy", "Stop", "ROLLING_OVER"],
+    ["grok", "Stop", "ROLLING_OVER"],
   ] as const) {
     const s = session(harness);
     s.store.updateLease(s.leaseId, (l) => (l.state = state));

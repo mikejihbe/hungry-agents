@@ -12,21 +12,14 @@ Needs Node.js 22 or newer.
 
 ```bash
 npm install -g hungry-agents
-hungry-agents install      # wraps claude, grok, agy, opencode and cursor-agent; edits your shell startup files
+hungry-agents install      # hooks and the agent skill; also removes the shims older versions put on your PATH
 hungry-agents doctor       # checks the setup
 
 # from a checkout instead of npm
 npm run install-global
 ```
 
-Commands for accounts you haven't added go straight to the real CLI.
-
-To leave your shell alone, and start sessions with `hungry-agents open`:
-
-```bash
-HUNGRY_AGENTS_SKIP_POSTINSTALL=1 npm install -g hungry-agents
-hungry-agents install --no-modify-path
-```
+Your own `claude`, `grok`, `agy` and `opencode` commands stay as they are.
 
 ## Add your accounts
 
@@ -51,11 +44,10 @@ A permission flag you pass after `--` only applies to that CLI. If the session m
 
 ## Run sessions
 
-Keep typing `claude`, `grok`, `agy` or `opencode`. To let Hungry Agents choose the CLI too:
-
 ```bash
 hungry-agents open                          # best account, any CLI
 hungry-agents open --cli claude --tier high
+hungry-agents open --cli claude -- --resume   # anything after -- goes to the CLI
 hungry-agents dispatch --tier medium --prompt "Add retry backoff and run the tests"   # unattended
 hungry-agents pick --tier medium --json     # just tell me which account
 ```
@@ -79,7 +71,7 @@ hungry-agents resume <lease-id>
 hungry-agents resume-session <id>    # reopen a session from any CLI on an account with quota
 ```
 
-## Separate work and personal
+## Tag logins for work/personal/other
 
 ![Which accounts a repository can use](assets/scheduling-tags.svg)
 
@@ -108,21 +100,21 @@ The cap counts sessions run through Hungry Agents, at API list prices. It's an e
 
 | Tier | Typical work | `claude` | `grok` | `agy` | `cursor` | `opencode` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `max` | Architecture | `claude-fable` | `grok-4.7` high | `gemini-4-neon-high` | `grok-4.7-xhigh` | |
-| `high` | Specs, review, deep bugs | `opus` | `grok-4.7` medium | `gemini-4-carbon-high` | `grok-4.7-high` | |
-| `medium` (default) | Features, fixes | `sonnet` | `composer-2.5` medium | `gemini-4-carbon-medium` | `composer-2.5` | overflow |
-| `low` | Exploration, docs, lint | `haiku` | `composer-2.5` low | `gemini-4-hydrogen-low` | `composer-2.5` | first choice |
+| `max` | Architecture | Fable, high | Grok, high | Gemini Neon, high | Grok, xhigh | |
+| `high` | Specs, review, deep bugs | Opus, high | Grok, medium | Gemini Carbon, high | Grok, high | |
+| `medium` (default) | Features, fixes | Sonnet, medium | Composer, medium | Gemini Carbon, medium | Composer | overflow |
+| `low` | Exploration, docs, lint | Haiku, low | Composer, low | Gemini Hydrogen, low | Composer | first choice |
 
-The tiers are lossy compression: models in the same row have different strengths. Change any of them:
+Models in the same row have different strengths. `hungry-agents config show` lists the exact model each account uses. Change any of them:
 
 ```bash
 hungry-agents account model claude:work --tier max --model claude-fable --effort high
 hungry-agents config set default-tier high
 ```
 
-## Delegate to other accounts
+## Delegate to the best accounts
 
-An agent can start child sessions on any account and hear back when they finish. Ask it to "spawn a child", or do it yourself from inside a session:
+Agents are instructed to start sub-tasks with `hungry-agents`. Tasks can spawn on other harnesses, and they report to their parents when they finish. You can also start one yourself from inside a session:
 
 ```bash
 hungry-agents spawn --tier low --prompt "Triage the failing tests" --detach
@@ -130,7 +122,24 @@ hungry-agents agents send --to <child-lease> --body "Skip the flaky ones"
 hungry-agents agents status --all
 ```
 
-A CLI's built-in subagents stay on the parent's account. See [orchestration](docs/ORCHESTRATION.md) and [terminal backends](docs/TERMINAL-BACKENDS.md).
+See [orchestration](docs/ORCHESTRATION.md) for messages, waiting and closing.
+
+## Watch child sessions
+
+Children run in the background and need no particular terminal. A terminal backend gives them a screen:
+
+| Backend | What you get |
+| :--- | :--- |
+| `hooks_only` (default) | Messages between agents, with no window |
+| `rex` (default inside [Rex](https://www.superlogical.com/rex/docs)) | Each child in its own Rex block |
+| `internal` | A built-in terminal for each child, which you can read with `agents tail` |
+
+```bash
+hungry-agents agents backends    # which ones work here
+hungry-agents spawn --tier low --prompt "Triage the failing tests" --detach --terminal-backend rex
+```
+
+See [terminal backends](docs/TERMINAL-BACKENDS.md).
 
 ## Share MCP servers
 
@@ -138,20 +147,24 @@ Ask any agent to "add the Linear MCP", or:
 
 ```bash
 hungry-agents mcp add linear --url https://mcp.linear.app/mcp   # one sign-in, every CLI and account except cursor
+
+hungry-agents mcp add linear --url https://mcp.linear.app/mcp --tags work       # only accounts tagged work
+hungry-agents mcp add linear --url https://mcp.linear.app/mcp --tags personal   # same server, separate sign-in
+
 hungry-agents mcp status                                        # what each account gets
 hungry-agents mcp remove linear
 ```
 
-Servers follow your work and personal tags. Running sessions need a restart to see a new one.
+Without `--tags`, a server gets the tags of the project you're in. In an untagged project, every account gets it. Running sessions need a restart to see a new one.
 
 ## Change the limits
 
 ```bash
-hungry-agents config set warn-at 85%    # when the agent is told to wrap up
-hungry-agents config set fuse-at 90%    # when the session rolls over
+hungry-agents config set warn-at 85%        # when the agent is told to wrap up
+hungry-agents config set rollover-at 90%    # when the session rolls over
 hungry-agents account set claude:work --hard-limit 80% --concurrency 3
 hungry-agents account window grok:work 7d --duration 168h --pacing corridor --target 90%
-hungry-agents set-quota grok:work 7d 40%   # Grok Build doesn't report usage, so record it by hand
+hungry-agents set-quota grok:work 7d 40%   # record usage by hand if a live reading fails
 ```
 
 Every command takes `--help`.
@@ -167,7 +180,7 @@ Every command takes `--help`.
 | :--- | :--- |
 | Account switching for Claude Code only, with a dashboard and menu bar | [claude-swap](https://github.com/realiti4/claude-swap) |
 | Claude or Codex accounts swapped mid-conversation, through a local proxy | [TeamClaude](https://github.com/KarpelesLab/teamclaude) |
-| One API endpoint in front of many subscriptions | [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) |
+| One API endpoint in front of many subscriptions | [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI), or [VibeProxy](https://github.com/automazeio/vibeproxy) for a Mac menu bar app built on it |
 | Claude Code running on other providers' models | [CCS](https://github.com/kaitranntt/ccs) |
 | Parallel agents in worktrees, with review | [Orca](https://github.com/stablyai/orca), [Claude Squad](https://github.com/smtg-ai/claude-squad) |
 | MCP servers installed across agents, and nothing else | [add-mcp](https://github.com/neondatabase/add-mcp) |
@@ -178,9 +191,10 @@ Hungry Agents is for moving one task between different CLIs as quota runs out, a
 ## Uninstall
 
 ```bash
-hungry-agents uninstall --dry-run                          # list what would go
-hungry-agents uninstall                                    # keeps your sign-ins
-hungry-agents uninstall --purge-state --purge-profiles     # removes them too
+hungry-agents uninstall --dry-run    # list what would go
+hungry-agents uninstall              # keeps your config, sign-ins and history
+hungry-agents uninstall --purge      # removes those too
+npm uninstall -g hungry-agents
 ```
 
 For pacing, file locations and what carries over from your own setup, see [how it works](docs/HOW-IT-WORKS.md).

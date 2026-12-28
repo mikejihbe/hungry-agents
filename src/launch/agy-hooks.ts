@@ -10,7 +10,9 @@ import {
 } from "./harness-artifacts.js";
 import { userDataDir } from "./runner.js";
 
-export const HUNGRY_AGY_HOOK_SET_ID = "hungry-agents-fuse";
+export const HUNGRY_AGY_HOOK_SET_ID = "hungry-agents";
+/** With the name releases up to 0.4 used, whose hooks would run beside ours. */
+export const OUR_AGY_HOOK_SETS = [HUNGRY_AGY_HOOK_SET_ID, "hungry-agents-fuse"];
 
 /**
  * agy reads hooks and MCP servers only from `$HOME/.gemini/config`. It ignores
@@ -33,8 +35,9 @@ export function ensureAgyProfileIntegration(env: NodeJS.ProcessEnv): { hooksFile
   const runner = currentRunner(userDataDir(env));
   const hook = (event: string) => hookCommand(runner, "agy", event);
   const hooksFile = resolveAgyHooksJsonPath(env);
+  const others = Object.entries(readJsonObject(hooksFile)).filter(([name]) => !OUR_AGY_HOOK_SETS.includes(name));
   writeJsonFile(hooksFile, {
-    ...readJsonObject(hooksFile),
+    ...Object.fromEntries(others),
     [HUNGRY_AGY_HOOK_SET_ID]: {
       enabled: true,
       PreToolUse: [{ matcher: "*", hooks: [hook("PreToolUse")] }],

@@ -6,7 +6,7 @@ import { addSharedServer, defaultTags } from "./registry.js";
 
 const HARNESSES = new Set(["claude", "agy", "grok", "opencode"]);
 
-export function isMcpAdd(argv: string[]): boolean {
+function isMcpAdd(argv: string[]): boolean {
   return argv[0] === "mcp" && argv[1] === "add" && !argv.includes("--help") && !argv.includes("-h");
 }
 

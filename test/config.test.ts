@@ -22,7 +22,7 @@ test("a bad config is refused, saying what is wrong", () => {
     ["not toml [", /Invalid TOML/],
     ["version = 2", /Unsupported config version/],
     ["[defaults]\nwarn_watermark = 0.95", /Watermarks must satisfy/],
-    ["[defaults]\nfuse_watermark = 1.5", /fuse_watermark/],
+    ["[defaults]\nrollover_watermark = 1.5", /rollover_watermark/],
     ["[defaults]\nwrap_up_grace_calls = 2.5", /integer in \[0, 20\]/],
     ["[defaults]\nprobe_interval_sec = nan", /probe_interval_sec/],
     ['[defaults]\ndefault_tier = "huge"', /must be one of/],

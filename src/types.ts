@@ -2,7 +2,7 @@ export const HARNESS_IDS = ["claude", "grok", "agy", "cursor", "opencode"] as co
 export type HarnessId = (typeof HARNESS_IDS)[number];
 
 /**
- * Upstream binary each harness shim resolves and wraps. Most harness CLIs are
+ * The binary each harness is started with. Most harness CLIs are
  * named after their harness id; `cursor` is the exception (`cursor` opens the
  * IDE, `cursor-agent` is the CLI we route).
  */
@@ -13,14 +13,6 @@ export const HARNESS_BINARY_NAMES: Record<HarnessId, string> = {
   cursor: "cursor-agent",
   opencode: "opencode",
 };
-
-export function resolveHarnessIdForBinaryName(
-  binaryName: string,
-): HarnessId | undefined {
-  return HARNESS_IDS.find(
-    (cli) => HARNESS_BINARY_NAMES[cli] === binaryName.toLowerCase(),
-  );
-}
 
 export const CAPABILITY_TIERS = ["max", "high", "medium", "low"] as const;
 export type CapabilityTier = (typeof CAPABILITY_TIERS)[number];
@@ -96,7 +88,7 @@ export interface AccountSpec {
   /** Scheduling tags; empty = eligible for any project (universal). */
   tags: string[];
   /**
-   * Strict included-quota mode: fuse at `hard_limit` and fail closed on
+   * Strict included-quota mode: roll over at `hard_limit` and fail closed on
    * stale/missing probes so the account never drifts into paid overage.
    * `false` = allow overage (soft cap; pair with `max_overage_usd` for a budget).
    * Legacy config key `overage_capable` (same polarity) is still accepted.
@@ -104,7 +96,7 @@ export interface AccountSpec {
   included_only: boolean;
   /**
    * Max attributed API-list-price USD per calendar month (UTC) for paid overflow
-   * on this account. `null`/unset = included-quota only (fuse at hard_limit).
+   * on this account. `null`/unset = included-quota only (roll over at hard_limit).
    * `0` = same strict cap as unset. `> 0` enables last-resort paid overflow.
    */
   max_overage_usd: number | null;
@@ -121,7 +113,7 @@ export interface AccountSpec {
 export interface DefaultsConfig {
   default_tier: CapabilityTier;
   warn_watermark: number;
-  fuse_watermark: number;
+  rollover_watermark: number;
   hard_abort_watermark: number;
   wrap_up_grace_calls: number;
   probe_interval_sec: number;
@@ -193,7 +185,7 @@ export type LeaseState =
   | "ACTIVE"
   | "DRAINING"
   | "WRAPPING_UP"
-  | "FUSED"
+  | "ROLLING_OVER"
   | "EXITED";
 
 export interface OptimisticTurnEntry {

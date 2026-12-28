@@ -23,7 +23,7 @@ import { dirname, join } from "node:path";
 export interface CursorIsolationPlan {
   /**
    * Env overrides for the login flow and every dispatched session. Stored on
-   * the account's `env` so the shim forwards them automatically.
+   * the account's `env` so every launch gets them.
    */
   env: Record<string, string>;
   /** Absolute path of the profile's auth.json; wire into `collector_options.auth_file`. */

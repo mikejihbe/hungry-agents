@@ -1,8 +1,8 @@
 import { loadConfig } from "../config/schema.js";
 import { drainAgentsForHook } from "../orchestration/hook-drain.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
-import { evaluateHookEvent } from "../scheduler/fuse-engine.js";
-import type { HookVerdict, NormalizedHookInput } from "../scheduler/fuse-types.js";
+import { evaluateHookEvent } from "../scheduler/rollover-engine.js";
+import type { HookVerdict, NormalizedHookInput } from "../scheduler/rollover-types.js";
 import { importContextHookNotice } from "../session/import-context.js";
 import { hasFreshHandoff, hasReported } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
@@ -42,8 +42,8 @@ function handoffNudge(store: FsStateStore, leaseId: string, paths: HungryPaths):
 }
 
 /**
- * Single hook path for every harness: fuse verdict, then orchestration inbox drain.
- * Harness adapters only render I/O; they do not re-run fuse or drain rules.
+ * Single hook path for every harness: quota verdict, then orchestration inbox drain.
+ * Harness adapters only render I/O; they do not re-run quota or drain rules.
  */
 export function runManagedHookPipeline(params: ManagedHookPipelineInput): HookVerdict {
   const verdict = runPipeline(params);
@@ -77,7 +77,7 @@ function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
     // agy and grok take Stop output only as a reason to keep going.
     if (harness === "agy" || harness === "grok") {
       // A spent session is about to move; its mail waits for the next account.
-      if (verdict.leaseState === "FUSED" || verdict.leaseState === "WRAPPING_UP") return verdict;
+      if (verdict.leaseState === "ROLLING_OVER" || verdict.leaseState === "WRAPPING_UP") return verdict;
       const alreadyContinued = input.stopContinued === true;
       const continueWith = stopWakeDirective({ leaseId, alreadyContinued, store, paths });
       return continueWith ? { ...verdict, continueWith } : verdict;

@@ -1,6 +1,6 @@
 import { basename, normalize, resolve } from "node:path";
 import type { DefaultsConfig, LeaseState, WindowEvaluation } from "../types.js";
-import type { HookVerdict, LeaseStateTransition, NormalizedHookInput, ThresholdVerdict } from "./fuse-types.js";
+import type { HookVerdict, LeaseStateTransition, NormalizedHookInput, ThresholdVerdict } from "./rollover-types.js";
 
 const ALLOWED_GIT_SUBCOMMANDS = new Set([
   "status",
@@ -90,23 +90,23 @@ function parseShellCommands(input: string): string[][] {
 }
 
 export function computeWindowThresholds(windows: WindowEvaluation[], defaults: DefaultsConfig): ThresholdVerdict {
-  const warnGap = Math.max(0.01, defaults.fuse_watermark - defaults.warn_watermark);
-  const abortGap = Math.max(0.0, defaults.hard_abort_watermark - defaults.fuse_watermark);
+  const warnGap = Math.max(0.01, defaults.rollover_watermark - defaults.warn_watermark);
+  const abortGap = Math.max(0.0, defaults.hard_abort_watermark - defaults.rollover_watermark);
   const verdict: ThresholdVerdict = {
     maxUtil: 0,
     triggeredHardAbort: false,
-    triggeredFuse: false,
+    triggeredRollover: false,
     triggeredWarn: false,
     summary: windows.length === 0 ? "unmetered" : "",
   };
-  for (const { window_id: id, effective_utilization: used, hard_limit: fuseAt } of windows) {
+  for (const { window_id: id, effective_utilization: used, hard_limit: rolloverAt } of windows) {
     if (used >= verdict.maxUtil) {
       verdict.maxUtil = used;
-      verdict.summary = `${id}=${(used * 100).toFixed(1)}%/${(fuseAt * 100).toFixed(0)}%`;
+      verdict.summary = `${id}=${(used * 100).toFixed(1)}%/${(rolloverAt * 100).toFixed(0)}%`;
     }
-    verdict.triggeredHardAbort ||= used >= Math.min(0.99, fuseAt + abortGap);
-    verdict.triggeredFuse ||= used >= fuseAt;
-    verdict.triggeredWarn ||= used >= Math.max(0, fuseAt - warnGap);
+    verdict.triggeredHardAbort ||= used >= Math.min(0.99, rolloverAt + abortGap);
+    verdict.triggeredRollover ||= used >= rolloverAt;
+    verdict.triggeredWarn ||= used >= Math.max(0, rolloverAt - warnGap);
   }
   return verdict;
 }
@@ -116,7 +116,7 @@ export function computeOverageDollarThresholds(spentUsd: number, capUsd: number)
   return {
     maxUtil: capUsd > 0 ? spentUsd / capUsd : 0,
     triggeredWarn: spentUsd >= warnAtUsd,
-    triggeredFuse: spentUsd >= capUsd,
+    triggeredRollover: spentUsd >= capUsd,
     triggeredHardAbort: spentUsd >= capUsd,
     summary: `paid overflow $${spentUsd.toFixed(2)}/$${capUsd.toFixed(2)}`,
   };
@@ -127,12 +127,12 @@ export function resolveLeaseStateTransition(
   graceRemaining: number,
   thresholds: ThresholdVerdict,
 ): LeaseStateTransition {
-  if (thresholds.triggeredHardAbort || leaseState === "FUSED") {
-    return { nextState: "FUSED", graceRemaining: 0 };
+  if (thresholds.triggeredHardAbort || leaseState === "ROLLING_OVER") {
+    return { nextState: "ROLLING_OVER", graceRemaining: 0 };
   }
-  if (thresholds.triggeredFuse || leaseState === "WRAPPING_UP") {
+  if (thresholds.triggeredRollover || leaseState === "WRAPPING_UP") {
     return {
-      nextState: graceRemaining <= 0 ? "FUSED" : "WRAPPING_UP",
+      nextState: graceRemaining <= 0 ? "ROLLING_OVER" : "WRAPPING_UP",
       graceRemaining,
     };
   }
@@ -158,12 +158,12 @@ export function decidePreToolUseVerdict(params: {
     graceRemaining,
     maxUtilization: thresholds.maxUtil,
   };
-  if (nextState === "FUSED") {
+  if (nextState === "ROLLING_OVER") {
     return {
       ...allowed,
       allow: false,
       graceRemaining: 0,
-      reason: `[hungry-agents] Quota fuse exhausted on ${accountId} (${thresholds.summary}). All tools are now blocked to prevent overage. End your turn now; hungry-agents then saves your handoff (${handoffTarget}) and moves this session to another account. Do not ask the user to exit.`,
+      reason: `[hungry-agents] Out of quota on ${accountId} (${thresholds.summary}). All tools are now blocked to prevent overage. End your turn now; hungry-agents then saves your handoff (${handoffTarget}) and moves this session to another account. Do not ask the user to exit.`,
     };
   }
   if (nextState === "DRAINING") {
@@ -190,7 +190,7 @@ export function decidePreToolUseVerdict(params: {
   const callsLeft = Math.max(0, graceRemaining - 1);
   return {
     ...allowed,
-    leaseState: callsLeft === 0 ? "FUSED" : "WRAPPING_UP",
+    leaseState: callsLeft === 0 ? "ROLLING_OVER" : "WRAPPING_UP",
     graceRemaining: callsLeft,
     systemNotice: `[hungry-agents] Wrap-up call permitted (${callsLeft} remaining on ${accountId}). Finish committing/stashing and call checkpoint_handoff (or write ${handoffTarget}), then stop.`,
   };
@@ -207,9 +207,9 @@ export function buildPostHookNotice(params: {
     case "DRAINING":
       return `[hungry-agents] Account ${accountId} is draining (${summary}). Wrap up current step, commit/stash, call checkpoint_handoff (or write ${handoffTarget}), and end your turn before 90%: hungry-agents then moves this session to another account by itself.`;
     case "WRAPPING_UP":
-      return `[hungry-agents] Account ${accountId} hit fuse watermark (${summary}). Only git status/diff/add/commit/stash and checkpoint_handoff / ${handoffTarget} are permitted (${transition.graceRemaining} calls left). End your turn when done; hungry-agents then moves this session to another account.`;
-    case "FUSED":
-      return `[hungry-agents] Account ${accountId} is FUSED (${summary}). End your turn now; hungry-agents then moves this session to another account.`;
+      return `[hungry-agents] Account ${accountId} reached its rollover limit (${summary}). Only git status/diff/add/commit/stash and checkpoint_handoff / ${handoffTarget} are permitted (${transition.graceRemaining} calls left). End your turn when done; hungry-agents then moves this session to another account.`;
+    case "ROLLING_OVER":
+      return `[hungry-agents] Account ${accountId} is out of quota (${summary}). End your turn now; hungry-agents then moves this session to another account.`;
     default:
       return undefined;
   }

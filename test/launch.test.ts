@@ -6,10 +6,10 @@ import { describe, it, mock } from "node:test";
 import { buildInteractiveArgs } from "../src/harness/argv.js";
 import { sharedMcpPath } from "../src/mcp/shared.js";
 import { childPrompt, childWindowLabel } from "../src/orchestration/spawn.js";
-import { buildShimLaunchEnv } from "../src/session/routed-launcher.js";
+import { buildSessionLaunchEnv } from "../src/session/routed-launcher.js";
 import { readSessionTask, rotatedArgs } from "../src/session/rotation.js";
-import { ensureHarnessPluginArtifacts } from "../src/shims/harness-artifacts.js";
-import { prepareSessionLaunchConfig } from "../src/shims/profile-setup.js";
+import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
+import { prepareSessionLaunchConfig } from "../src/launch/profile-setup.js";
 import type { AccountSpec, ModelTierSpec } from "../src/types.js";
 import { type Sandbox, sandbox, writeJson } from "./helpers.js";
 
@@ -178,11 +178,10 @@ describe("prepareSessionLaunchConfig", () => {
 });
 
 describe("starting a child", () => {
-  it("names the parent and starts outside any shim", () => {
-    const env = buildShimLaunchEnv({ cli: "claude", accountId: "a", tier: "medium", cliArgs: [], parentLeaseId: "parent" });
+  it("names the parent", () => {
+    const env = buildSessionLaunchEnv({ cli: "claude", accountId: "a", tier: "medium", cliArgs: [], parentLeaseId: "parent" });
     assert.equal(env.HUNGRY_AGENTS_PARENT_LEASE_ID, "parent");
     assert.equal(env.HUNGRY_AGENTS_RESUME_LEASE, undefined);
-    assert.equal(env.HUNGRY_AGENTS_SHIM_DEPTH, "0");
   });
 
   it("tells only grok children not to chain hungry-agents commands", () => {
