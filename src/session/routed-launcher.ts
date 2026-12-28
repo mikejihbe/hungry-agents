@@ -45,10 +45,11 @@ function takeLeaseId(leaseOutFile: string): string | null {
 export async function waitForLeaseOutFile(leaseOutFile: string, timeoutMs: number): Promise<string | null> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (existsSync(leaseOutFile)) return takeLeaseId(leaseOutFile);
+    // The session creates the file before it fills it, so an empty one is still on its way.
+    if (existsSync(leaseOutFile) && readFileSync(leaseOutFile, "utf8").trim()) break;
     await delay(50);
   }
-  return null;
+  return takeLeaseId(leaseOutFile);
 }
 
 export interface SessionLaunchRequest {
