@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { parseModelList, refreshModelLists } from "../src/collectors/models.js";
 import { KNOWN_MODELS, modelListFile, newestModel, readModelList, withCurrentModel } from "../src/config/models.js";
 import { loadConfig, loadConfigFromTomlString } from "../src/config/schema.js";
+import { invalidatePricingCatalogCache, priceForModel } from "../src/pricing/catalog.js";
 import { modelListChecks } from "../src/smoke/models.js";
 import { CAPABILITY_TIERS } from "../src/types.js";
 import { sandbox, withEnv, writeJson } from "./helpers.js";
@@ -46,6 +47,7 @@ describe("an account's model", () => {
       for (const tier of CAPABILITY_TIERS) {
         const { model } = withCurrentModel(account, account.models[tier]!, s.paths);
         assert.ok(model && KNOWN_MODELS[account.cli]!.includes(model), `${id} ${tier}`);
+        assert.doesNotMatch(model, /fast/, "fast variants cost more");
       }
     }
   });
@@ -81,6 +83,18 @@ describe("an account's model", () => {
     assert.equal(resolve("composer-*"), undefined);
     assert.equal(resolve("composer-2.5"), "composer-2.5");
   });
+});
+
+it("prices each Grok version by its own bundled entry", () => {
+  const { paths } = sandbox();
+  invalidatePricingCatalogCache();
+  const prices = KNOWN_MODELS.grok!.map((id) => [id, ...priceForModel(id, paths)]);
+  assert.deepEqual(prices, [
+    ["grok-4.7", 2, 6, 2.5, 0.5],
+    ["grok-4.7-build-fast", 4, 12, 5, 1],
+    ["grok-4.6", 2, 6, 2.5, 0.5],
+    ["grok-4.5", 2, 6, 2.5, 0.3],
+  ]);
 });
 
 describe("config saved with the old defaults", () => {

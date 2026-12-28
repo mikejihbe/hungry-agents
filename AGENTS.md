@@ -43,8 +43,8 @@ and warns `<account>:models:new` when the CLI lists one we have not seen. Then:
    when that can't be read. Remove ids the CLI no longer lists.
 2. If it is a new family, or a name whose version moved, decide whether a tier in
    `HARNESS_DEFAULTS` (`src/config/mutate.ts`) should use it. Never put an exact
-   version there.
-3. Add its price to `src/pricing/fallback.json`.
+   version there, or a `fast` variant: those cost more for the same model.
+3. Add its price to `src/pricing/fallback.json`, spelled as the CLI lists it.
 4. Run `npm run test:smoke:matrix`. Its `model_turn` checks run a turn on every
    tier, because a CLI can refuse a name that looks right.
 
