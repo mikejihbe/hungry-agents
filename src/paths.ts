@@ -46,9 +46,9 @@ export function resolveHungryPaths(
     return value ? expandTilde(value, home) : undefined;
   };
   const windows = platform === "win32";
-  const localAppData = env.LOCALAPPDATA || join(home, "AppData", "Local");
+  const localAppData = env["LOCALAPPDATA"] || join(home, "AppData", "Local");
   const base = {
-    config: windows ? env.APPDATA || join(home, "AppData", "Roaming") : join(home, ".config"),
+    config: windows ? env["APPDATA"] || join(home, "AppData", "Roaming") : join(home, ".config"),
     data: windows ? localAppData : join(home, ".local", "share"),
     state: windows ? join(localAppData, "State") : join(home, ".local", "state"),
   };

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { permissionBypassFlag } from "../src/harness/permissions.js";
 import { loadConfigFromTomlString } from "../src/config/schema.js";
-import { AccountSpec, HarnessId, PermissionMode } from "../src/types.js";
+import type { AccountSpec, HarnessId, PermissionMode } from "../src/types.js";
 
 const flag = (cli: HarnessId, extra: Partial<AccountSpec> = {}, argv: string[] = [], defaultMode: PermissionMode = "bypass") =>
   permissionBypassFlag({ account: { cli, ...extra } as AccountSpec, defaultMode, argv });

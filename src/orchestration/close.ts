@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { hostname } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
-import { HungryPaths } from "../paths.js";
+import type { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
-import { LeaseRecord } from "../types.js";
+import type { LeaseRecord } from "../types.js";
 import { AgentsStore, openAgentsStore } from "./db.js";
 import { listDescendantLeases } from "./root-lease.js";
 import { execRex, rexServerTarget } from "./terminal-backends/rex-cli.js";
@@ -93,10 +93,10 @@ export async function closeChild(
     /** Defaults to HUNGRY_AGENTS_LEASE_ID. Only an ancestor may close a child. */
     actor_lease_id?: string;
     /** Close even without a posted result, along with any children still running under it. */
-    force?: boolean;
+    force?: boolean | undefined;
   },
 ): Promise<{ ok: boolean; closed: ClosedSession[] }> {
-  const actor = opts.actor_lease_id ?? process.env.HUNGRY_AGENTS_LEASE_ID;
+  const actor = opts.actor_lease_id ?? process.env["HUNGRY_AGENTS_LEASE_ID"];
   if (!actor) {
     throw new Error("closing a child requires HUNGRY_AGENTS_LEASE_ID");
   }

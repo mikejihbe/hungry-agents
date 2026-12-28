@@ -165,7 +165,7 @@ export const AGENT_COMMANDS: Record<string, Command> = {
     notes: ["Non-Claude parents run this as a background command so completion wakes them."],
     examples: ["agents wait"],
     async run({ paths, store, values }) {
-      const leaseId = values.lease ? store.expandLeaseId(values.lease) : process.env.HUNGRY_AGENTS_LEASE_ID;
+      const leaseId = values.lease ? store.expandLeaseId(values.lease) : process.env["HUNGRY_AGENTS_LEASE_ID"];
       if (!leaseId) throw new Error("agents wait requires HUNGRY_AGENTS_LEASE_ID or --lease");
       const mail = await watchForChildMail({ leaseId, store, paths });
       say(mail ?? "No child results to wait for, or another wait is already running.");
@@ -187,7 +187,7 @@ export const AGENT_COMMANDS: Record<string, Command> = {
       const root = values.root === undefined ? undefined : store.expandLeaseId(values.root);
       if (values.json) return sayJson(runAgentsStatus(store, paths, { root_lease_id: root, all: values.all }));
       // Inside a session, default to its own tree; otherwise show every session.
-      const actor = process.env.HUNGRY_AGENTS_LEASE_ID?.trim();
+      const actor = process.env["HUNGRY_AGENTS_LEASE_ID"]?.trim();
       const scope = values.all ? undefined : (root ?? (actor ? resolveRootLeaseId(store, actor) : undefined));
       const tree = buildSessionTree(store, paths);
       process.stdout.write(

@@ -53,7 +53,7 @@ export async function routeFresh(
 }
 
 export async function runOpen(
-  opts: { tier?: CapabilityTier; cli?: HarnessId; extraArgs?: string[]; worktreePath?: string },
+  opts: { tier?: CapabilityTier; cli?: HarnessId | undefined; extraArgs?: string[]; worktreePath?: string },
   paths: HungryPaths,
   launchSession: typeof runSessionSync = runSessionSync,
 ) {
@@ -296,7 +296,7 @@ export const SESSION_COMMANDS: Record<string, Command> = {
     run({ store, values }) {
       const summaryMarkdown = values.summary?.trim();
       if (!summaryMarkdown) throw new Error('Say what is left to do: hungry-agents handoff --summary "…"');
-      const lease = store.getLease(process.env.HUNGRY_AGENTS_LEASE_ID ?? "");
+      const lease = store.getLease(process.env["HUNGRY_AGENTS_LEASE_ID"] ?? "");
       if (!lease) {
         throw new Error(
           "Not inside a managed session. Start one with `hungry-agents open`, or see `hungry-agents handoffs`.",

@@ -59,7 +59,7 @@ export function spawnChildInRex(
     /** Windows to place the new one after; the first live one wins, then the parent's. */
     candidateAfterWindowIds?: string[];
     /** Show the new window (default true; HUNGRY_AGENTS_REX_FOCUS overrides the default). */
-    focus?: boolean;
+    focus?: boolean | undefined;
     /** Keep the pane open after the command exits (HUNGRY_AGENTS_REX_KEEP_OPEN overrides the default). */
     keepOpen?: boolean;
   },
@@ -72,12 +72,12 @@ export function spawnChildInRex(
   }
   const session = rexSessionTarget(env);
   const windowLabel = input.windowLabel?.trimEnd() || label;
-  const focus = input.focus ?? envFlag(env.HUNGRY_AGENTS_REX_FOCUS) ?? true;
-  const keepOpen = input.keepOpen ?? envFlag(env.HUNGRY_AGENTS_REX_KEEP_OPEN) ?? false;
+  const focus = input.focus ?? envFlag(env["HUNGRY_AGENTS_REX_FOCUS"]) ?? true;
+  const keepOpen = input.keepOpen ?? envFlag(env["HUNGRY_AGENTS_REX_KEEP_OPEN"]) ?? false;
 
   // Look before spawning, while the parent's block is easy to tell from the new one.
   const blocks = listRexSessionBlocks(env);
-  const parentWindow = blocks.find((b) => b.block_id === env.REX_BLOCK?.trim())?.window_id;
+  const parentWindow = blocks.find((b) => b.block_id === env["REX_BLOCK"]?.trim())?.window_id;
   const anchor =
     input.candidateAfterWindowIds?.find((id) => blocks.some((b) => b.window_id === id)) ?? parentWindow;
 
@@ -145,7 +145,7 @@ function rexPostMortem(paths: HungryPaths, handle: TerminalSpawnHandle, blockId:
  * environment file it may not have read. Returns what could be learned first.
  */
 export function abandonRexChild(paths: HungryPaths, handle: TerminalSpawnHandle): string {
-  if (typeof handle.env_file === "string") rmSync(handle.env_file, { force: true });
+  if (typeof handle["env_file"] === "string") rmSync(handle["env_file"], { force: true });
   if (!handle.block_id) return "";
   const found = rexPostMortem(paths, handle, handle.block_id);
   const closed = execRex([...rexServerTarget(process.env), "block", "close", handle.block_id]);

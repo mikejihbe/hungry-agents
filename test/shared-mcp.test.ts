@@ -45,7 +45,7 @@ test("every harness gets the shared servers at launch", () => {
   if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
 
   const grok = launch(s, "grok");
-  const toml = readFileSync(join(grok.env.GROK_HOME!, "config.toml"), "utf8");
+  const toml = readFileSync(join(grok.env["GROK_HOME"]!, "config.toml"), "utf8");
   assert.match(toml, /\[mcp_servers\.web\]\nurl = "https:\/\/example\.invalid\/mcp"/);
   assert.match(toml, /\[mcp_servers\.local\.env\]\nK = "v"/);
 
@@ -54,7 +54,7 @@ test("every harness gets the shared servers at launch", () => {
   assert.deepEqual(Object.keys(agy.mcpServers).sort(), ["hungry-agents", "local", "web"]);
   assert.equal(agy.mcpServers.web.serverUrl, servers.web.url);
 
-  const oc = JSON.parse(launch(s, "opencode").env.OPENCODE_CONFIG_CONTENT!);
+  const oc = JSON.parse(launch(s, "opencode").env["OPENCODE_CONFIG_CONTENT"]!);
   assert.deepEqual(oc.mcp.servers.local.command, ["npx", "-y", "thing"]);
 });
 
@@ -114,7 +114,7 @@ test("tags decide which accounts get a server", () => {
 test("remote servers go through the proxy, with a sign-in kept per scope", () => {
   const s = sandbox();
   saveSharedMcp(s.paths, { linear: { url: "https://a.invalid", auth: "oauth" }, "crm@work": { url: "https://c.invalid" } });
-  const content = JSON.parse(launch(s, "opencode").env.OPENCODE_CONFIG_CONTENT!);
+  const content = JSON.parse(launch(s, "opencode").env["OPENCODE_CONFIG_CONTENT"]!);
   assert.deepEqual(Object.keys(content.mcp.servers), ["linear"]);
   const linear = content.mcp.servers.linear;
   assert.deepEqual(linear.command.slice(2), ["mcp-proxy", "serve", "https://a.invalid"]);

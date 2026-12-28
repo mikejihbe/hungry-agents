@@ -89,12 +89,13 @@ export function ensureGrokProfileHooks(grokHome: string, dataDir: string): strin
 /** False for a config the user wrote or edited, which is never touched. */
 function isGeneratedOpenCodeConfig(file: string): boolean {
   const config = readJsonObject(file);
-  const providers = Object.values((config.provider ?? {}) as Record<string, { name?: string } | null>);
+  const providers = Object.values((config["provider"] ?? {}) as Record<string, { name?: string } | null>);
   const keys = Object.keys(config);
   const onlyOurKeys = keys.every((key) => ["$schema", "model", "small_model", "provider"].includes(key));
   const local = providers.length > 0 && providers.every((p) => String(p?.name ?? "").startsWith("Local Inference ("));
   // Without a provider we write exactly these three, with one model for both.
-  const plain = !config.provider && keys.length === 3 && Boolean(config.$schema) && config.model === config.small_model;
+  const plain =
+    !config["provider"] && keys.length === 3 && Boolean(config["$schema"]) && config["model"] === config["small_model"];
   return onlyOurKeys && (local || plain);
 }
 
@@ -168,7 +169,7 @@ function injectDefault(launch: Launch, flag: string, value: string | undefined, 
 /** The user's real home, whatever config dirs the parent session was given. */
 function userHome({ baseEnv }: Launch): string {
   // An isolated cursor session has a HOME of ours, and hands the real one down.
-  return baseEnv.HUNGRY_AGENTS_USER_HOME || baseEnv.HOME || homedir();
+  return baseEnv["HUNGRY_AGENTS_USER_HOME"] || baseEnv["HOME"] || homedir();
 }
 
 /** The user's own config dir, or null when the account names one of theirs. */
@@ -188,7 +189,7 @@ function userConfigSource(launch: Launch, variable: "CLAUDE_CONFIG_DIR" | "GROK_
 
 function permissionFlag(account: AccountSpec, paths: HungryPaths, baseEnv: NodeJS.ProcessEnv, argv: string[]) {
   const flag = permissionBypassFlag({ account, defaultMode: loadConfig(paths).defaults.permission_mode, argv });
-  if (flag && account.cli === "claude" && process.getuid?.() === 0 && !baseEnv.IS_SANDBOX) {
+  if (flag && account.cli === "claude" && process.getuid?.() === 0 && !baseEnv["IS_SANDBOX"]) {
     // Claude Code refuses to start with its flag as root.
     process.stderr.write("[hungry-agents] running as root, so claude keeps its permission prompts\n");
     return null;
@@ -199,8 +200,8 @@ function permissionFlag(account: AccountSpec, paths: HungryPaths, baseEnv: NodeJ
 const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
   claude(launch) {
     const { account, modelSpec, env, injected, sharedMcp } = launch;
-    const configDir = account.env.CLAUDE_CONFIG_DIR ?? launch.profileDir;
-    env.CLAUDE_CONFIG_DIR = configDir;
+    const configDir = account.env["CLAUDE_CONFIG_DIR"] ?? launch.profileDir;
+    env["CLAUDE_CONFIG_DIR"] = configDir;
     const source = userConfigSource(launch, "CLAUDE_CONFIG_DIR", ".claude");
     if (source) {
       shareUserConfig("claude", userHome(launch), source, launch.profileDir);
@@ -216,7 +217,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     if (mcpFile) injected.push(`--mcp-config=${mcpFile}`);
     if (!userPassed(launch, "--allowedTools", "--allowed-tools")) {
       // An imported transcript lives outside the worktree; let claude read that one file.
-      const importFile = env.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE?.trim();
+      const importFile = env["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"]?.trim();
       const allowed = [
         // Plugin-provided MCP tools are namespaced `mcp__plugin_<plugin>_<server>__`.
         ...PREAPPROVED_TOOLS.map((tool) => `mcp__plugin_hungry-agents_hungry-agents__${tool}`),
@@ -237,10 +238,10 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
   // fallback for anyone still running a 1.x binary.
   grok(launch) {
     const { account, modelSpec, env, injected, paths } = launch;
-    const grokHome = account.env.GROK_HOME ?? join(launch.profileDir, "grok");
-    env.GROK_HOME = grokHome;
-    env.GROK_AUTH_PATH = account.env.GROK_AUTH_PATH ?? join(grokHome, "auth.json");
-    env.CLAUDE_CONFIG_DIR = account.env.CLAUDE_CONFIG_DIR ?? harnessArtifactPaths(paths).grokCompatConfigDir;
+    const grokHome = account.env["GROK_HOME"] ?? join(launch.profileDir, "grok");
+    env["GROK_HOME"] = grokHome;
+    env["GROK_AUTH_PATH"] = account.env["GROK_AUTH_PATH"] ?? join(grokHome, "auth.json");
+    env["CLAUDE_CONFIG_DIR"] = account.env["CLAUDE_CONFIG_DIR"] ?? harnessArtifactPaths(paths).grokCompatConfigDir;
     mkdirSync(grokHome, { recursive: true, mode: 0o700 });
     // Written first, so a file of this name in the user's hooks is never linked over it and written through.
     ensureGrokProfileHooks(grokHome, paths.dataDir);
@@ -267,7 +268,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
   codex(launch) {
     const { account, modelSpec, env, injected, paths } = launch;
     const home = codexHome(account, launch.profileDir);
-    env.CODEX_HOME = home;
+    env["CODEX_HOME"] = home;
     mkdirSync(home, { recursive: true, mode: 0o700 });
     const source = userConfigSource(launch, "CODEX_HOME", ".codex");
     if (source) shareUserConfig("codex", userHome(launch), source, home);
@@ -328,12 +329,12 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
       const source = userConfigDir({
         env: baseEnv,
         variable: "CURSOR_CONFIG_DIR",
-        fallback: baseEnv.XDG_CONFIG_HOME
-          ? join(baseEnv.XDG_CONFIG_HOME, "cursor")
+        fallback: baseEnv["XDG_CONFIG_HOME"]
+          ? join(baseEnv["XDG_CONFIG_HOME"], "cursor")
           : join(userHome(launch), ".cursor"),
         managedRoot: paths.dataDir,
       });
-      env.HUNGRY_AGENTS_USER_CURSOR_CONFIG_DIR = source;
+      env["HUNGRY_AGENTS_USER_CURSOR_CONFIG_DIR"] = source;
       shareUserConfig("cursorConfig", userHome(launch), source, join(xdg, "cursor"));
       mergeCursorConfig(source, join(xdg, "cursor"));
     }
@@ -343,19 +344,19 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
 
   opencode(launch) {
     const { account, modelSpec, env, sharedMcp } = launch;
-    const configDir = account.env.OPENCODE_CONFIG_DIR ?? launch.profileDir;
-    env.OPENCODE_CONFIG_DIR = configDir;
+    const configDir = account.env["OPENCODE_CONFIG_DIR"] ?? launch.profileDir;
+    env["OPENCODE_CONFIG_DIR"] = configDir;
     ensureOpenCodeProviderConfig(configDir, account, modelSpec);
     const pluginsDir = join(configDir, "plugins");
     mkdirSync(pluginsDir, { recursive: true });
     linkOpenCodePlugin(harnessArtifactPaths(launch.paths).opencodePluginStub, join(pluginsDir, "hungry-agents.js"));
     rmSync(join(pluginsDir, "hungry-agents.mjs"), { force: true });
-    const content = sharedMcp && openCodeConfigContent(sharedMcp, env.OPENCODE_CONFIG_CONTENT);
-    if (content) env.OPENCODE_CONFIG_CONTENT = content;
-    env.HUNGRY_AGENTS_NODE = process.execPath;
+    const content = sharedMcp && openCodeConfigContent(sharedMcp, env["OPENCODE_CONFIG_CONTENT"]);
+    if (content) env["OPENCODE_CONFIG_CONTENT"] = content;
+    env["HUNGRY_AGENTS_NODE"] = process.execPath;
 
     const headless = launch.userArgv[0] === "run";
-    env.HUNGRY_AGENTS_OPENCODE_MODE = headless ? "run" : "tui";
+    env["HUNGRY_AGENTS_OPENCODE_MODE"] = headless ? "run" : "tui";
     // Top-level interactive `opencode` rejects `--model` (`opencode.json` sets it);
     // `opencode run` only accepts `--model` after the `run` subcommand.
     if (headless && modelSpec.model && !userPassed(launch, "--model", "-m")) {

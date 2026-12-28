@@ -1,4 +1,4 @@
-import { LeaseState } from "../types.js";
+import type { LeaseState } from "../types.js";
 
 export type NormalizedToolCategory =
   | "shell"
@@ -18,20 +18,20 @@ export interface NormalizedHookInput {
     | "SessionStart";
   leaseId: string | null;
   cwd: string;
-  sessionId?: string;
-  toolName?: string;
+  sessionId?: string | undefined;
+  toolName?: string | undefined;
   category?: NormalizedToolCategory;
-  shellCommand?: string;
-  targetPath?: string;
-  transcriptPath?: string;
+  shellCommand?: string | undefined;
+  targetPath?: string | undefined;
+  transcriptPath?: string | undefined;
   /** The turn is already running because a Stop hook continued it. */
   stopContinued?: boolean;
   /** Executor stop reason when provided by the harness (e.g. agy "ERROR"). */
-  terminationReason?: string;
+  terminationReason?: string | undefined;
   /** Error code or message reported on StopFailure / Stop (e.g. "rate_limit"). */
-  failureError?: string;
+  failureError?: string | undefined;
   /** Detailed provider error text reported on StopFailure / Stop. */
-  failureDetails?: string;
+  failureDetails?: string | undefined;
 }
 
 export interface HookVerdict {
@@ -40,9 +40,9 @@ export interface HookVerdict {
   graceRemaining: number;
   maxUtilization: number;
   reason?: string;
-  systemNotice?: string;
+  systemNotice?: string | undefined;
   /** Stop event only: keep the turn going with this text. */
-  continueWith?: string;
+  continueWith?: string | undefined;
 }
 
 export interface ThresholdVerdict {

@@ -17,7 +17,7 @@ export async function routeWorkForTier(
   config: HungryConfig,
   store: FsStateStore,
   paths: HungryPaths,
-  opts: { tier: CapabilityTier; cli?: HarnessId; worktreePath?: string; emitScope?: boolean },
+  opts: { tier: CapabilityTier; cli?: HarnessId | undefined; worktreePath?: string | undefined; emitScope?: boolean },
 ): Promise<RoutingResult> {
   const { tier, cli, worktreePath = process.cwd() } = opts;
   // Launching a session needs a tighter reading than the general staleness cap.
@@ -57,14 +57,14 @@ export interface SessionLaunchRequest {
   accountId: string;
   tier: CapabilityTier;
   cliArgs: string[];
-  resumeLeaseId?: string | null;
-  parentLeaseId?: string | null;
+  resumeLeaseId?: string | null | undefined;
+  parentLeaseId?: string | null | undefined;
   /** Injected via SessionStart hook; avoids huge argv on interactive resume. */
-  importContextFile?: string | null;
+  importContextFile?: string | null | undefined;
   leaseOutFile?: string;
-  attachAsChild?: boolean;
+  attachAsChild?: boolean | undefined;
   /** Most times the session may move to another account. */
-  maxRollovers?: number;
+  maxRollovers?: number | undefined;
 }
 
 export function buildSessionLaunchEnv(req: SessionLaunchRequest): NodeJS.ProcessEnv {
@@ -74,14 +74,14 @@ export function buildSessionLaunchEnv(req: SessionLaunchRequest): NodeJS.Process
     HUNGRY_AGENTS_TIER: req.tier,
     HUNGRY_AGENTS_LEASE_OUT_FILE: req.leaseOutFile ?? newLeaseOutFilePath(),
   };
-  if (req.resumeLeaseId) env.HUNGRY_AGENTS_RESUME_LEASE = req.resumeLeaseId;
+  if (req.resumeLeaseId) env["HUNGRY_AGENTS_RESUME_LEASE"] = req.resumeLeaseId;
   if (req.parentLeaseId) {
-    env.HUNGRY_AGENTS_PARENT_LEASE_ID = req.parentLeaseId;
-    delete env.HUNGRY_AGENTS_RESUME_LEASE;
+    env["HUNGRY_AGENTS_PARENT_LEASE_ID"] = req.parentLeaseId;
+    delete env["HUNGRY_AGENTS_RESUME_LEASE"];
   }
-  if (req.attachAsChild) env.HUNGRY_AGENTS_ATTACH_CHILD = "1";
-  if (req.importContextFile?.trim()) env.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE = req.importContextFile.trim();
-  if (req.maxRollovers !== undefined) env.HUNGRY_AGENTS_MAX_ROLLOVERS = String(req.maxRollovers);
+  if (req.attachAsChild) env["HUNGRY_AGENTS_ATTACH_CHILD"] = "1";
+  if (req.importContextFile?.trim()) env["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"] = req.importContextFile.trim();
+  if (req.maxRollovers !== undefined) env["HUNGRY_AGENTS_MAX_ROLLOVERS"] = String(req.maxRollovers);
   return env;
 }
 

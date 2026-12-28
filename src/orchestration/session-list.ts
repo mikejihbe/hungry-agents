@@ -2,15 +2,15 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { HungryPaths } from "../paths.js";
+import type { HungryPaths } from "../paths.js";
 import { FsStateStore, isProcessAlive } from "../state/fs-store.js";
-import { LeaseRecord } from "../types.js";
+import type { LeaseRecord } from "../types.js";
 import { openAgentsStore } from "./db.js";
 import {
   createStyler,
   renderCalloutLine,
   renderCommandHeader,
-  Styler,
+  type Styler,
 } from "../cli/terminal.js";
 import { parseJsonLines } from "../session/jsonl.js";
 import { resolveRootLeaseId } from "./root-lease.js";
@@ -176,7 +176,7 @@ export function buildSessionTree(
         where,
         directory: lease.worktree_path,
         started_at_ms: lease.started_at_ms,
-        is_current: lease.lease_id === env.HUNGRY_AGENTS_LEASE_ID,
+        is_current: lease.lease_id === env["HUNGRY_AGENTS_LEASE_ID"],
         children: [],
       };
     };

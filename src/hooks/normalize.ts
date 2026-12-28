@@ -40,7 +40,7 @@ function firstText(fields: Fields, ...names: string[]): string | undefined {
 function readFailure(
   payload: Fields,
 ): Pick<NormalizedHookInput, "terminationReason" | "failureError" | "failureDetails"> {
-  const error = payload.error ?? payload.error_type ?? payload.errorType;
+  const error = payload["error"] ?? payload["error_type"] ?? payload["errorType"];
   const nested = error && typeof error === "object" ? (error as Fields) : {};
   const details = [
     firstText(nested, "message"),
@@ -68,7 +68,7 @@ function classifyTool(
   args: Fields,
 ): Pick<NormalizedHookInput, "category" | "shellCommand" | "targetPath"> {
   const name = (toolName ?? "").trim().toLowerCase();
-  const server = name === "call_mcp_tool" ? String(args.ServerName ?? "") : name;
+  const server = name === "call_mcp_tool" ? String(args["ServerName"] ?? "") : name;
   if (/hungry[-_]agents/.test(server)) return { category: "self_mcp" };
   const category =
     (Object.keys(TOOLS) as NormalizedToolCategory[]).find((c) => TOOLS[c]!.includes(name)) ?? "other";
@@ -97,19 +97,19 @@ export function parseStdinHookPayload(
   env: NodeJS.ProcessEnv = process.env,
 ): NormalizedHookInput {
   const payload = parseFields(rawJson);
-  const agyCall = payload.toolCall as { name?: string; args?: Fields } | undefined;
+  const agyCall = payload["toolCall"] as { name?: string; args?: Fields } | undefined;
   const toolName = firstText(payload, "tool_name", "toolName") ?? agyCall?.name;
-  const toolArgs = (payload.tool_input ?? payload.toolInput ?? agyCall?.args ?? {}) as Fields;
+  const toolArgs = (payload["tool_input"] ?? payload["toolInput"] ?? agyCall?.args ?? {}) as Fields;
   const event = explicitEvent ?? firstText(payload, "hookEventName", "hook_event_name") ?? "";
   return {
     event: EVENTS[event] ?? "PreToolUse",
-    leaseId: env.HUNGRY_AGENTS_LEASE_ID ?? null,
+    leaseId: env["HUNGRY_AGENTS_LEASE_ID"] ?? null,
     cwd: firstText(payload, "cwd") ?? process.cwd(),
     toolName,
     sessionId: firstText(payload, "session_id", "sessionId", "conversationId"),
     ...classifyTool(toolName, toolArgs),
     transcriptPath: firstText(payload, "transcript_path", "transcriptPath")?.trim(),
-    stopContinued: Boolean(payload.continuationActive ?? payload.stopHookActive ?? payload.stop_hook_active),
+    stopContinued: Boolean(payload["continuationActive"] ?? payload["stopHookActive"] ?? payload["stop_hook_active"]),
     ...readFailure(payload),
   };
 }
@@ -120,11 +120,11 @@ export function parseOpenCodeHookPayload(stdin: string, explicitEvent?: string):
   const toolName = firstText(payload, "tool")?.toLowerCase() ?? "";
   return {
     event: EVENTS[explicitEvent ?? ""] ?? "PreToolUse",
-    leaseId: process.env.HUNGRY_AGENTS_LEASE_ID ?? null,
+    leaseId: process.env["HUNGRY_AGENTS_LEASE_ID"] ?? null,
     cwd: firstText(payload, "cwd") ?? process.cwd(),
     toolName,
     sessionId: firstText(payload, "sessionID"),
-    ...classifyTool(toolName, (payload.args ?? {}) as Fields),
+    ...classifyTool(toolName, (payload["args"] ?? {}) as Fields),
     ...readFailure(payload),
   };
 }

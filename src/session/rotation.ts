@@ -1,13 +1,13 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { buildHeadlessArgs, buildInteractiveArgs } from "../harness/argv.js";
 import { withAgentsStore } from "../orchestration/db.js";
-import { HungryPaths } from "../paths.js";
+import type { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
-import {
-  CandidateEvaluation,
-  HarnessId,
-  HungryConfig,
-  LeaseRecord,
+import type {
+    CandidateEvaluation,
+    HarnessId,
+    HungryConfig,
+    LeaseRecord,
 } from "../types.js";
 import {
   buildImportedSessionMarkdown,

@@ -74,7 +74,7 @@ describe("interactive launches with the caller's own harness args", () => {
 describe("prepareSessionLaunchConfig", () => {
   it("gives a nested claude session its own account profile, not the parent's", () => {
     const { env, profile } = launch("claude:personal", { env: { CLAUDE_CONFIG_DIR: "/somewhere/claude__work" } });
-    assert.equal(env.CLAUDE_CONFIG_DIR, profile);
+    assert.equal(env["CLAUDE_CONFIG_DIR"], profile);
   });
 
   it("passes cursor no --allow flag, which cursor-agent rejects", () => {
@@ -94,8 +94,8 @@ describe("prepareSessionLaunchConfig", () => {
   it("isolates grok under GROK_HOME with per-profile hooks", () => {
     const { env, finalArgv, profile } = launch("grok:work", { model: { model: "grok-4.7-high" }, argv: ["-p", "hi"] });
     const home = join(profile, "grok");
-    assert.equal(env.GROK_HOME, home);
-    assert.equal(env.GROK_AUTH_PATH, join(home, "auth.json"));
+    assert.equal(env["GROK_HOME"], home);
+    assert.equal(env["GROK_AUTH_PATH"], join(home, "auth.json"));
     assert.ok(existsSync(join(home, "hooks", "hungry-agents.json")));
     assert.deepEqual(finalArgv.slice(0, 4), ["--leader-socket", join(profile, "leader.sock"), "--model", "grok-4.7-high"]);
     assert.ok(finalArgv.includes("-p"));
@@ -171,8 +171,8 @@ describe("prepareSessionLaunchConfig", () => {
   it("respects a pre-set GROK_HOME from the account env", () => {
     const home = join(sandbox().tmp, "custom-grok-home");
     const { env } = launch("grok:work", { account: { env: { GROK_HOME: home } } });
-    assert.equal(env.GROK_HOME, home);
-    assert.equal(env.GROK_AUTH_PATH, join(home, "auth.json"));
+    assert.equal(env["GROK_HOME"], home);
+    assert.equal(env["GROK_AUTH_PATH"], join(home, "auth.json"));
     assert.ok(existsSync(join(home, "hooks", "hungry-agents.json")));
   });
 });
@@ -180,8 +180,8 @@ describe("prepareSessionLaunchConfig", () => {
 describe("starting a child", () => {
   it("names the parent", () => {
     const env = buildSessionLaunchEnv({ cli: "claude", accountId: "a", tier: "medium", cliArgs: [], parentLeaseId: "parent" });
-    assert.equal(env.HUNGRY_AGENTS_PARENT_LEASE_ID, "parent");
-    assert.equal(env.HUNGRY_AGENTS_RESUME_LEASE, undefined);
+    assert.equal(env["HUNGRY_AGENTS_PARENT_LEASE_ID"], "parent");
+    assert.equal(env["HUNGRY_AGENTS_RESUME_LEASE"], undefined);
   });
 
   it("tells only grok children not to chain hungry-agents commands", () => {

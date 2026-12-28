@@ -83,7 +83,7 @@ test("hooks_only is the default terminal backend and needs nothing installed", a
   assert.equal(DEFAULT_TERMINAL_BACKEND_ID, "hooks_only");
   const list = await withEnv({ HUNGRY_AGENTS_REX_BIN: "/nonexistent/rex" }, () => listTerminalBackends(sandbox().paths));
   const available = Object.fromEntries(list.map((b) => [b.id, b.available]));
-  assert.deepEqual([available.hooks_only, available.rex], [true, false]);
+  assert.deepEqual([available["hooks_only"], available["rex"]], [true, false]);
 });
 
 test("a resumed session rejoins its parent and takes a tree title", () => {

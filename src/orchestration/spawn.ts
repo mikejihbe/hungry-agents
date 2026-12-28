@@ -25,20 +25,20 @@ import { parseHandle, type TerminalSpawnHandle } from "./terminal-backends/types
 
 interface SpawnOptions {
   tier?: CapabilityTier;
-  cli?: HarnessId;
-  prompt?: string;
-  specFile?: string;
-  parent_lease_id?: string;
-  terminal_backend?: string;
+  cli?: HarnessId | undefined;
+  prompt?: string | undefined;
+  specFile?: string | undefined;
+  parent_lease_id?: string | undefined;
+  terminal_backend?: string | undefined;
   detach?: boolean;
   /** Force interactive TUI mode (default true on rex/internal, false on hooks_only when prompt is set). */
-  interactive?: boolean;
+  interactive?: boolean | undefined;
   /** Force non-interactive headless one-shot mode (`-p` / `run`). */
-  headless?: boolean;
+  headless?: boolean | undefined;
   /** Focus newly opened terminal window on backends that support it (Rex default: true). */
-  focus?: boolean;
+  focus?: boolean | undefined;
   /** Custom block/window label override. */
-  label?: string;
+  label?: string | undefined;
   extraArgs?: string[];
   /** How long a background child has to report its lease id. */
   leaseTimeoutMs?: number;
@@ -146,16 +146,16 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
   const store = new FsStateStore(paths);
   const config = loadConfig(paths);
   const tier = opts.tier ?? config.defaults.default_tier;
-  const parentLeaseId = opts.parent_lease_id ?? process.env.HUNGRY_AGENTS_LEASE_ID;
+  const parentLeaseId = opts.parent_lease_id ?? process.env["HUNGRY_AGENTS_LEASE_ID"];
   if (!parentLeaseId) throw new Error("spawn requires HUNGRY_AGENTS_LEASE_ID on the parent or --parent-lease");
   const parentLease = store.getLease(parentLeaseId);
   if (!parentLease) throw new Error(`Parent lease "${parentLeaseId}" not found`);
   const rootLeaseId = resolveRootLeaseId(store, parentLeaseId) ?? parentLeaseId;
   const bundles = resolveDistBundlePaths();
-  const quiet = Boolean(process.env.HUNGRY_AGENTS_QUIET);
+  const quiet = Boolean(process.env["HUNGRY_AGENTS_QUIET"]);
 
   const backendId = resolveSpawnTerminalBackend(opts.terminal_backend);
-  const wasAskedFor = opts.terminal_backend?.trim() || process.env.HUNGRY_AGENTS_TERMINAL_BACKEND?.trim();
+  const wasAskedFor = opts.terminal_backend?.trim() || process.env["HUNGRY_AGENTS_TERMINAL_BACKEND"]?.trim();
   if (backendId === "rex" && !wasAskedFor && !quiet) {
     process.stderr.write("[hungry-agents] Spawn terminal backend: rex (inferred from REX_BLOCK)\n");
   }

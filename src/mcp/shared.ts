@@ -46,7 +46,7 @@ export function readJson(file: string): Record<string, unknown> {
 }
 
 export function readServers(file: string): SharedMcpServers {
-  return (readJson(file).mcpServers ?? {}) as SharedMcpServers;
+  return (readJson(file)["mcpServers"] ?? {}) as SharedMcpServers;
 }
 
 export function loadSharedMcp(paths: HungryPaths): SharedMcpServers {
@@ -97,7 +97,7 @@ export function openCodeConfigContent(
       return existing;
     }
   }
-  const mcp = (config.mcp ?? {}) as { servers?: Record<string, unknown> };
+  const mcp = (config["mcp"] ?? {}) as { servers?: Record<string, unknown> };
   const added = mapServers(servers, (s) =>
     s.url
       ? { type: "remote", url: s.url, headers: s.headers }
@@ -175,7 +175,7 @@ export function syncAgyMcp(servers: SharedMcpServers, mcpFile: string, managedFi
   } catch {
     return;
   }
-  const current = { ...(root.mcpServers as Record<string, unknown> | undefined) };
+  const current = { ...(root["mcpServers"] as Record<string, unknown> | undefined) };
   for (const name of managed) delete current[name];
   Object.assign(current, originals);
   const added = mapServers(servers, (s) =>

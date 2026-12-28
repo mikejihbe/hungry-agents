@@ -7,7 +7,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
-import { HungryConfig } from "../types.js";
+import type { HungryConfig } from "../types.js";
 import { gitConfigGet, gitOutput } from "../git/exec.js";
 import { normalizeOriginUrl } from "./origin.js";
 import { normalizeTagArray, parseTagList, type ProjectScope } from "./scope.js";
@@ -24,7 +24,7 @@ function loadRepoScopeFile(toplevel: string): string[] {
   if (!existsSync(path)) return [];
   try {
     const parsed = parseToml(readFileSync(path, "utf8")) as Record<string, unknown>;
-    return parseTagsField(parsed.tags);
+    return parseTagsField(parsed["tags"]);
   } catch {
     return [];
   }

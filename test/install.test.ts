@@ -200,7 +200,7 @@ test("uninstall takes our entries out of files that are the user's, and keeps th
   useEveryHarness(s);
   const json = (name: string) => JSON.parse(readFileSync(join(config, name), "utf8")) as Record<string, object>;
   assert.deepEqual(Object.keys(json("hooks.json")), ["my-hooks", "hungry-agents"]);
-  assert.deepEqual(Object.keys(json("mcp_config.json").mcpServers!).sort(), ["files", "hungry-agents", "mine"]);
+  assert.deepEqual(Object.keys(json("mcp_config.json")["mcpServers"]!).sort(), ["files", "hungry-agents", "mine"]);
 
   assert.equal(s.cli("uninstall").status, 0);
   assert.deepEqual(json("hooks.json"), { "my-hooks": { enabled: true } });

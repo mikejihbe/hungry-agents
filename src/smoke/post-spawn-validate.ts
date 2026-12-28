@@ -123,9 +123,9 @@ export async function validatePostSpawn(
     backend: string;
     parentLeaseId: string;
     spawn: SpawnResult;
-    timeoutMs?: number;
-    pollMs?: number;
-    childQuotaProbe?: boolean;
+    timeoutMs?: number | undefined;
+    pollMs?: number | undefined;
+    childQuotaProbe?: boolean | undefined;
     /** Seed of the codes hidden in the child's notes. */
     canary?: string;
   },

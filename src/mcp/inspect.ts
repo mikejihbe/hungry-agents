@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
-import { HungryPaths, toSafeFileSlug } from "../paths.js";
+import { type HungryPaths, toSafeFileSlug } from "../paths.js";
 import { resolveAgyMcpConfigPath } from "../launch/agy-hooks.js";
 import { codexHome } from "../launch/codex.js";
 import type { AccountSpec, HarnessId } from "../types.js";
@@ -16,7 +16,7 @@ import { agyManagedPath, loadSharedMcp, withoutGrokBlock } from "./shared.js";
 
 interface NativeServer {
   name: string;
-  url?: string;
+  url?: string | undefined;
   source: string;
 }
 
@@ -65,38 +65,38 @@ function nativeServers(
   const profile = account.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(account.id));
   const project = join(cwd, ".mcp.json");
   if (account.cli === "claude") {
-    const file = join(account.env.CLAUDE_CONFIG_DIR ?? profile, ".claude.json");
+    const file = join(account.env["CLAUDE_CONFIG_DIR"] ?? profile, ".claude.json");
     const root = read(file);
-    const local = (root.projects as Record<string, { mcpServers?: unknown }> | undefined)?.[cwd];
+    const local = (root["projects"] as Record<string, { mcpServers?: unknown }> | undefined)?.[cwd];
     return [
-      ...list(root.mcpServers, file),
+      ...list(root["mcpServers"], file),
       ...list(local?.mcpServers, `${file} (this folder)`),
-      ...list(read(project).mcpServers, project),
+      ...list(read(project)["mcpServers"], project),
     ];
   }
   if (account.cli === "grok") {
-    const file = join(account.env.GROK_HOME ?? join(profile, "grok"), "config.toml");
-    const tables = read(file, (text) => parseToml(withoutGrokBlock(text))).mcp_servers;
+    const file = join(account.env["GROK_HOME"] ?? join(profile, "grok"), "config.toml");
+    const tables = read(file, (text) => parseToml(withoutGrokBlock(text)))["mcp_servers"];
     // Grok also reads Claude's and the project's files.
     const claude = join(home, ".claude.json");
     return [
       ...list(tables, file),
-      ...list(read(claude).mcpServers, claude),
-      ...list(read(project).mcpServers, project),
+      ...list(read(claude)["mcpServers"], claude),
+      ...list(read(project)["mcpServers"], project),
     ];
   }
   if (account.cli === "codex") {
     const file = join(codexHome(account, profile), "config.toml");
-    return list(read(file, parseToml).mcp_servers, file);
+    return list(read(file, parseToml)["mcp_servers"], file);
   }
   if (account.cli === "agy") {
-    const file = resolveAgyMcpConfigPath({ HOME: account.env.HOME ?? home });
+    const file = resolveAgyMcpConfigPath({ HOME: account.env["HOME"] ?? home });
     const ours = new Set((read(agyManagedPath(paths))[file] as string[] | undefined) ?? []);
-    return list(read(file).mcpServers, file).filter((s) => !ours.has(s.name) && s.name !== "hungry-agents");
+    return list(read(file)["mcpServers"], file).filter((s) => !ours.has(s.name) && s.name !== "hungry-agents");
   }
   if (account.cli === "opencode") {
-    const file = join(account.env.OPENCODE_CONFIG_DIR ?? profile, "opencode.json");
-    const mcp = read(file).mcp as { servers?: unknown } | undefined;
+    const file = join(account.env["OPENCODE_CONFIG_DIR"] ?? profile, "opencode.json");
+    const mcp = read(file)["mcp"] as { servers?: unknown } | undefined;
     return list(mcp?.servers, file);
   }
   return [];
@@ -157,7 +157,7 @@ export function mcpWarnings(
   const userFile = join(home, ".claude.json");
   const shared = loadSharedMcp(paths);
   const claude = status.filter((r) => r.cli === "claude");
-  for (const server of list(read(userFile).mcpServers, userFile)) {
+  for (const server of list(read(userFile)["mcpServers"], userFile)) {
     if (sharedEntries(shared).some((e) => e.name === server.name)) continue;
     const missing = claude.filter((r) => !r.own.some((o) => o.name === server.name)).map((r) => r.account);
     if (missing.length) {

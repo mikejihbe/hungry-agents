@@ -13,16 +13,16 @@ function readCodexUsage(rows: Record<string, unknown>[]): ParsedTranscriptTurn |
   let model = "gpt";
   let last: ParsedTranscriptTurn | null = null;
   for (const row of rows) {
-    const payload = row.payload as Payload | undefined;
-    if (row.type === "turn_context" && payload?.model) model = payload.model;
+    const payload = row["payload"] as Payload | undefined;
+    if (row["type"] === "turn_context" && payload?.model) model = payload.model;
     const usage = payload?.type === "token_count" ? payload.info?.last_token_usage : undefined;
     if (!usage) continue;
-    const cached = usage.cached_input_tokens ?? 0;
+    const cached = usage["cached_input_tokens"] ?? 0;
     last = {
-      message_id: String(row.timestamp),
+      message_id: String(row["timestamp"]),
       model,
       // Codex counts cached tokens as part of the input.
-      usage: { input: (usage.input_tokens ?? 0) - cached, output: usage.output_tokens ?? 0, cache_write: 0, cache_read: cached },
+      usage: { input: (usage["input_tokens"] ?? 0) - cached, output: usage["output_tokens"] ?? 0, cache_write: 0, cache_read: cached },
     };
   }
   return last;
@@ -36,7 +36,7 @@ export function readLatestUsageFromTranscriptSync(
   type Message = { id?: unknown; model?: unknown; usage?: Record<string, unknown> };
   const rows = readJsonLinesTail(transcriptPath, tailBytes);
   const messages = rows
-    .map((row) => row.message as Message | undefined)
+    .map((row) => row["message"] as Message | undefined)
     .filter((message) => message?.usage);
   const last = messages.at(-1);
   if (!last?.usage) return readCodexUsage(rows);

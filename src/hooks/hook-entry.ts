@@ -47,7 +47,7 @@ async function main(): Promise<void> {
   });
   const harness = String(values.harness ?? "claude") as HookHarness;
   const explicitEvent = typeof values.event === "string" ? values.event : undefined;
-  const leaseId = process.env.HUNGRY_AGENTS_LEASE_ID;
+  const leaseId = process.env["HUNGRY_AGENTS_LEASE_ID"];
   if (!leaseId) return applyHookIo(renderNoLeaseOutcome(harness, explicitEvent));
 
   const receipt = (stdin: string, reply: string, tool?: string): void =>

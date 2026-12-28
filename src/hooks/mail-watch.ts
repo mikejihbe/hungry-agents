@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { HungryPaths } from "../paths.js";
+import type { HungryPaths } from "../paths.js";
 import { AgentsStore, openAgentsStore } from "../orchestration/db.js";
 import { agentsContextBlock } from "../orchestration/hook-drain.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";

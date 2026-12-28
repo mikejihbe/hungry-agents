@@ -26,20 +26,20 @@ describe("cursor isolation", () => {
   it("redirects the config home each platform uses", () => {
     const at = (...path: string[]) => join("/tmp/p", ...path);
     const darwin = planCursorIsolation("/tmp/p", "darwin");
-    assert.deepEqual([darwin.env.HOME, darwin.homeDir], [at("home"), at("home")]);
-    assert.equal(darwin.env.XDG_CONFIG_HOME, at("home", ".config"));
+    assert.deepEqual([darwin.env["HOME"], darwin.homeDir], [at("home"), at("home")]);
+    assert.equal(darwin.env["XDG_CONFIG_HOME"], at("home", ".config"));
     assert.equal(darwin.authFile, at("home", ".cursor", "auth.json"));
 
     const linux = planCursorIsolation("/tmp/p", "linux");
-    assert.deepEqual([linux.env.HOME, linux.homeDir], [undefined, null]);
-    assert.equal(linux.env.XDG_CONFIG_HOME, "/tmp/p");
-    assert.equal(linux.env.CURSOR_DATA_DIR, at("data"));
+    assert.deepEqual([linux.env["HOME"], linux.homeDir], [undefined, null]);
+    assert.equal(linux.env["XDG_CONFIG_HOME"], "/tmp/p");
+    assert.equal(linux.env["CURSOR_DATA_DIR"], at("data"));
     assert.equal(linux.authFile, at("cursor", "auth.json"));
 
     const windows = planCursorIsolation("/tmp/p", "win32");
-    assert.deepEqual([windows.env.APPDATA, windows.homeDir], ["/tmp/p", null]);
+    assert.deepEqual([windows.env["APPDATA"], windows.homeDir], ["/tmp/p", null]);
     assert.equal(windows.authFile, at("Cursor", "auth.json"));
-    for (const plan of [darwin, linux, windows]) assert.equal(plan.env.AGENT_CLI_CREDENTIAL_STORE, "file");
+    for (const plan of [darwin, linux, windows]) assert.equal(plan.env["AGENT_CLI_CREDENTIAL_STORE"], "file");
   });
 
   it("symlinks existing darwin dotfiles into the fake home, skips missing ones", () => {
@@ -74,12 +74,12 @@ describe("cursor isolation", () => {
     for (const args of [["cursor", "work"], ["cursor:work"]]) {
       s.login(...args);
       const work = s.registered("cursor:work");
-      assert.equal(work.env.AGENT_CLI_CREDENTIAL_STORE, "file");
+      assert.equal(work.env["AGENT_CLI_CREDENTIAL_STORE"], "file");
       assert.equal(work.collector_options.auth_file, authFile);
     }
     s.login("cursor");
     const shared = s.registered("cursor:default");
-    assert.equal(shared.env.AGENT_CLI_CREDENTIAL_STORE, undefined);
+    assert.equal(shared.env["AGENT_CLI_CREDENTIAL_STORE"], undefined);
     assert.equal(shared.collector_options.auth_file, undefined);
   });
 });
@@ -103,8 +103,8 @@ describe("grok isolation", () => {
     s.login("grok", "work");
     const home = join(s.paths.profilesDir, "grok__work", "grok");
     const { env } = s.registered("grok:work");
-    assert.equal(env.GROK_HOME, home);
-    assert.equal(env.GROK_AUTH_PATH, join(home, "auth.json"));
+    assert.equal(env["GROK_HOME"], home);
+    assert.equal(env["GROK_AUTH_PATH"], join(home, "auth.json"));
     assert.ok(existsSync(join(home, "hooks", "hungry-agents.json")));
   });
 });

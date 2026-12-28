@@ -54,7 +54,7 @@ function maxWindowRatio(windows: WindowEvaluation[]): number {
 export function selectAccount(
   config: HungryConfig,
   store: FsStateStore,
-  options: { tier?: CapabilityTier; cli?: HarnessId; worktreePath?: string; nowMs?: number } = {},
+  options: { tier?: CapabilityTier; cli?: HarnessId | undefined; worktreePath?: string; nowMs?: number } = {},
 ): RoutingResult {
   const nowMs = options.nowMs ?? Date.now();
   const { defaults } = config;

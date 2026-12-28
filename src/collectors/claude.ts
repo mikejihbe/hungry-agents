@@ -15,7 +15,7 @@ interface ClaudeToken {
 }
 
 function resolveClaudeOAuthToken(account: AccountSpec): ClaudeToken {
-  const envToken = account.env.CLAUDE_CODE_OAUTH_TOKEN ?? process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  const envToken = account.env["CLAUDE_CODE_OAUTH_TOKEN"] ?? process.env["CLAUDE_CODE_OAUTH_TOKEN"];
   const fromEnv = envToken ? extractClaudeCredentials(envToken) : null;
   if (fromEnv?.token) return { ...fromEnv, source: "env:CLAUDE_CODE_OAUTH_TOKEN", fixed: true };
   const configDir = resolveClaudeConfigDir(account, homedir());

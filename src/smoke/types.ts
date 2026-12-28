@@ -12,8 +12,8 @@ export interface SmokeCheck {
   severity: SmokeSeverity;
   detail: string;
   /** Actionable fix for humans / agents */
-  hint?: string;
-  evidence?: Record<string, unknown>;
+  hint?: string | undefined;
+  evidence?: Record<string, unknown> | undefined;
 }
 
 /** Makes checks about one subject; a check that is just true or false passes or fails. */
@@ -38,22 +38,22 @@ export function errorText(err: unknown): string {
 
 export interface SmokeRunOptions {
   harnesses?: HarnessId[];
-  backends?: string[];
+  backends?: string[] | undefined;
   /** Probe hook subprocesses and backend reachability (no child spawns). */
-  live?: boolean;
+  live?: boolean | undefined;
   /** Run real `spawn --detach` per harness × backend (requires parent lease). */
-  liveSpawn?: boolean;
+  liveSpawn?: boolean | undefined;
   /** Poll child output / agents DB after each live spawn. */
-  validateSpawn?: boolean;
+  validateSpawn?: boolean | undefined;
   /** Leave the children of a failed check running, to look at. */
-  keepFailed?: boolean;
-  spawnTimeoutMs?: number;
-  spawnPollMs?: number;
-  matrixOutput?: string;
-  tier?: string;
-  parentLeaseId?: string;
+  keepFailed?: boolean | undefined;
+  spawnTimeoutMs?: number | undefined;
+  spawnPollMs?: number | undefined;
+  matrixOutput?: string | undefined;
+  tier?: string | undefined;
+  parentLeaseId?: string | undefined;
   /** Treat warnings as exit failure. */
-  strict?: boolean;
+  strict?: boolean | undefined;
   /** After validate-spawn, probe child account quota (agy usage, etc.). */
   childQuotaProbe?: boolean;
 }
@@ -89,5 +89,5 @@ export interface SmokeReport {
   /** Paste into agent chats for iteration */
   agent_feedback: string;
   /** Populated when --validate-spawn / --matrix runs post-spawn checks */
-  child_sessions?: ChildIntrospectionBundle[];
+  child_sessions?: ChildIntrospectionBundle[] | undefined;
 }
