@@ -88,15 +88,11 @@ interface RexWindow {
 }
 
 /** block id → "<rex session> › window <position> <name>" */
-function rexLocations(
-  paths: HungryPaths,
-  env: NodeJS.ProcessEnv = process.env,
-): Map<string, string> {
+function rexLocations(env: NodeJS.ProcessEnv = process.env): Map<string, string> {
   const out = new Map<string, string>();
   const json = (args: string[]): unknown => {
     // Looking at sessions must never start a Rex server.
     const res = execRex(
-      paths,
       [...rexServerTarget(env), ...args, "--json", "--autostart=false"],
       { env },
     );
@@ -150,7 +146,7 @@ export function buildSessionTree(
           ? (lease.rex_block ?? blockFromProcess(lease.pid))
           : null;
         if (block) {
-          locations ??= rexLocations(paths, env);
+          locations ??= rexLocations(env);
           where = locations.get(block) ?? null;
         }
         where ??= terminalOf(lease.pid);

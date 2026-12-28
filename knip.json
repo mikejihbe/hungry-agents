@@ -1,0 +1,17 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "src/cli/main.ts",
+    "src/launch/session-entry.ts",
+    "src/hooks/hook-entry.ts",
+    "src/hooks/opencode-plugin.ts",
+    "src/mcp/mcp-entry.ts",
+    "src/mcp/proxy-entry.ts",
+    "src/smoke/mcp-probe.ts",
+    "src/orchestration/terminal-backends/rex-launch.ts",
+    "test/**/*.test.ts",
+    "test/fixtures/*.mjs"
+  ],
+  "project": ["{src,test,scripts}/**/*.{ts,mjs}"],
+  "includeEntryExports": true
+}

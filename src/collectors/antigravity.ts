@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { HungryPaths } from "../paths.js";
 import { findBinary } from "../launch/find-binary.js";
 import type { AccountSpec } from "../types.js";
 import { clampFraction, missingReading, parseTimestamp, percentReading, ProbeFailure, runProbe } from "./probe.js";
@@ -44,7 +43,6 @@ const LEGACY_WINDOW_IDS: Record<string, string> = { "5h": "5h", "7d": "weekly", 
 
 export function collectAntigravityQuota(
   account: AccountSpec,
-  paths: HungryPaths,
   nowMs: number = Date.now(),
 ): Promise<CollectorRunResult> {
   return runProbe(account, async () => {

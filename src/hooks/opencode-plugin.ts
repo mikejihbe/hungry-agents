@@ -19,7 +19,7 @@ interface ContextEvent extends SessionEvent {
 type Hook<E> = (name: string, callback: (event: E) => Promise<void>) => Promise<unknown>;
 
 /** The parts of OpenCode's plugin context used here. */
-export interface OpenCodeContext {
+interface OpenCodeContext {
   tool: { hook: Hook<ToolEvent> };
   session: {
     hook: Hook<ContextEvent>;

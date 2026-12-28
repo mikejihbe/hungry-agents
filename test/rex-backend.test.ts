@@ -24,10 +24,9 @@ const insideRex = { REX_BLOCK: "block:01a10d99", REX_SERVER: "/nonexistent/rex.s
 test("the backend is Rex inside a Rex terminal, unless told otherwise or its server is gone", () => {
   assert.equal(isInsideRexTerminal({}), false);
   assert.equal(isInsideRexTerminal(insideRex), true);
-  const { paths } = sandbox();
   const noServer = { ...insideRex, HUNGRY_AGENTS_REX_BIN: "/nonexistent/rex" };
-  assert.throws(() => resolveSpawnTerminalBackend(paths, undefined, noServer), /rex ls.*failed/i);
-  assert.equal(resolveSpawnTerminalBackend(paths, "hooks_only", noServer), "hooks_only");
+  assert.throws(() => resolveSpawnTerminalBackend(undefined, noServer), /rex ls.*failed/i);
+  assert.equal(resolveSpawnTerminalBackend("hooks_only", noServer), "hooks_only");
 });
 
 test("parseRexCreationJson accepts each shape Rex has answered with", () => {
@@ -54,7 +53,7 @@ test("rex backend delivers nudges and reads the tail", async () => {
   const handle = { block_id: "block:fake-rex-child" };
   const spawned = { terminal_backend: "rex", child_lease_id: "child", backend_handle_json: JSON.stringify(handle) } as SpawnRow;
   await withEnv(useFakeRex, async () => {
-    assert.equal(rexServerReachable(paths), true);
+    assert.equal(rexServerReachable(), true);
     assert.equal(rexBackend.available(paths), true);
     assert.equal((await deliverNudgeForSpawn(paths, spawned, { body: "continue", submit: true })).delivered, true);
     assert.match(rexBackend.readTail!(paths, handle, 5) ?? "", /line2/);
