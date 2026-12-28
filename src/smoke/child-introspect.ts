@@ -41,7 +41,7 @@ export async function buildChildIntrospectionBundle(input: {
   spawnId: string | null;
   backendHandleJson: string | null;
   terminalCapture: { source: string; text: string } | null;
-  probeQuota?: boolean;
+  probeQuota?: boolean | undefined;
 }): Promise<ChildIntrospectionBundle> {
   const { paths, agents, harness, backend, parentLeaseId, rootLeaseId, childLeaseId, terminalCapture } = input;
   const lease = input.store.getLease(childLeaseId);

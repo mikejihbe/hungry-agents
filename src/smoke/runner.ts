@@ -123,7 +123,7 @@ async function harnessChecks(harness: HarnessId, config: HungryConfig, paths: Hu
       // Read-only: a session launch installs these; a smoke check must not.
       const hooks = resolveAgyHooksJsonPath();
       const mcp = resolveAgyMcpConfigPath();
-      const servers = readJsonObject(mcp).mcpServers as Record<string, unknown> | undefined;
+      const servers = readJsonObject(mcp)["mcpServers"] as Record<string, unknown> | undefined;
       return [
         account,
         check("artifacts:session_settings", existsSync(settings) ? "pass" : "warn", settings),
@@ -428,7 +428,7 @@ export async function runSmoke(
   const live = options.live === true;
   const config = readableConfig(paths);
   const bundles = resolveDistBundlePaths();
-  const parentLeaseId = options.parentLeaseId?.trim() || process.env.HUNGRY_AGENTS_LEASE_ID?.trim();
+  const parentLeaseId = options.parentLeaseId?.trim() || process.env["HUNGRY_AGENTS_LEASE_ID"]?.trim();
 
   const checks = [
     skillLinkCheck(),
@@ -469,7 +469,7 @@ export async function runSmoke(
     checks.push(...(await liveSpawnChecks(paths, config, harnesses, backends, parentLeaseId, options)));
   }
 
-  const children = checks.flatMap((c) => (c.evidence?.bundle as ChildIntrospectionBundle | undefined) ?? []);
+  const children = checks.flatMap((c) => (c.evidence?.["bundle"] as ChildIntrospectionBundle | undefined) ?? []);
   const report: SmokeReport = {
     ok: !checks.some((c) => c.severity === "fail" || (options.strict && c.severity === "warn")),
     mode: options.liveSpawn ? "live_spawn" : live ? "live" : "offline",

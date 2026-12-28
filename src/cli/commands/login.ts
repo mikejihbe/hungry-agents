@@ -59,7 +59,7 @@ type LoginValues = OptionValues<typeof LOGIN_OPTIONS>;
 const progress = (line: string): void => void process.stderr.write(`${line}\n`);
 
 /** `login claude work` names a harness and profile; `login claude:work` an existing account. */
-function namedAccount(accounts: AccountSpec[], typed: string, name?: string): { cli: HarnessId; name?: string } {
+function namedAccount(accounts: AccountSpec[], typed: string, name?: string): { cli: HarnessId; name?: string | undefined } {
   if (!HARNESS_IDS.includes(typed as HarnessId)) {
     const existing = resolveAccountLookup(accounts, typed);
     if (existing) return { cli: existing.cli, name: existing.id.split(":")[1] ?? existing.id };
@@ -71,7 +71,7 @@ function namedAccount(accounts: AccountSpec[], typed: string, name?: string): { 
 function draftAccount(
   { config, paths }: Invocation,
   values: LoginValues,
-  { cli, name }: { cli: HarnessId; name?: string },
+  { cli, name }: { cli: HarnessId; name?: string | undefined },
 ): AccountSpec {
   const fresh = buildDefaultAccountSpec({
     cli,
@@ -187,11 +187,11 @@ async function signIn(
 
   const isClaude = cli === "claude";
   const env: NodeJS.ProcessEnv = { ...process.env, ...account.env };
-  if (isClaude) env.CLAUDE_CONFIG_DIR = account.env.CLAUDE_CONFIG_DIR ?? profileDir;
+  if (isClaude) env["CLAUDE_CONFIG_DIR"] = account.env["CLAUDE_CONFIG_DIR"] ?? profileDir;
   // Not saved on the account: a `CODEX_HOME` there means the user fills that folder.
   if (cli === "codex") {
-    env.CODEX_HOME = codexHome(account, profileDir);
-    mkdirSync(env.CODEX_HOME, { recursive: true, mode: 0o700 });
+    env["CODEX_HOME"] = codexHome(account, profileDir);
+    mkdirSync(env["CODEX_HOME"], { recursive: true, mode: 0o700 });
   }
   // `claude login` would open a chat with "login" as its prompt.
   const args = isClaude ? ["auth", "login"] : ["login"];

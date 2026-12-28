@@ -2,9 +2,9 @@ import { writeFileSync } from "node:fs";
 import { probeStampPath } from "../scheduler/probe-stamp.js";
 import { applyAutoDiscoveryToAccount } from "../config/mutate.js";
 import { saveConfig } from "../config/schema.js";
-import { HungryPaths, resolveHungryPaths } from "../paths.js";
+import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
-import { AccountSpec, HungryConfig } from "../types.js";
+import type { AccountSpec, HungryConfig } from "../types.js";
 import { collectAntigravityQuota } from "./antigravity.js";
 import { collectClaudeQuota } from "./claude.js";
 import { collectCodexQuota } from "./codex.js";
@@ -52,7 +52,7 @@ export async function probeAndRecordAccounts(
   filterAccountId?: string,
   opts: {
     persistDiscoveredConfig?: boolean;
-    force?: boolean;
+    force?: boolean | undefined;
     /** The caller chose an overage mode, so what the provider reports must not change it. */
     keepOverageMode?: boolean;
     nowMs?: number;

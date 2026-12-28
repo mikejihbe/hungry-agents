@@ -46,7 +46,7 @@ describe("Claude OAuth refresh helpers", () => {
     );
     assert.equal(merged.claudeAiOauth?.accessToken, "new-access");
     assert.equal(merged.claudeAiOauth?.refreshToken, "rt-new");
-    assert.equal(merged.claudeAiOauth?.subscriptionType, "max");
+    assert.equal(merged.claudeAiOauth?.["subscriptionType"], "max");
     assert.equal(merged.claudeAiOauth?.expiresAt, now + 3_600_000);
     assert.deepEqual(merged.claudeAiOauth?.scopes, [
       "user:profile",

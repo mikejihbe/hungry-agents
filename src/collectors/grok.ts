@@ -28,38 +28,38 @@ export function extractGrokBillingMetrics(result: Json): {
   const metrics = (used: number, resetsAtMs: number | null) => ({ usedFraction: clampFraction(used), resetsAtMs });
 
   // grok 1.x: a credits percentage, else included spend, else on-demand spend.
-  const config = (result.config ?? result) as Json;
+  const config = (result["config"] ?? result) as Json;
   const credits =
-    percent(config.creditUsagePercent) ??
-    percent(config.credit_usage_percent) ??
-    ratio(cents(config.used), cents(config.monthlyLimit)) ??
-    ratio(cents(config.onDemandUsed), cents(config.onDemandCap));
+    percent(config["creditUsagePercent"]) ??
+    percent(config["credit_usage_percent"]) ??
+    ratio(cents(config["used"]), cents(config["monthlyLimit"])) ??
+    ratio(cents(config["onDemandUsed"]), cents(config["onDemandCap"]));
   if (credits !== null) {
-    const period = config.currentPeriod as Json | undefined;
+    const period = config["currentPeriod"] as Json | undefined;
     return metrics(
       credits,
-      parseTimestamp(period?.end) ?? parseTimestamp(config.billingPeriodEnd) ?? parseTimestamp(period?.start),
+      parseTimestamp(period?.["end"]) ?? parseTimestamp(config["billingPeriodEnd"]) ?? parseTimestamp(period?.["start"]),
     );
   }
 
   // Older flat payload.
-  const usage = result.usage as Json | undefined;
-  const spent = ratio(cents(usage?.totalUsed), cents(result.monthlyLimit));
+  const usage = result["usage"] as Json | undefined;
+  const spent = ratio(cents(usage?.["totalUsed"]), cents(result["monthlyLimit"]));
   if (spent !== null) {
-    const cycle = result.billingCycle as Json | undefined;
-    return metrics(spent, parseTimestamp(cycle?.billingPeriodEnd) ?? parseTimestamp(cycle?.billingPeriodStart));
+    const cycle = result["billingCycle"] as Json | undefined;
+    return metrics(spent, parseTimestamp(cycle?.["billingPeriodEnd"]) ?? parseTimestamp(cycle?.["billingPeriodStart"]));
   }
 
   // Legacy generic shapes (CodexBar-documented `usage.primary` style).
-  const primary = (usage?.primary ?? usage?.weekly ?? usage ?? {}) as Json;
-  const utilization = number(primary.utilization);
-  const remaining = number(primary.remaining_fraction) ?? percent(primary.remainingPercent);
+  const primary = (usage?.["primary"] ?? usage?.["weekly"] ?? usage ?? {}) as Json;
+  const utilization = number(primary["utilization"]);
+  const remaining = number(primary["remaining_fraction"]) ?? percent(primary["remainingPercent"]);
   const used =
-    percent(primary.usedPercent) ??
-    percent(primary.used_percent) ??
+    percent(primary["usedPercent"]) ??
+    percent(primary["used_percent"]) ??
     (utilization !== null && utilization > 1 ? utilization / 100 : utilization) ??
     (remaining === null ? null : 1 - remaining);
-  const reset = primary.resetsAt ?? primary.resets_at ?? primary.resetTime ?? primary.reset_time;
+  const reset = primary["resetsAt"] ?? primary["resets_at"] ?? primary["resetTime"] ?? primary["reset_time"];
   const resetNumber = typeof reset === "number" && reset > 0 ? reset : null;
   return {
     usedFraction: used === null ? null : clampFraction(used),
@@ -73,8 +73,8 @@ const grokProfileDir = (account: AccountSpec, paths: HungryPaths): string =>
 
 /** GROK_HOME isolates sign-in and sessions while HOME keeps ~/.gitconfig and ~/.ssh. */
 export function grokAccountEnv(account: AccountSpec, paths: HungryPaths) {
-  const GROK_HOME = account.env.GROK_HOME ?? join(grokProfileDir(account, paths), "grok");
-  return { GROK_HOME, GROK_AUTH_PATH: account.env.GROK_AUTH_PATH ?? join(GROK_HOME, "auth.json") };
+  const GROK_HOME = account.env["GROK_HOME"] ?? join(grokProfileDir(account, paths), "grok");
+  return { GROK_HOME, GROK_AUTH_PATH: account.env["GROK_AUTH_PATH"] ?? join(GROK_HOME, "auth.json") };
 }
 
 /** Keeps a check off the default ~/.grok/leader.sock. */
@@ -171,7 +171,7 @@ export function collectGrokQuota(account: AccountSpec, paths: HungryPaths): Prom
     mkdirSync(grokProfileDir(account, paths), { recursive: true });
     const signIn = grokAccountEnv(account, paths);
     const authFile = signIn.GROK_AUTH_PATH;
-    if (!existsSync(authFile) && !account.env.GROK_OAUTH_TOKEN && !account.env.XAI_API_KEY) {
+    if (!existsSync(authFile) && !account.env["GROK_OAUTH_TOKEN"] && !account.env["XAI_API_KEY"]) {
       throw new ProbeFailure(
         "auth_err",
         `No Grok credentials in isolated profile (${authFile}). Run: hungry-agents login ${account.id}`,
@@ -185,7 +185,7 @@ export function collectGrokQuota(account: AccountSpec, paths: HungryPaths): Prom
     });
     const { usedFraction, resetsAtMs } = extractGrokBillingMetrics(billing);
     if (usedFraction === null) {
-      const tier = billing.subscription_tier;
+      const tier = billing["subscription_tier"];
       const tierNote =
         typeof tier === "string"
           ? ` (subscription_tier=${tier}; free-tier accounts have no quota to pace)`

@@ -38,7 +38,7 @@ describe("detectOpenCodeEndpoint", () => {
 });
 
 it("a health check asks for /v1/models once, however the URL ends, and sends any API key", async () => {
-  const seen: Array<[url?: string, auth?: string]> = [];
+  const seen: Array<[url: string | undefined, auth: string | undefined]> = [];
   const server = createServer((req, res) => {
     seen.push([req.url, req.headers.authorization]);
     res.writeHead(req.url === "/v1/models" ? 200 : 404).end(JSON.stringify({ data: [{ id: "qwen-test" }] }));

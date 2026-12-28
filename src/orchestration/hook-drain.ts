@@ -25,9 +25,9 @@ export function drainAgentsForHook(input: {
 }): string | undefined {
   const { leaseId, event, store, paths } = input;
   if (!DRAIN_EVENTS.has(event)) return undefined;
-  const dbPath = [process.env.HUNGRY_AGENTS_AGENTS_DB, agentsDbPath(paths)].find((path) => path && existsSync(path));
+  const dbPath = [process.env["HUNGRY_AGENTS_AGENTS_DB"], agentsDbPath(paths)].find((path) => path && existsSync(path));
   if (!dbPath) return undefined;
-  if (!process.env.HUNGRY_AGENTS_ROOT_LEASE_ID && !resolveRootLeaseId(store, leaseId)) return undefined;
+  if (!process.env["HUNGRY_AGENTS_ROOT_LEASE_ID"] && !resolveRootLeaseId(store, leaseId)) return undefined;
   const agents = new AgentsStore(dbPath);
   try {
     const pending = agents.listPendingForHook(leaseId);

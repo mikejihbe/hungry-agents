@@ -13,7 +13,7 @@ import { resolveProjectScope } from "../project/resolve.js";
 import { normalizeTagArray } from "../project/scope.js";
 import { currentRunner, resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import { SharedOAuth } from "./oauth.js";
-import { loadSharedMcp, readServers, saveSharedMcp, SharedMcpServer, SharedMcpServers } from "./shared.js";
+import { loadSharedMcp, readServers, saveSharedMcp, type SharedMcpServer, type SharedMcpServers } from "./shared.js";
 
 export interface SharedEntry {
   key: string;
@@ -82,7 +82,7 @@ export const MCP_EXTRA_ENV = "HUNGRY_AGENTS_MCP_EXTRA";
  */
 export function defaultTags(paths: HungryPaths, env: NodeJS.ProcessEnv = process.env, cwd = process.cwd()): string[] {
   const config = loadConfig(paths);
-  const account = config.accounts.find((a) => a.id === env.HUNGRY_AGENTS_ACCOUNT_ID);
+  const account = config.accounts.find((a) => a.id === env["HUNGRY_AGENTS_ACCOUNT_ID"]);
   if (account) return normalizeTagArray(account.tags).sort();
   const used = new Set(config.accounts.flatMap((a) => normalizeTagArray(a.tags)));
   return resolveProjectScope(cwd, config).tags.filter((t) => used.has(t)).sort();
@@ -113,7 +113,7 @@ const proxyScript = (): string => join(resolveDistBundlePaths().mcpMjs, "..", "m
 
 /** Opens the browser from a process of its own, so no caller waits on a person. */
 export function startSignIn(url: string, authDir: string): boolean {
-  if (process.env.HUNGRY_AGENTS_MCP_NO_BROWSER) return false;
+  if (process.env["HUNGRY_AGENTS_MCP_NO_BROWSER"]) return false;
   mkdirSync(authDir, { recursive: true, mode: 0o700 });
   const pending = join(authDir, `${createHash("sha256").update(url).digest("hex").slice(0, 24)}.pending`);
   try {

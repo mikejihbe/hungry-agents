@@ -76,7 +76,7 @@ async function placeSession(
   cli: HarnessId,
   tier: CapabilityTier,
 ): Promise<Placement> {
-  const forced = config.accounts.find((a) => a.id === process.env.HUNGRY_AGENTS_FORCE_ACCOUNT && a.cli === cli);
+  const forced = config.accounts.find((a) => a.id === process.env["HUNGRY_AGENTS_FORCE_ACCOUNT"] && a.cli === cli);
   const forcedSpec = forced?.models[tier];
   if (forced && forcedSpec) {
     await refreshModelLists([forced], store.paths);
@@ -103,9 +103,9 @@ function openLease(
   graceCalls: number,
   sessionEnv: NodeJS.ProcessEnv,
 ): LeaseRecord {
-  const resumedLeaseId = process.env.HUNGRY_AGENTS_RESUME_LEASE;
+  const resumedLeaseId = process.env["HUNGRY_AGENTS_RESUME_LEASE"];
   const lease = store.createLease({
-    parent_lease_id: process.env.HUNGRY_AGENTS_PARENT_LEASE_ID ?? resumedLeaseId ?? null,
+    parent_lease_id: process.env["HUNGRY_AGENTS_PARENT_LEASE_ID"] ?? resumedLeaseId ?? null,
     account_id: account.id,
     cli: account.cli,
     tier,
@@ -114,7 +114,7 @@ function openLease(
     worktree_path: process.cwd(),
     grace_remaining: graceCalls,
   });
-  const rexBlock = process.env.REX_BLOCK?.trim();
+  const rexBlock = process.env["REX_BLOCK"]?.trim();
   if (rexBlock) {
     store.updateLease(lease.lease_id, (l) => {
       l.rex_block = rexBlock;
@@ -124,7 +124,7 @@ function openLease(
   // Only a resume takes over a handoff; a child must leave its parent's alone.
   if (resumedLeaseId) {
     store.claimLeaseHandoff(resumedLeaseId, lease.lease_id);
-    delete sessionEnv.HUNGRY_AGENTS_RESUME_LEASE;
+    delete sessionEnv["HUNGRY_AGENTS_RESUME_LEASE"];
   }
   if (process.env[ATTACH_CHILD_ENV]) {
     // One launch only: sessions started from inside this one must not re-attach.
@@ -136,9 +136,9 @@ function openLease(
       log(`Could not attach to parent: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
-  if (process.env.HUNGRY_AGENTS_LEASE_OUT_FILE) {
+  if (process.env["HUNGRY_AGENTS_LEASE_OUT_FILE"]) {
     try {
-      writeFileSync(process.env.HUNGRY_AGENTS_LEASE_OUT_FILE, lease.lease_id, "utf8");
+      writeFileSync(process.env["HUNGRY_AGENTS_LEASE_OUT_FILE"], lease.lease_id, "utf8");
     } catch {
       // The launcher times out and says so.
     }
@@ -160,7 +160,7 @@ async function runSession(): Promise<void> {
   const store = new FsStateStore(paths);
   const graceCalls = config.defaults.wrap_up_grace_calls;
   const tier =
-    CAPABILITY_TIERS.find((t) => t === process.env.HUNGRY_AGENTS_TIER) ?? config.defaults.default_tier;
+    CAPABILITY_TIERS.find((t) => t === process.env["HUNGRY_AGENTS_TIER"]) ?? config.defaults.default_tier;
   let placement = await placeSession(config, store, cli, tier);
   const lease = openLease(store, placement, tier, graceCalls, sessionEnv);
   const leaseId = lease.lease_id;
@@ -194,7 +194,7 @@ async function runSession(): Promise<void> {
     headless: boolean,
   ): Promise<{ code: number | null; stopped: boolean }> => {
     const { account, modelSpec } = placement;
-    if (!process.env.HUNGRY_AGENTS_QUIET) {
+    if (!process.env["HUNGRY_AGENTS_QUIET"]) {
       const model = modelSpec.model ? `, model=${modelSpec.model}` : "";
       log(`Leased "${account.id}" (${account.cli}, tier=${tier}${model}, lease=${leaseId.slice(0, 8)})`);
     }
@@ -245,8 +245,8 @@ async function runSession(): Promise<void> {
 
   // `open --cli` or `agy` picks where to start; a later move may go anywhere.
   const task = readSessionTask(cli, userArgs);
-  const maxMoves = Number(process.env.HUNGRY_AGENTS_MAX_ROLLOVERS ?? Infinity);
-  delete sessionEnv.HUNGRY_AGENTS_MAX_ROLLOVERS;
+  const maxMoves = Number(process.env["HUNGRY_AGENTS_MAX_ROLLOVERS"] ?? Infinity);
+  delete sessionEnv["HUNGRY_AGENTS_MAX_ROLLOVERS"];
   let binary = realBinary;
   let argv = userArgs;
 
@@ -305,8 +305,8 @@ async function runSession(): Promise<void> {
     notifyParent(paths, leaseId, `Moved to ${account.id}.${warning}`);
     binary = nextBinary;
     argv = rotatedArgs(task, candidate.cli, withDroppedFlags(prompt, task, candidate.cli));
-    if (transcript) sessionEnv.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE = transcript;
-    else delete sessionEnv.HUNGRY_AGENTS_IMPORT_CONTEXT_FILE;
+    if (transcript) sessionEnv["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"] = transcript;
+    else delete sessionEnv["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"];
   }
 }
 

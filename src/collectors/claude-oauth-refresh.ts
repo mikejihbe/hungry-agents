@@ -33,7 +33,7 @@ interface ClaudeCredentialsBlob {
 }
 
 export function resolveClaudeConfigDir(account: AccountSpec, home: string = homedir()): string {
-  return resolve(expandTilde(account.env.CLAUDE_CONFIG_DIR ?? account.profile_dir ?? join(home, ".claude"), home));
+  return resolve(expandTilde(account.env["CLAUDE_CONFIG_DIR"] ?? account.profile_dir ?? join(home, ".claude"), home));
 }
 
 export function oauthNeedsRefresh(expiresAtMs: number | null, nowMs: number = Date.now()): boolean {

@@ -36,7 +36,7 @@ export interface WindowSpec {
   id: string;
   kind: WindowKind;
   duration_hours: number;
-  anchor_iso?: string;
+  anchor_iso?: string | undefined;
   target: number;
   hard_limit: number;
   pacing: WindowPacing;
@@ -49,21 +49,21 @@ export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 export type TierRole = "primary" | "overflow";
 
 export interface ModelTierSpec {
-  model?: string;
-  effort?: EffortLevel;
+  model?: string | undefined;
+  effort?: EffortLevel | undefined;
   role: TierRole;
-  windows?: string[];
+  windows?: string[] | undefined;
   optimistic_turn_cost: number;
 }
 
 interface CollectorOptions {
-  base_url?: string;
-  api_key?: string;
-  bucket_group?: string;
-  timeout_ms?: number;
-  binary?: string;
+  base_url?: string | undefined;
+  api_key?: string | undefined;
+  bucket_group?: string | undefined;
+  timeout_ms?: number | undefined;
+  binary?: string | undefined;
   /** Explicit JSON file with an `accessToken` field (cursor accounts). */
-  auth_file?: string;
+  auth_file?: string | undefined;
 }
 
 export type UntaggedProjectPolicy =
@@ -83,7 +83,7 @@ export type PermissionMode = (typeof PERMISSION_MODES)[number];
 
 export interface AccountSpec {
   /** Overrides `defaults.permission_mode` for this account. */
-  permission_mode?: PermissionMode;
+  permission_mode?: PermissionMode | undefined;
   id: string;
   cli: HarnessId;
   enabled: boolean;
@@ -102,7 +102,7 @@ export interface AccountSpec {
    * `0` = same strict cap as unset. `> 0` enables last-resort paid overflow.
    */
   max_overage_usd: number | null;
-  max_concurrency?: number;
+  max_concurrency?: number | undefined;
   collector: CollectorKind;
   collector_options: CollectorOptions;
   profile_dir?: string;
@@ -156,7 +156,7 @@ export interface StoredWindowQuote {
   probed_at_ms: number;
   utilization: number;
   resets_at_ms: number | null;
-  duration_hours_hint?: number;
+  duration_hours_hint?: number | undefined;
   raw_used?: number | null;
   raw_limit?: number | null;
   status: ProbeStatus;
@@ -269,7 +269,7 @@ export interface CandidateEvaluation {
   warm_cache_tokens: number;
   cache_stickiness_bonus: number;
   eligible: boolean;
-  disqualify_reason?: string;
+  disqualify_reason?: string | undefined;
   score: number;
   max_window_ratio: number;
   windows: WindowEvaluation[];
@@ -290,11 +290,11 @@ interface RoutingProjectScope {
 export interface RoutingResult {
   decided_at_ms: number;
   requested_tier: CapabilityTier;
-  requested_cli?: HarnessId;
+  requested_cli?: HarnessId | undefined;
   chosen: CandidateEvaluation | null;
   used_overflow: boolean;
   used_paid_overage_fallback: boolean;
   candidates: CandidateEvaluation[];
   project_scope: RoutingProjectScope;
-  scope_warning?: string;
+  scope_warning?: string | undefined;
 }

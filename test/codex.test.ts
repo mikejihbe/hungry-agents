@@ -47,7 +47,7 @@ describe("a codex launch", () => {
     const account = s.account("codex:a");
     const home = join(account.profile_dir!, "codex");
     // A folder of ours recorded on the account, as `login grok` does, still gets the user's config.
-    account.env.CODEX_HOME = home;
+    account.env["CODEX_HOME"] = home;
     const theirs = { hooks: [{ type: "command", command: "their-hook" }] };
     writeJson(join(home, "hooks.json"), { hooks: { Stop: [theirs] } });
     s.save();
@@ -84,7 +84,7 @@ describe("a codex launch", () => {
     assert.deepEqual(stop[0], theirs);
     const layer = parse(readFileSync(join(home, "hungry-agents.config.toml"), "utf8")) as unknown as Layer;
     assert.deepEqual(
-      [layer.personality, layer.model_reasoning_effort, layer.mcp_servers.mine!.command, layer.hooks],
+      [layer.personality, layer.model_reasoning_effort, layer.mcp_servers["mine"]!.command, layer.hooks],
       ["dry", "medium", "m", undefined],
     );
     assert.ok(layer.mcp_servers["hungry-agents"]!.env_vars.includes("HUNGRY_AGENTS_LEASE_ID"));

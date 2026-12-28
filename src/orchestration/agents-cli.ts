@@ -9,7 +9,7 @@ import { parseHandle, type TerminalNudgeResult } from "./terminal-backends/types
 import { type DeliverMode, type MessageKind, RESULT_OUTCOMES, type ResultOutcome } from "./types.js";
 
 function resolveSender(command: string, fromLeaseId: string | undefined): string {
-  const from = fromLeaseId ?? process.env.HUNGRY_AGENTS_LEASE_ID;
+  const from = fromLeaseId ?? process.env["HUNGRY_AGENTS_LEASE_ID"];
   if (!from) throw new Error(`${command} requires HUNGRY_AGENTS_LEASE_ID or --from-lease`);
   return from;
 }
@@ -32,10 +32,10 @@ export async function runAgentsSend(
   opts: {
     to_lease_id: string;
     body: string;
-    kind?: MessageKind;
-    deliver?: DeliverMode;
-    from_lease_id?: string;
-    metadata_json?: string;
+    kind?: MessageKind | undefined;
+    deliver?: DeliverMode | undefined;
+    from_lease_id?: string | undefined;
+    metadata_json?: string | undefined;
   },
 ): Promise<{ ok: boolean; message_id: string; root_lease_id: string; terminal_deliver?: TerminalNudgeResult }> {
   const { to_lease_id, body, kind = "context", deliver = defaultDelivery(kind) } = opts;
@@ -77,11 +77,11 @@ export function runAgentsPost(
   paths: HungryPaths,
   opts: {
     body: string;
-    kind?: MessageKind;
-    from_lease_id?: string;
-    outcome?: ResultOutcome;
-    spawn_id?: string;
-    metadata_json?: string;
+    kind?: MessageKind | undefined;
+    from_lease_id?: string | undefined;
+    outcome?: ResultOutcome | undefined;
+    spawn_id?: string | undefined;
+    metadata_json?: string | undefined;
   },
 ): { ok: boolean; message_id: string; root_lease_id: string } {
   const { body, outcome, kind = "status" } = opts;
@@ -111,11 +111,11 @@ export function runAgentsPost(
 export function runAgentsStatus(
   store: FsStateStore,
   paths: HungryPaths,
-  opts: { root_lease_id?: string; actor_lease_id?: string; all?: boolean },
+  opts: { root_lease_id?: string | undefined; actor_lease_id?: string; all?: boolean | undefined },
 ) {
   return withAgentsStore(paths, (agents) => {
     if (opts.all) return buildGlobalAgentsStatusReport({ store, paths, agents });
-    const actor = opts.actor_lease_id ?? process.env.HUNGRY_AGENTS_LEASE_ID ?? null;
+    const actor = opts.actor_lease_id ?? process.env["HUNGRY_AGENTS_LEASE_ID"] ?? null;
     const { root_lease_id, actor_lease_id } = resolveAgentsContext(store, actor, opts.root_lease_id ?? null);
     const parent_lease_id_for_unread = actor_lease_id ?? root_lease_id;
     return {
@@ -128,7 +128,7 @@ export function runAgentsStatus(
 export function runAgentsTail(
   store: FsStateStore,
   paths: HungryPaths,
-  opts: { child_lease_id: string; lines?: number; root_lease_id?: string },
+  opts: { child_lease_id: string; lines?: number | undefined; root_lease_id?: string | undefined },
 ): { source: "tail_log" | "rex_capture" | "unavailable"; path: string | null; text: string } {
   const { child_lease_id: child, lines = 80 } = opts;
   if (!store.getLease(child)) throw new Error(`Child lease "${child}" not found`);
@@ -156,7 +156,7 @@ export function runAgentsTail(
 
 export function runAgentsVacuum(
   paths: HungryPaths,
-  opts: { root_lease_id?: string; older_than_days?: number; compact?: boolean },
+  opts: { root_lease_id?: string | undefined; older_than_days?: number | undefined; compact?: boolean },
 ): { messages: number; acks: number; cutoff_ms: number; compacted: boolean } {
   const { older_than_days: days = 90, compact = true } = opts;
   const cutoff = Date.now() - days * 24 * 3600 * 1000;

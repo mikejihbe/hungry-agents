@@ -1,16 +1,16 @@
 import { join } from "node:path";
 import type { CollectorRunResult } from "../collectors/types.js";
 import { accountMaxOverageUsd } from "../overage/account.js";
-import { HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
+import { type HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
 import {
-  AccountSpec,
-  CapabilityTier,
-  CollectorKind,
-  DefaultsConfig,
+  type AccountSpec,
+  type CapabilityTier,
+  type CollectorKind,
+  type DefaultsConfig,
   HARNESS_IDS,
-  HarnessId,
-  ModelTierSpec,
-  WindowSpec,
+  type HarnessId,
+  type ModelTierSpec,
+  type WindowSpec,
 } from "../types.js";
 
 /**
@@ -239,11 +239,11 @@ function defaultHardLimit(includedOnly: boolean, { rollover_watermark: rollover 
 
 export function buildDefaultAccountSpec(params: {
   cli: HarnessId;
-  name?: string;
-  includedOnly?: boolean;
-  hardLimit?: number;
+  name?: string | undefined;
+  includedOnly?: boolean | undefined;
+  hardLimit?: number | undefined;
   baseUrl?: string;
-  model?: string;
+  model?: string | undefined;
   maxConcurrency?: number;
   defaults: DefaultsConfig;
   paths?: HungryPaths;
@@ -288,7 +288,7 @@ export function applyAutoDiscoveryToAccount(params: {
   account: AccountSpec;
   probeResult: CollectorRunResult;
   defaults: DefaultsConfig;
-  explicitOverageFlagPassed?: boolean;
+  explicitOverageFlagPassed?: boolean | undefined;
 }): { changed: boolean; notes: string[] } {
   const { account, probeResult, defaults } = params;
   let changed = false;

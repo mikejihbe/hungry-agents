@@ -1,4 +1,4 @@
-import { WindowSpec } from "../types.js";
+import type { WindowSpec } from "../types.js";
 
 const HOUR_MS = 3600 * 1000;
 

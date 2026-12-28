@@ -132,7 +132,7 @@ function globalFile(path: string): UserFile {
   return {
     path,
     text: "{}",
-    seen: ({ env, home }) => assert.deepEqual([env.HOME, env.XDG_CONFIG_HOME], [home, process.env.XDG_CONFIG_HOME]),
+    seen: ({ env, home }) => assert.deepEqual([env["HOME"], env["XDG_CONFIG_HOME"]], [home, process.env["XDG_CONFIG_HOME"]]),
   };
 }
 

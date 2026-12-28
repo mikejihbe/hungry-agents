@@ -3,13 +3,13 @@ import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { DatabaseSync as DatabaseSyncType, SQLInputValue } from "node:sqlite";
-import { HungryPaths } from "../paths.js";
-import {
-  AckType,
-  DeliverMode,
-  MessageKind,
-  MessageRow,
-  SpawnRow,
+import type { HungryPaths } from "../paths.js";
+import type {
+    AckType,
+    DeliverMode,
+    MessageKind,
+    MessageRow,
+    SpawnRow,
 } from "./types.js";
 
 const SCHEMA_VERSION = 1;
@@ -129,7 +129,7 @@ export class AgentsStore {
     kind: MessageKind;
     deliver: DeliverMode;
     body: string;
-    metadata?: Record<string, unknown>;
+    metadata?: Record<string, unknown> | undefined;
     created_at_ms?: number;
   }): MessageRow {
     const { metadata, ...fields } = input;

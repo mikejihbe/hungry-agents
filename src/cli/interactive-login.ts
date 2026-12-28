@@ -40,7 +40,7 @@ interface RunInteractiveLoginOptions {
   args: string[];
   env: NodeJS.ProcessEnv;
   /** Working directory for the child; keeps auth sessions out of user repos. */
-  cwd?: string;
+  cwd?: string | undefined;
   /**
    * Optional out-of-band success probe, polled while the child is alive.
    * Some upstream CLIs (e.g. `claude login`) hand off to an interactive
@@ -48,7 +48,7 @@ interface RunInteractiveLoginOptions {
    * the runner terminates the child so the caller is not left sitting in a
    * terminal it did not ask for.
    */
-  detectSuccess?: () => Promise<boolean>;
+  detectSuccess?: (() => Promise<boolean>) | undefined;
   pollIntervalMs?: number;
   detectTimeoutMs?: number;
 }

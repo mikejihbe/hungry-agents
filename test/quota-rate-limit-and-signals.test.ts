@@ -66,7 +66,7 @@ describe("Non-destructive HTTP 429 probes, cooldown suppression, & fail-open est
     );
     const account = s.account("claude:personal", { included_only: true });
     account.collector_options.base_url = "https://usage-mock.anthropic.test";
-    account.env.CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-oat01-test-token";
+    account.env["CLAUDE_CODE_OAUTH_TOKEN"] = "sk-ant-oat01-test-token";
     s.save();
     const probe = async (nowMs: number) =>
       (await probeAndRecordAccounts(s.config, s.store, s.paths, account.id, { nowMs })).results[0];

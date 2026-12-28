@@ -23,7 +23,7 @@ import { readUserToml } from "./user-config.js";
 export const CODEX_PROFILE = "hungry-agents";
 
 export const codexHome = (account: AccountSpec, profileDir: string): string =>
-  account.env.CODEX_HOME ?? join(profileDir, "codex");
+  account.env["CODEX_HOME"] ?? join(profileDir, "codex");
 
 /** A Stop hook that waits for a child's result has to outlast the child. */
 const STOP_TIMEOUT_SEC = 86_400;
@@ -41,8 +41,8 @@ interface HookState {
 
 /** The hooks a user set up, in `hooks.json` and inline in `config.toml`. */
 function userHooks(source: string): HookEvents {
-  const { state: _, ...inline } = (readUserToml(join(source, "config.toml")).hooks ?? {}) as HookEvents;
-  const events: HookEvents = { ...(readJsonObject(join(source, "hooks.json")).hooks as HookEvents | undefined) };
+  const { state: _, ...inline } = (readUserToml(join(source, "config.toml"))["hooks"] ?? {}) as HookEvents;
+  const events: HookEvents = { ...(readJsonObject(join(source, "hooks.json"))["hooks"] as HookEvents | undefined) };
   for (const [event, groups] of Object.entries(inline)) events[event] = [...(events[event] ?? []), ...groups];
   return events;
 }
@@ -68,7 +68,7 @@ export function ensureCodexHooks(home: string, dataDir: string, source: string |
   const file = join(home, "hooks.json");
   const record = join(home, ".hungry-agents-user-hooks.json");
   const root = readJson(file);
-  const hooks = { ...(root.hooks as HookEvents | undefined) };
+  const hooks = { ...(root["hooks"] as HookEvents | undefined) };
   const copied = (existsSync(record) ? readJsonObject(record) : {}) as HookEvents;
   const theirs = source && source !== home ? userHooks(source) : {};
   for (const event of new Set([...Object.keys(hooks), ...Object.keys(theirs), ...Object.keys(ours)])) {
@@ -98,11 +98,11 @@ const codexServer = ({ url, headers, command, args, env }: SharedMcpServer) =>
 export function writeCodexProfile(params: {
   home: string;
   dataDir: string;
-  effort?: EffortLevel;
+  effort?: EffortLevel | undefined;
   sharedMcp: SharedMcpServers | null;
   /** Codex gives an MCP server only the variables named for it. */
   envNames: string[];
-  trustDir?: string;
+  trustDir?: string | undefined;
   userConfig?: Record<string, unknown>;
 }): string {
   const { home, effort, trustDir } = params;
@@ -114,12 +114,12 @@ export function writeCodexProfile(params: {
     ...user,
     ...(effort ? { model_reasoning_effort: effort } : {}),
     mcp_servers: {
-      ...(user.mcp_servers as object | undefined),
+      ...(user["mcp_servers"] as object | undefined),
       ...Object.fromEntries(Object.entries(params.sharedMcp ?? {}).map(([name, s]) => [name, codexServer(s)])),
       "hungry-agents": { ...own, env_vars: params.envNames, tools },
     },
     ...(trustDir
-      ? { projects: { ...(user.projects as object | undefined), [trustDir]: { trust_level: "trusted" } } }
+      ? { projects: { ...(user["projects"] as object | undefined), [trustDir]: { trust_level: "trusted" } } }
       : {}),
   };
   const file = join(home, `${CODEX_PROFILE}.config.toml`);
@@ -195,8 +195,8 @@ interface ListedHook {
  * needed. The hash is of the hook itself, so it holds in another folder.
  */
 export async function trustCodexHooks(binary: string, env: NodeJS.ProcessEnv): Promise<void> {
-  const source = env.HUNGRY_AGENTS_USER_CODEX_HOME;
-  const state = source ? (readUserToml(join(source, "config.toml")).hooks as { state?: object } | undefined)?.state : {};
+  const source = env["HUNGRY_AGENTS_USER_CODEX_HOME"];
+  const state = source ? (readUserToml(join(source, "config.toml"))["hooks"] as { state?: object } | undefined)?.state : {};
   const approved = new Map(
     Object.values((state ?? {}) as Record<string, HookState>).map((s) => [s.trusted_hash, s.enabled]),
   );

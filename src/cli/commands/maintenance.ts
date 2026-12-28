@@ -57,7 +57,7 @@ async function smoke(paths: HungryPaths, values: OptionValues<typeof SMOKE_OPTIO
     parentLeaseId: values["parent-lease"],
     tier: values.tier,
     strict: values.strict,
-    spawnTimeoutMs: milliseconds(values["spawn-timeout-ms"] ?? process.env.HUNGRY_AGENTS_SPAWN_TIMEOUT_MS),
+    spawnTimeoutMs: milliseconds(values["spawn-timeout-ms"] ?? process.env["HUNGRY_AGENTS_SPAWN_TIMEOUT_MS"]),
     spawnPollMs: milliseconds(values["spawn-poll-ms"]),
     matrixOutput: values["matrix-output"],
     childQuotaProbe: !values["no-child-quota-probe"],

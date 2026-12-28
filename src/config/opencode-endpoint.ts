@@ -5,7 +5,7 @@ import { join } from "node:path";
 export interface OpenCodeEndpoint {
   /** Provider root URL without a trailing /v1 (hungry-agents appends /v1). */
   baseUrl: string;
-  apiKey?: string;
+  apiKey?: string | undefined;
   /** Default model as "provider/model", e.g. "omlx/Qwen4-35B-A3B". */
   model?: string;
 }
@@ -26,11 +26,11 @@ function openCodeConfigCandidates(
   home: string = homedir(),
 ): string[] {
   const candidates: string[] = [];
-  const xdg = env.XDG_CONFIG_HOME?.trim();
+  const xdg = env["XDG_CONFIG_HOME"]?.trim();
   const configDir = xdg && xdg.length > 0 ? xdg : join(home, ".config");
   candidates.push(join(configDir, "opencode", "opencode.json"));
   candidates.push(join(configDir, "opencode", "opencode.jsonc"));
-  const explicit = env.OPENCODE_CONFIG?.trim();
+  const explicit = env["OPENCODE_CONFIG"]?.trim();
   if (explicit) candidates.unshift(explicit);
   return candidates;
 }

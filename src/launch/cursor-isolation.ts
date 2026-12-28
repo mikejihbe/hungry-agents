@@ -91,9 +91,9 @@ export function ensureCursorIsolatedHome(
 ): void {
   if (platform === "darwin" && plan.homeDir) {
     for (const name of DARWIN_DOTFILES) linkIfAbsent(join(realHome, name), join(plan.homeDir, name));
-  } else if (platform !== "win32" && plan.env.XDG_CONFIG_HOME) {
+  } else if (platform !== "win32" && plan.env["XDG_CONFIG_HOME"]) {
     // git reads $XDG_CONFIG_HOME/git/config.
-    const realConfig = process.env.XDG_CONFIG_HOME?.trim() || join(realHome, ".config");
-    linkIfAbsent(join(realConfig, "git"), join(plan.env.XDG_CONFIG_HOME, "git"));
+    const realConfig = process.env["XDG_CONFIG_HOME"]?.trim() || join(realHome, ".config");
+    linkIfAbsent(join(realConfig, "git"), join(plan.env["XDG_CONFIG_HOME"], "git"));
   }
 }

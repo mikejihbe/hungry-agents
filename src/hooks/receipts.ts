@@ -15,7 +15,7 @@ export interface HookReceipt {
   payload_keys: string[];
   /** Field paths we answered with. */
   reply_keys: string[];
-  tool?: string;
+  tool?: string | undefined;
 }
 
 function receiptFile(paths: HungryPaths, leaseId: string): string {

@@ -6,7 +6,7 @@ import { findBinary } from "../../launch/find-binary.js";
 import type { HungryPaths } from "../../paths.js";
 
 export function resolveRexBinary(env: NodeJS.ProcessEnv = process.env): string | null {
-  const override = env.HUNGRY_AGENTS_REX_BIN?.trim();
+  const override = env["HUNGRY_AGENTS_REX_BIN"]?.trim();
   if (override) return existsSync(override) ? override : null;
   return findBinary("rex", env);
 }
@@ -32,8 +32,8 @@ export function execRex(
 export function isInsideRexTerminal(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  const block = env.REX_BLOCK?.trim();
-  const server = env.REX_SERVER?.trim();
+  const block = env["REX_BLOCK"]?.trim();
+  const server = env["REX_SERVER"]?.trim();
   if (!block || !server) return false;
   return block.startsWith("block:") || block.length >= 4;
 }
@@ -55,21 +55,21 @@ function firstId(...candidates: unknown[]): string | undefined {
 /** Rex versions name the same ids differently, so take any of the shapes seen. */
 export function parseRexCreationJson(
   stdout: string,
-): { block_id: string; session_id?: string; window_id?: string } | null {
+): { block_id: string; session_id?: string | undefined; window_id?: string | undefined } | null {
   let raw: Record<string, unknown>;
   try {
     raw = JSON.parse(stdout) as Record<string, unknown>;
   } catch {
     return null;
   }
-  const blockIds = Array.isArray(raw.block_ids) ? raw.block_ids : [];
-  const ownId = String(raw.id).startsWith("block:") ? raw.id : undefined;
-  const block_id = firstId(blockIds[0], raw.block_id, raw.block, ownId);
+  const blockIds = Array.isArray(raw["block_ids"]) ? raw["block_ids"] : [];
+  const ownId = String(raw["id"]).startsWith("block:") ? raw["id"] : undefined;
+  const block_id = firstId(blockIds[0], raw["block_id"], raw["block"], ownId);
   if (!block_id) return null;
   return {
     block_id,
-    session_id: firstId(raw.session_id, raw.session),
-    window_id: firstId(raw.window_id, raw.window),
+    session_id: firstId(raw["session_id"], raw["session"]),
+    window_id: firstId(raw["window_id"], raw["window"]),
   };
 }
 
@@ -102,7 +102,7 @@ const REX_PASSTHROUGH_ENV_KEYS = new Set([
 /** Lightweight block->window listing in the target/current session (`rex block ls --json`). */
 export function listRexSessionBlocks(
   env: NodeJS.ProcessEnv = process.env,
-): Array<{ block_id: string; window_id?: string }> {
+): Array<{ block_id: string; window_id?: string | undefined }> {
   const session = rexSessionTarget(env);
   const args = [...rexServerTarget(env), "block", "ls", ...(session ? ["-s", session] : []), "--json"];
   try {
@@ -140,10 +140,10 @@ export function writeRexEnvFile(paths: HungryPaths, env: NodeJS.ProcessEnv): str
 }
 
 export function rexSessionTarget(env: NodeJS.ProcessEnv): string | undefined {
-  return env.HUNGRY_AGENTS_REX_SESSION?.trim() || env.REX_SESSION?.trim() || undefined;
+  return env["HUNGRY_AGENTS_REX_SESSION"]?.trim() || env["REX_SESSION"]?.trim() || undefined;
 }
 
 export function rexServerTarget(env: NodeJS.ProcessEnv): string[] {
-  const server = env.HUNGRY_AGENTS_REX_SERVER?.trim() || env.REX_SERVER?.trim();
+  const server = env["HUNGRY_AGENTS_REX_SERVER"]?.trim() || env["REX_SERVER"]?.trim();
   return server ? ["-S", server] : [];
 }

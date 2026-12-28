@@ -40,7 +40,7 @@ test("old and shorthand settings are understood", () => {
   const toml = account('overage_capable = true\nenv = { TOKEN_FILE = "~/token" }', WINDOW);
   const [parsed] = loadConfigFromTomlString(toml).accounts;
   assert.equal(parsed?.included_only, true);
-  assert.equal(parsed?.env.TOKEN_FILE, join(homedir(), "token"));
+  assert.equal(parsed?.env["TOKEN_FILE"], join(homedir(), "token"));
 });
 
 test("a mistyped command changes nothing and says so", () => {

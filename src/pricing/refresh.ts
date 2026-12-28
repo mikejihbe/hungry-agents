@@ -43,13 +43,13 @@ export function parseLiteLlmPriceBody(body: Record<string, unknown>): PricingCac
     const prefix = extractModelPrefix(key);
     const model = body[key] as Record<string, unknown> | null;
     if (!prefix || typeof model !== "object" || model === null) continue;
-    const input = perTokenToMtok(model.input_cost_per_token);
-    const output = perTokenToMtok(model.output_cost_per_token);
+    const input = perTokenToMtok(model["input_cost_per_token"]);
+    const output = perTokenToMtok(model["output_cost_per_token"]);
     if (input === null || output === null) continue;
     // LiteLLM omits cache pricing for some models; Anthropic's standard
     // cache multipliers are 1.25x input for writes and 0.1x for reads.
-    const cacheWrite = perTokenToMtok(model.cache_creation_input_token_cost) ?? input * 1.25;
-    const cacheRead = perTokenToMtok(model.cache_read_input_token_cost) ?? input * 0.1;
+    const cacheWrite = perTokenToMtok(model["cache_creation_input_token_cost"]) ?? input * 1.25;
+    const cacheRead = perTokenToMtok(model["cache_read_input_token_cost"]) ?? input * 0.1;
     prefixes[prefix] = [input, output, cacheWrite, cacheRead];
   }
   return prefixes;
@@ -76,7 +76,7 @@ async function fetchAndWritePricingCache(paths: HungryPaths): Promise<number> {
  * Never throws; callers proceed with bundled fallback when refresh fails.
  */
 export async function maybeRefreshPricingCatalog(paths: HungryPaths): Promise<void> {
-  if (process.env.HUNGRY_AGENTS_SKIP_PRICING_REFRESH === "1") return;
+  if (process.env["HUNGRY_AGENTS_SKIP_PRICING_REFRESH"] === "1") return;
   const fetchedAt = readPricingCache(paths)?.fetched_at_ms ?? 0;
   if (Date.now() - fetchedAt <= PRICING_REFRESH_TTL_MS) return;
   try {

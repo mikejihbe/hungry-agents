@@ -36,7 +36,7 @@ type FetchLike = (
 }>;
 
 function configHome(): string {
-  return process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+  return process.env["XDG_CONFIG_HOME"] || join(homedir(), ".config");
 }
 
 function authFileToken(path: string): string | null {

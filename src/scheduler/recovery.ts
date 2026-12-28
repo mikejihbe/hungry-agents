@@ -1,9 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
-import {
-  CandidateEvaluation,
-  HungryConfig,
-  RoutingResult,
-  WindowEvaluation,
+import type {
+    CandidateEvaluation,
+    HungryConfig,
+    RoutingResult,
+    WindowEvaluation,
 } from "../types.js";
 
 /** How soon to look again when nothing says when an account will be usable. */

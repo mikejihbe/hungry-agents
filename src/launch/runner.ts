@@ -61,6 +61,6 @@ await import(pathToFileURL(script).href);
  * not leave the user's settings pointing into it.
  */
 export function userDataDir(env: NodeJS.ProcessEnv): string {
-  const home = env.HOME?.trim() || homedir();
+  const home = env["HOME"]?.trim() || homedir();
   return resolveHungryPaths({ ...env, HUNGRY_AGENTS_DATA_DIR: undefined }, process.platform, home).dataDir;
 }
