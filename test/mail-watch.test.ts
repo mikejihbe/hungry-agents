@@ -5,7 +5,7 @@ import { renderHookOutcome } from "../src/hooks/adapters.js";
 import { watchForChildMail } from "../src/hooks/mail-watch.js";
 import { runManagedHookPipeline } from "../src/hooks/managed-pipeline.js";
 import { parseStdinHookPayload } from "../src/hooks/normalize.js";
-import { openAgentsStore } from "../src/orchestration/db.js";
+import { AgentsStore, openAgentsStore } from "../src/orchestration/db.js";
 import { mail, sandbox } from "./helpers.js";
 
 function setup(childPid = process.pid) {
@@ -98,5 +98,18 @@ test("a child that already reported is not awaited until the parent writes to it
 
   s.agents.insertMessage(mail(s.parent, s.child, "one more fix", { created_at_ms: Date.now() + 1000 }));
   assert.equal(stop("agy", s, {}).decision, "continue");
+  s.agents.close();
+});
+
+// The watcher's half of this is in mail-race.test.ts.
+test("a Stop hook delivers a report that lands while it looks for running children", (t) => {
+  const s = setup();
+  const listSpawns = s.agents.listSpawnsForRoot.bind(s.agents);
+  let posted = false;
+  t.mock.method(AgentsStore.prototype, "listSpawnsForRoot", (root: string) => {
+    if (!posted) posted = !!s.post("result", "PR is up");
+    return listSpawns(root);
+  });
+  assert.match(stop("agy", s, {}).reason ?? "", /PR is up/);
   s.agents.close();
 });
