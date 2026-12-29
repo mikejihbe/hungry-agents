@@ -175,3 +175,42 @@ export function placeRexWindow(
   const after = input.afterCandidates.find((id) => id !== input.windowId);
   if (after) rexWindow("move", "--after", after);
 }
+
+/** Rex's label for a window nobody has named. */
+export const UNNAMED_REX_WINDOW = /^Window [0-9a-f]{8}$/;
+
+interface RexWindow {
+  window_id: string;
+  label: string;
+  layers?: { blocks?: { block_id: string }[] }[];
+}
+
+/** The window holding this block and nothing else; a split window is not one session's to name. */
+function ownWindow(env: NodeJS.ProcessEnv, block: string): RexWindow | undefined {
+  const session = rexSessionTarget(env);
+  const args = ["window", "ls", ...(session ? ["-s", session] : []), "--json", "--autostart=false"];
+  try {
+    const { windows } = JSON.parse(execRex([...rexServerTarget(env), ...args], { env }).stdout) as {
+      windows: RexWindow[];
+    };
+    return windows.find((window) => {
+      const blocks = (window.layers ?? []).flatMap((layer) => layer.blocks ?? []);
+      return blocks.length === 1 && blocks[0]!.block_id === block;
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Shows a session's name on its window. Only a window that is unnamed, or that we
+ * named (`previous`, or a child's tree label, whose prefix stays), is renamed.
+ */
+export function nameRexWindow(env: NodeJS.ProcessEnv, name: string, previous: string | undefined): void {
+  const block = env["REX_BLOCK"]?.trim();
+  const window = block ? ownWindow(env, block) : undefined;
+  if (!window) return;
+  const tree = window.label.match(/^[\s\u2800]*↳ #\d+ /)?.[0];
+  if (!tree && !UNNAMED_REX_WINDOW.test(window.label) && window.label !== previous) return;
+  placeRexWindow(env, { windowId: window.window_id, label: `${tree ?? ""}${name}`, afterCandidates: [] });
+}

@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { hostname } from "node:os";
+import { namedPrompt, preferredName } from "../../harness/session-name.js";
 import { resolveResumeParent } from "../../orchestration/attach.js";
 import { writeExplicitHandoff } from "../../handoff/fallback.js";
 import type { HungryPaths } from "../../paths.js";
@@ -157,13 +158,15 @@ function namedParent({ store, values }: ResumeInvocation, sessionId: string): st
 
 /** Carries the session on where it ran, on the same harness, account and model, unless asked for others. */
 function continueSession(
-  { config, values, cli, tier }: ResumeInvocation,
+  { config, store, values, cli, tier }: ResumeInvocation,
   located: LocatedProviderSession,
   importContextFile: string,
   attachTo: string | null,
 ): DispatchOptions {
   const targetCli = cli ?? located.sourceCli;
   const sameCli = targetCli === located.sourceCli;
+  const carried = store.listAllLeases().find((l) => l.harness_session_id === located.sessionId)?.session_name;
+  const sessionName = preferredName(located.sourceCli, located.title, carried) ?? undefined;
   // Keep the session's own model unless a tier was asked for.
   const model = !values.tier && sameCli ? located.model : undefined;
   return {
@@ -175,11 +178,14 @@ function continueSession(
     preferredAccountId: sameCli ? (located.accountId ?? undefined) : undefined,
     parentLeaseId: attachTo ?? undefined,
     attachAsChild: Boolean(attachTo),
-    interactiveSeed:
+    sessionName,
+    interactiveSeed: namedPrompt(
+      sessionName,
       "Continue where the imported session left off." +
-      (attachTo
-        ? " You are a child of an orchestration parent: report status and results with MCP post_to_parent or hungry-agents agents post."
-        : ""),
+        (attachTo
+          ? " You are a child of an orchestration parent: report status and results with MCP post_to_parent or hungry-agents agents post."
+          : ""),
+    ),
   };
 }
 
