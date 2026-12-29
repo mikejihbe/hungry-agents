@@ -1,0 +1,8 @@
+#!/bin/sh
+# Runs `npm run check` before anything is pushed. It checks the files as they are now.
+# Skip once with `git push --no-verify`.
+
+# Git tells a hook which repository it is in. The tests make their own, so forget it.
+unset $(git rev-parse --local-env-vars)
+
+exec npm run check

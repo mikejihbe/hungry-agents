@@ -41,7 +41,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "prepack": "npm run build",
-    "prepare": "npm run build",
+    "prepare": "npm run build && node scripts/install-hooks.mjs",
     "postinstall": "node scripts/postinstall.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
