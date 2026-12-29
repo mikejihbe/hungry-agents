@@ -25,7 +25,13 @@ export const HOUR = 3_600_000;
 export function tempDir(): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ha-test-")));
   // A background process a test started may still be writing here, so the removal retries.
-  process.on("exit", () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  process.on("exit", () => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch {
+      // Windows holds a folder while a child is still exiting. A leftover one fails nothing.
+    }
+  });
   return dir;
 }
 
