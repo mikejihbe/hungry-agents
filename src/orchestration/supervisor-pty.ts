@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import type { HungryPaths } from "../paths.js";
 import { tailLogPath } from "./db.js";
 import type { TerminalNudgeResult } from "./terminal-backends/types.js";
@@ -27,6 +28,16 @@ interface PtySession {
   childLeaseId?: string;
 }
 
+/** node-pty 1.1.0 ships the macOS helper it starts children with as not executable. */
+function makeSpawnHelperExecutable(): void {
+  try {
+    const root = dirname(createRequire(import.meta.url).resolve("node-pty/package.json"));
+    chmodSync(join(root, "prebuilds", `${process.platform}-${process.arch}`, "spawn-helper"), 0o755);
+  } catch {
+    // No prebuilt helper: not macOS, built from source, or not ours to change.
+  }
+}
+
 /** A PTY when node-pty is installed, plain pipes when it is not. */
 async function openTerminal(params: PtySpawnParams): Promise<ChildTerminal> {
   const [file, ...args] = params.argv;
@@ -34,6 +45,7 @@ async function openTerminal(params: PtySpawnParams): Promise<ChildTerminal> {
   const options = { cwd: params.cwd, env: params.env };
   const pty = await import("node-pty").catch(() => null);
   if (pty) {
+    makeSpawnHelperExecutable();
     const term = pty.spawn(file, args, { ...options, name: "hungry-agents-child", cols: 120, rows: 40 });
     return {
       pid: term.pid,

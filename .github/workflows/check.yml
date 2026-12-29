@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Not Windows yet: node-pty 1.0.0 does not compile on the Windows runners.
+        # Not Windows yet: it installs, but 55 tests fail there.
         os: [ubuntu-latest, macos-latest]
         node: [22, 24]
     runs-on: ${{ matrix.os }}
