@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { loadConfig } from "../config/schema.js";
 import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { ATTACH_CHILD_ENV, attachChildSession } from "../orchestration/attach.js";
-import { type HungryPaths, resolveHungryPaths } from "../paths.js";
+import { resolveHungryPaths } from "../paths.js";
 import { describeCandidates, waitForAccount } from "../scheduler/recovery.js";
 import { refreshModelLists } from "../collectors/models.js";
 import { withCurrentModel } from "../config/models.js";
@@ -12,6 +12,7 @@ import {
   EXIT_QUOTA_ROLLOVER,
   exportSession,
   hasReported,
+  isHandedOff,
   heldAccounts,
   isQuotaSpent,
   isRotationDue,
@@ -170,10 +171,11 @@ function openLease(
 }
 
 /** Whether a session whose harness has exited goes on elsewhere, or is over. */
-function hasMoreToDo(lease: LeaseRecord, stopped: boolean, task: SessionTask, paths: HungryPaths): boolean {
-  const requested = lease.move_requested === true;
-  if (!stopped && !isQuotaSpent(lease.state) && !(task.headless && requested)) return false;
-  return requested || !hasReported(paths, lease.lease_id);
+function hasMoreToDo(lease: LeaseRecord, stopped: boolean, task: SessionTask, store: FsStateStore): boolean {
+  // A headless run exits as its turn ends, usually before the watch can stop it.
+  const handedOff = task.headless && isHandedOff(lease, store.handoffFilePath(lease.lease_id));
+  if (!stopped && !isQuotaSpent(lease.state) && !handedOff) return false;
+  return lease.move_requested === true || !hasReported(store.paths, lease.lease_id);
 }
 
 /** A session whose harness has exited, and the task it was given. */
@@ -382,7 +384,7 @@ async function runSession(): Promise<void> {
     const { code, stopped } = await runHarness(binary, argv, task.headless);
     if (stopped) restoreTerminal();
     const latest = store.getLease(leaseId) ?? lease;
-    const move = !stoppedBySignal && hasMoreToDo(latest, stopped, task, paths);
+    const move = !stoppedBySignal && hasMoreToDo(latest, stopped, task, store);
     ensureFallbackHandoffOnExit(store, latest);
     if (!move) return finish(code ?? 0);
     if (moves >= maxMoves) return finish(EXIT_QUOTA_ROLLOVER);

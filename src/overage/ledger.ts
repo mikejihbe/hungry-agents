@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type HungryPaths, toSafeFileSlug } from "../paths.js";
+import { underLock } from "../state/file-lock.js";
 import { atomicWriteJson } from "../state/fs-store.js";
 
 interface OverageLedgerFile {
@@ -53,16 +54,20 @@ export function recordOverageTurnUsd(params: {
   nowMs?: number;
 }): { attributed_usd: number; recorded: boolean } {
   const now = params.nowMs ?? Date.now();
-  const ledger = loadOverageLedger(params.paths, params.accountId, now);
-  if (ledger.billed_message_ids.includes(params.messageId)) {
-    return { attributed_usd: ledger.attributed_usd, recorded: false };
-  }
-  ledger.billed_message_ids.push(params.messageId);
-  if (ledger.billed_message_ids.length > 4000) {
-    ledger.billed_message_ids = ledger.billed_message_ids.slice(-2000);
-  }
-  ledger.attributed_usd += Math.max(0, params.usd);
-  ledger.updated_at_ms = now;
-  atomicWriteJson(ledgerPath(params.paths, params.accountId), ledger);
-  return { attributed_usd: ledger.attributed_usd, recorded: true };
+  const path = ledgerPath(params.paths, params.accountId);
+  // Sessions on one account share a ledger.
+  return underLock(path, () => {
+    const ledger = loadOverageLedger(params.paths, params.accountId, now);
+    if (ledger.billed_message_ids.includes(params.messageId)) {
+      return { attributed_usd: ledger.attributed_usd, recorded: false };
+    }
+    ledger.billed_message_ids.push(params.messageId);
+    if (ledger.billed_message_ids.length > 4000) {
+      ledger.billed_message_ids = ledger.billed_message_ids.slice(-2000);
+    }
+    ledger.attributed_usd += Math.max(0, params.usd);
+    ledger.updated_at_ms = now;
+    atomicWriteJson(path, ledger);
+    return { attributed_usd: ledger.attributed_usd, recorded: true };
+  });
 }

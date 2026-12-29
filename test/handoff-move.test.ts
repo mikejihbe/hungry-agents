@@ -88,12 +88,28 @@ for (const harness of Object.keys(KEEP_GOING) as HookHarness[]) {
       assert.doesNotMatch(stop().verdict.continueWith ?? "", /record a handoff/);
     });
 
+    it("tells a finished session it needs no handoff, and leaves none", () => {
+      set({ state: "DRAINING" });
+      assert.match(stop().verdict.continueWith!, /finished, just end your turn; you need no handoff/);
+    });
+
     it("tells an unfinished child it may report instead", () => {
       set({ state: "DRAINING", parent_lease_id: "parent" });
       assert.match(stop().verdict.continueWith!, /post the result to your parent/);
     });
   });
 }
+
+describe("an opencode Stop, whose notice is dropped", () => {
+  it("leaves the quota warning to be said at the next model call", () => {
+    s.account("opencode:a");
+    set({ account_id: "opencode:a", cli: "opencode", state: "WRAPPING_UP" });
+    const input = { event: "Stop", category: "other", cwd: s.tmp } as never;
+    const { paths, config } = s;
+    runManagedHookPipeline({ harness: "opencode", leaseId: lease.lease_id, input, paths, config, store });
+    assert.equal(store.getLease(lease.lease_id)!.notified_state, undefined);
+  });
+});
 
 // The smoke matrix drains a child to see its Stop hook ask for a handoff. A warning
 // any earlier has the child write one unasked, and then there is nothing to ask for.
