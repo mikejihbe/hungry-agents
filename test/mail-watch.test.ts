@@ -5,7 +5,7 @@ import { renderHookOutcome } from "../src/hooks/adapters.js";
 import { watchForChildMail } from "../src/hooks/mail-watch.js";
 import { runManagedHookPipeline } from "../src/hooks/managed-pipeline.js";
 import { parseStdinHookPayload } from "../src/hooks/normalize.js";
-import { openAgentsStore } from "../src/orchestration/db.js";
+import { AgentsStore, openAgentsStore } from "../src/orchestration/db.js";
 import { mail, sandbox } from "./helpers.js";
 
 function setup(childPid = process.pid) {
@@ -100,3 +100,20 @@ test("a child that already reported is not awaited until the parent writes to it
   assert.equal(stop("agy", s, {}).decision, "continue");
   s.agents.close();
 });
+
+for (const [who, finish] of [
+  ["the watcher", (s: ReturnType<typeof setup>) => s.watch()],
+  ["a Stop hook", (s: ReturnType<typeof setup>) => stop("agy", s, {}).reason],
+] as const) {
+  test(`${who} delivers a report that lands while it looks for running children`, async (t) => {
+    const s = setup();
+    const listSpawns = s.agents.listSpawnsForRoot.bind(s.agents);
+    let posted = false;
+    t.mock.method(AgentsStore.prototype, "listSpawnsForRoot", (root: string) => {
+      if (!posted) posted = !!s.post("result", "PR is up");
+      return listSpawns(root);
+    });
+    assert.match((await finish(s)) ?? "", /PR is up/);
+    s.agents.close();
+  });
+}
