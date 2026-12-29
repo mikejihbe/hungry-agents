@@ -146,6 +146,8 @@ function requestGrokBilling(account: AccountSpec, binary: string, socketArgs: st
       for (const line of lines) if (line.trim().startsWith("{")) receive(line);
     });
     child.on("error", fail);
+    // A CLI that has stopped listening is reported by `close`.
+    child.stdin.on("error", () => {});
     child.on("close", (code) =>
       fail(
         new ProbeFailure(
