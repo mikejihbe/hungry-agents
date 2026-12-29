@@ -65,6 +65,8 @@ export interface SessionLaunchRequest {
   attachAsChild?: boolean | undefined;
   /** Most times the session may move to another account. */
   maxRollovers?: number | undefined;
+  /** Name the session carried over, for one that continues an earlier one. */
+  sessionName?: string | undefined;
 }
 
 export function buildSessionLaunchEnv(req: SessionLaunchRequest): NodeJS.ProcessEnv {
@@ -82,6 +84,7 @@ export function buildSessionLaunchEnv(req: SessionLaunchRequest): NodeJS.Process
   if (req.attachAsChild) env["HUNGRY_AGENTS_ATTACH_CHILD"] = "1";
   if (req.importContextFile?.trim()) env["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"] = req.importContextFile.trim();
   if (req.maxRollovers !== undefined) env["HUNGRY_AGENTS_MAX_ROLLOVERS"] = String(req.maxRollovers);
+  if (req.sessionName) env["HUNGRY_AGENTS_SESSION_NAME"] = req.sessionName;
   return env;
 }
 

@@ -101,19 +101,15 @@ test("a child that already reported is not awaited until the parent writes to it
   s.agents.close();
 });
 
-for (const [who, finish] of [
-  ["the watcher", (s: ReturnType<typeof setup>) => s.watch()],
-  ["a Stop hook", (s: ReturnType<typeof setup>) => stop("agy", s, {}).reason],
-] as const) {
-  test(`${who} delivers a report that lands while it looks for running children`, async (t) => {
-    const s = setup();
-    const listSpawns = s.agents.listSpawnsForRoot.bind(s.agents);
-    let posted = false;
-    t.mock.method(AgentsStore.prototype, "listSpawnsForRoot", (root: string) => {
-      if (!posted) posted = !!s.post("result", "PR is up");
-      return listSpawns(root);
-    });
-    assert.match((await finish(s)) ?? "", /PR is up/);
-    s.agents.close();
+// The watcher's half of this is in mail-race.test.ts.
+test("a Stop hook delivers a report that lands while it looks for running children", (t) => {
+  const s = setup();
+  const listSpawns = s.agents.listSpawnsForRoot.bind(s.agents);
+  let posted = false;
+  t.mock.method(AgentsStore.prototype, "listSpawnsForRoot", (root: string) => {
+    if (!posted) posted = !!s.post("result", "PR is up");
+    return listSpawns(root);
   });
-}
+  assert.match(stop("agy", s, {}).reason ?? "", /PR is up/);
+  s.agents.close();
+});

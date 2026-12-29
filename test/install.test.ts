@@ -76,7 +76,7 @@ test("a fresh install onboards accounts purely via CLI commands and rolls over s
     result.attempts.map((a) => [a.account_id, a.exit_code]),
     [["claude:work", 75], ["claude:personal", 0]],
   );
-  assert.ok(result.attempts[0]!.handoff_file?.includes("/handoffs/"));
+  assert.ok(result.attempts[0]!.handoff_file?.includes(join("handoffs", "")));
   assert.ok(!existsSync(join(repo, ".hungry-agents")), "handoffs stay out of the repo");
   assert.equal(readFileSync(join(repo, "completed.txt"), "utf8"), "ACCOUNT=claude:personal\nHAS_HANDOFF=true");
 

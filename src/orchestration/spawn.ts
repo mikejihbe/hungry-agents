@@ -289,7 +289,15 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
     interactive,
     node: bundles.nodeExecPath,
     argv: buildSessionNodeArgv(bundles, cli, cliArgs),
-    env: buildSessionLaunchEnv({ cli, accountId: account_id, tier, cliArgs, parentLeaseId, leaseOutFile }),
+    env: buildSessionLaunchEnv({
+      cli,
+      accountId: account_id,
+      tier,
+      cliArgs,
+      parentLeaseId,
+      leaseOutFile,
+      sessionName: opts.label?.trim(),
+    }),
     leaseOutFile,
   };
   const started = await startChild(plan);

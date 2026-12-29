@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { readClaudeCredentialStore } from "../collectors/claude-credential-store.js";
+import { commandFor } from "../harness/find-binary.js";
 
 const POLL_INTERVAL_MS = 2000;
 const DETECT_TIMEOUT_MS = 15 * 60 * 1000;
@@ -72,7 +73,7 @@ interface InteractiveLoginResult {
  */
 export async function runInteractiveLogin(opts: RunInteractiveLoginOptions): Promise<InteractiveLoginResult> {
   const { pollIntervalMs = POLL_INTERVAL_MS, detectTimeoutMs = DETECT_TIMEOUT_MS } = opts;
-  const child = spawn(opts.bin, opts.args, { stdio: "inherit", env: opts.env, cwd: opts.cwd });
+  const child = spawn(...commandFor(opts.bin, opts.args), { stdio: "inherit", env: opts.env, cwd: opts.cwd });
   let running = true;
   const closed = new Promise<number>((resolve) => {
     child.on("close", (code) => resolve(code ?? 1));

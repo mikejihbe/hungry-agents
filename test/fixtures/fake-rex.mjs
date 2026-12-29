@@ -51,6 +51,11 @@ if (cmd === "block" && args[0] === "ls") {
   process.exit(0);
 }
 
+if (cmd === "window" && args[0] === "ls") {
+  process.stdout.write(JSON.stringify({ windows: JSON.parse(process.env.FAKE_REX_WINDOWS_JSON ?? "[]") }) + "\n");
+  process.exit(0);
+}
+
 if (cmd === "window" && (args[0] === "rename" || args[0] === "move")) {
   process.exit(0);
 }

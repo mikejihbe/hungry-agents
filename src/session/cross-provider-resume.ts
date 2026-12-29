@@ -6,7 +6,7 @@ import { expandTilde, type HungryPaths, toSafeFileSlug } from "../paths.js";
 import { codexHome, grokEnv, unsignedEnv } from "../harness/account-home.js";
 import { harnessArtifactPaths } from "../launch/harness-artifacts.js";
 import { isModelPattern, modelPatternRegExp } from "../config/models.js";
-import { findBinary } from "../harness/find-binary.js";
+import { commandFor, findBinary } from "../harness/find-binary.js";
 import {
   type AccountSpec,
   type CapabilityTier,
@@ -56,7 +56,7 @@ function runExport(
     Object.assign(env, account.env);
   }
   try {
-    const out = execFileSync(binary, args, {
+    const out = execFileSync(...commandFor(binary, args), {
       env,
       encoding: "utf8",
       maxBuffer: 8 * 1024 * 1024,
@@ -197,12 +197,19 @@ const locateClaude: Locate = (sessionId, accounts) => {
       accountId: owner?.id ?? null,
       worktreePath: readClaudeSessionCwd(jsonl) ?? decodeClaudeProjectsPath(jsonl),
       ...readClaudeSessionModel(jsonl),
-      title: null,
+      title: readClaudeSessionTitle(jsonl),
       transcriptMarkdown,
     };
   }
   return null;
 };
+
+/** The name claude shows for a session: the user's, else the generated one. */
+export function readClaudeSessionTitle(jsonlPath: string): string | null {
+  const titleLines = readFileSync(jsonlPath, "utf8").split("\n").filter((line) => line.includes('-title"'));
+  const titles = parseJsonLines(titleLines.join("\n")) as { aiTitle?: string; customTitle?: string }[];
+  return titles.findLast((t) => t.customTitle)?.customTitle ?? titles.findLast((t) => t.aiTitle)?.aiTitle ?? null;
+}
 
 /**
  * The directory a claude session last ran in, as recorded in its transcript.
