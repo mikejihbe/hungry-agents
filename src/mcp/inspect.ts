@@ -56,15 +56,18 @@ function list(entries: unknown, source: string): NativeServer[] {
   }));
 }
 
-function nativeServers(
-  account: AccountSpec,
-  paths: HungryPaths,
-  cwd: string,
-  home: string = homedir(),
-): NativeServer[] {
-  const project = join(cwd, ".mcp.json");
-  if (account.cli === "claude") {
+interface Where {
+  account: AccountSpec;
+  paths: HungryPaths;
+  cwd: string;
+  home: string;
+}
+
+/** Where each harness keeps the servers it was given directly. */
+const NATIVE_SERVERS: Partial<Record<HarnessId, (where: Where) => NativeServer[]>> = {
+  claude({ account, cwd }) {
     const file = join(claudeConfigDir(account), ".claude.json");
+    const project = join(cwd, ".mcp.json");
     const root = read(file);
     const local = (root["projects"] as Record<string, { mcpServers?: unknown }> | undefined)?.[cwd];
     return [
@@ -72,9 +75,10 @@ function nativeServers(
       ...list(local?.mcpServers, `${file} (this folder)`),
       ...list(read(project)["mcpServers"], project),
     ];
-  }
-  if (account.cli === "grok") {
+  },
+  grok({ account, cwd, home }) {
     const file = join(grokEnv(account).GROK_HOME, "config.toml");
+    const project = join(cwd, ".mcp.json");
     const tables = read(file, (text) => parseToml(withoutGrokMcp(text, dirname(file))))["mcp_servers"];
     // Grok also reads Claude's and the project's files.
     const claude = join(home, ".claude.json");
@@ -83,23 +87,22 @@ function nativeServers(
       ...list(read(claude)["mcpServers"], claude),
       ...list(read(project)["mcpServers"], project),
     ];
-  }
-  if (account.cli === "codex") {
+  },
+  codex({ account }) {
     const file = join(codexHome(account), "config.toml");
     return list(read(file, parseToml)["mcp_servers"], file);
-  }
-  if (account.cli === "agy") {
+  },
+  agy({ account, paths, home }) {
     const file = resolveAgyMcpConfigPath({ HOME: account.env["HOME"] ?? home });
     const ours = new Set((read(agyManagedPath(paths))[file] as string[] | undefined) ?? []);
     return list(read(file)["mcpServers"], file).filter((s) => !ours.has(s.name) && s.name !== "hungry-agents");
-  }
-  if (account.cli === "opencode") {
+  },
+  opencode({ account }) {
     const file = join(opencodeConfigDir(account), "opencode.json");
     const mcp = read(file)["mcp"] as { servers?: unknown } | undefined;
     return list(mcp?.servers, file);
-  }
-  return [];
-}
+  },
+};
 
 export function mcpStatus(
   accounts: AccountSpec[],
@@ -111,7 +114,7 @@ export function mcpStatus(
   return accounts
     .filter((a) => a.enabled)
     .map((account) => {
-      const native = nativeServers(account, paths, cwd, home);
+      const native = (NATIVE_SERVERS[account.cli]?.({ account: account, paths, cwd, home }) ?? []);
       return {
         account: account.id,
         cli: account.cli,

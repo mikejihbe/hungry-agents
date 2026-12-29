@@ -3,6 +3,7 @@
  * Each harness is launched through the shim with a filled-in home, and every
  * file is then looked for where that harness would read it.
  */
+import { buildHeadlessArgs } from "../src/harness/argv.js";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -10,7 +11,7 @@ import { describe, it } from "node:test";
 import { parse } from "smol-toml";
 import { planCursorIsolation } from "../src/launch/cursor-isolation.js";
 import type { AccountSpec, HarnessId } from "../src/types.js";
-import { sandbox } from "./helpers.js";
+import { sandbox, fakeAppServer } from "./helpers.js";
 
 interface Launched {
   args: string[];
@@ -140,10 +141,7 @@ const FAKE_CLI = (log: string) => `#!${process.execPath}
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "app-server") {
-  require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
-    const { id } = JSON.parse(line);
-    if (id !== undefined) process.stdout.write(JSON.stringify({ id, result: { data: [] } }) + "\\n");
-  });
+  ${fakeAppServer("{ data: [] }")}
 } else {
   fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args, env: process.env }));
 }
@@ -157,9 +155,7 @@ describe("the user's own setup reaches an account", () => {
       const account = s.account(`${cli}:a`);
       setup?.(account);
       s.save();
-      // OpenCode has no quota windows, only a health probe.
-      const windows = account.windows.length ? account.windows.map((w) => w.id) : ["__health__"];
-      s.quota(account.id, Object.fromEntries(windows.map((id) => [id, [0.1, 1]])));
+      s.quotaAll(account.id, 0.1, 1);
       const log = join(s.tmp, "launch.json");
       s.fakeCli(binary, FAKE_CLI(log));
       for (const file of files) {
@@ -169,8 +165,7 @@ describe("the user's own setup reaches an account", () => {
       }
 
       // `-p` means print for some of these and profile for codex.
-      const headless = cli === "codex" ? "exec" : cli === "opencode" ? "run" : "-p";
-      const result = s.run("session", ["--cli", cli, "--", headless, "hi"]);
+      const result = s.run("session", ["--cli", cli, "--", ...buildHeadlessArgs(cli as HarnessId, "hi")]);
       assert.equal(result.status, 0, result.stderr);
 
       const launched = { ...JSON.parse(read(log)), dir: join(account.profile_dir!, dir), home: s.tmp } as Launched;

@@ -6,7 +6,6 @@ import { stringify } from "smol-toml";
 import { withCodexAppServer } from "../harness/codex-app-server.js";
 import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
 import type { SharedMcpServer, SharedMcpServers } from "../mcp/shared.js";
-import type { EffortLevel } from "../types.js";
 import {
   claudeFormatHooks,
   currentRunner,
@@ -94,7 +93,8 @@ const codexServer = ({ url, headers, command, args, env }: SharedMcpServer) =>
 export function writeCodexProfile(params: {
   home: string;
   dataDir: string;
-  effort?: EffortLevel | undefined;
+  /** As configured, or as the user typed it; codex refuses one it does not know. */
+  effort?: string | undefined;
   sharedMcp: SharedMcpServers | null;
   /** Codex gives an MCP server only the variables named for it. */
   envNames: string[];

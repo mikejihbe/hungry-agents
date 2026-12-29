@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type HungryPaths, toSafeFileSlug } from "../paths.js";
+import { hookReceiptFile, type HungryPaths } from "../paths.js";
 import { parseJsonLines } from "../jsonl.js";
 
 /**
@@ -16,10 +16,6 @@ export interface HookReceipt {
   /** Field paths we answered with. */
   reply_keys: string[];
   tool?: string | undefined;
-}
-
-function receiptFile(paths: HungryPaths, leaseId: string): string {
-  return join(paths.stateDir, "hook-receipts", `${toSafeFileSlug(leaseId)}.jsonl`);
 }
 
 /** Field paths two levels deep: enough to notice a harness renaming a field. */
@@ -48,7 +44,7 @@ export function recordHookReceipt(
   receipt: Omit<HookReceipt, "at_ms">,
 ): void {
   try {
-    const file = receiptFile(paths, leaseId);
+    const file = hookReceiptFile(paths, leaseId);
     mkdirSync(join(file, ".."), { recursive: true });
     appendFileSync(file, JSON.stringify({ at_ms: Date.now(), ...receipt }) + "\n");
   } catch {
@@ -58,7 +54,7 @@ export function recordHookReceipt(
 
 export function readHookReceipts(paths: HungryPaths, leaseId: string): HookReceipt[] {
   try {
-    return parseJsonLines(readFileSync(receiptFile(paths, leaseId), "utf8")) as unknown as HookReceipt[];
+    return parseJsonLines(readFileSync(hookReceiptFile(paths, leaseId), "utf8")) as unknown as HookReceipt[];
   } catch {
     return [];
   }

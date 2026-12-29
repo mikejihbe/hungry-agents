@@ -4,7 +4,7 @@ import { runLiveSmokeMatrix } from "../../smoke/live-matrix.js";
 import { runSmoke } from "../../smoke/runner.js";
 import { printSmokeReport } from "../../smoke/report.js";
 import { FsStateStore } from "../../state/fs-store.js";
-import { HARNESS_IDS, type HarnessId } from "../../types.js";
+import { CAPABILITY_TIERS, HARNESS_IDS, type HarnessId } from "../../types.js";
 import {
   type Command,
   command,
@@ -55,7 +55,7 @@ async function smoke(paths: HungryPaths, values: OptionValues<typeof SMOKE_OPTIO
           ? splitList(values.backend)
           : undefined,
     parentLeaseId: values["parent-lease"],
-    tier: values.tier,
+    tier: values.tier ? parseChoice(values.tier, CAPABILITY_TIERS, "--tier") : undefined,
     strict: values.strict,
     spawnTimeoutMs: milliseconds(values["spawn-timeout-ms"] ?? process.env["HUNGRY_AGENTS_SPAWN_TIMEOUT_MS"]),
     spawnPollMs: milliseconds(values["spawn-poll-ms"]),

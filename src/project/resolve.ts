@@ -1,10 +1,5 @@
-import {
-  existsSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { writeFileAtomic } from "../files.js";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import type { HungryConfig } from "../types.js";
@@ -101,13 +96,6 @@ export function writeRepoScopeTags(toplevel: string, tags: string[]): string {
     `tags = [${normalized.map((t) => JSON.stringify(t)).join(", ")}]`,
     "",
   ];
-  const tmp = `${path}.${process.pid}.tmp`;
-  try {
-    writeFileSync(tmp, lines.join("\n"), "utf8");
-    renameSync(tmp, path);
-  } catch (err) {
-    rmSync(tmp, { force: true });
-    throw err;
-  }
+  writeFileAtomic(path, lines.join("\n"));
   return path;
 }

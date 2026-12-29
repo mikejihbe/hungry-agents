@@ -1,4 +1,6 @@
 /** Shared setup: a throwaway installation with its own config, state, home and fake CLIs. */
+import { setTimeout as delay } from "node:timers/promises";
+import assert from "node:assert/strict";
 import { withEnv } from "../src/smoke/types.js";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -153,8 +155,37 @@ export function sandbox() {
         })),
       );
     },
+    /** The same reading for every window of the account; `__health__` for one with none. */
+    quotaAll(accountId: string, used: number, resetsInHours: number, more: { now?: number | undefined; ageMs?: number } = {}) {
+      const ids = config.accounts.find((a) => a.id === accountId)!.windows.map((w) => w.id);
+      const windows = ids.length > 0 ? ids : ["__health__"];
+      this.quota(accountId, Object.fromEntries(windows.map((id) => [id, [used, resetsInHours]])), more);
+    },
     view: (account: AccountSpec, now: number, windowIds?: string[]) =>
       evaluateAccountQuota(account, config.defaults, new StoreEvaluationContext(store), now, windowIds),
     pick: (query: Parameters<typeof selectAccount>[2] = {}) => selectAccount(config, store, query),
   };
+}
+
+/** A parent session on agy with quota to spare, for the smoke to start children under. */
+export function smokeParent(script: string) {
+  const s = sandbox();
+  const account = s.account("agy:smoke", { collector: "manual" });
+  s.quotaAll(account.id, 0.1, 3);
+  s.save();
+  s.fakeCli("agy", script);
+  const parentLeaseId = s.lease(account.id).lease_id;
+  const vars = { ...s.dirs, HOME: s.tmp, PATH: s.env["PATH"]!, HUNGRY_AGENTS_REX_BIN: "/nonexistent/rex" };
+  return { ...s, parentLeaseId, vars };
+}
+
+/** The part of a fake codex script that answers its app server's calls; `result` sees `method` and `params`. */
+export const fakeAppServer = (result: string): string => `require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id !== undefined) process.stdout.write(JSON.stringify({ id, result: ${result} }) + "\\n");
+});`;
+
+/** Waits for `done`, failing with `what` after 15 seconds. */
+export async function until(what: string, done: () => boolean): Promise<void> {
+  for (const deadline = Date.now() + 15_000; !done(); await delay(50)) assert.ok(Date.now() < deadline, what);
 }

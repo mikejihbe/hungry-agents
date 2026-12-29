@@ -10,7 +10,7 @@ import { withAgentsStore } from "../src/orchestration/db.js";
 import { readLatestUsageFromTranscriptSync } from "../src/overage/transcript.js";
 import { codexRolloutToMarkdown } from "../src/session/cross-provider-resume.js";
 import { readSessionTask, rotatedArgs } from "../src/session/rotation.js";
-import { mail, sandbox, writeJson, writeJsonLines } from "./helpers.js";
+import { mail, sandbox, writeJson, writeJsonLines, fakeAppServer } from "./helpers.js";
 
 /** Records its arguments, and answers the app-server calls a launch makes. */
 const FAKE_CODEX = (log: string) => `#!${process.execPath}
@@ -18,19 +18,15 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 const note = (entry) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(entry) + "\\n");
 if (args[0] !== "app-server") return note({ args, home: process.env.CODEX_HOME });
-require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
-  const { id, method, params } = JSON.parse(line);
-  if (id === undefined) return;
-  if (method === "config/batchWrite") note({ trusted: params.edits[0].value });
-  const hooks = [
-    { key: "ours", source: "user", trustStatus: "untrusted", currentHash: "a", command: '"node" "run" hook --harness codex --event Stop' },
-    { key: "theirs", source: "user", trustStatus: "untrusted", currentHash: "b", command: "their-hook" },
-    { key: "approved", source: "user", trustStatus: "untrusted", currentHash: "sha256:yes", command: "my-hook" },
-    { key: "switched-off", source: "user", trustStatus: "untrusted", currentHash: "sha256:off", command: "off-hook" },
-    { key: "project", source: "project", trustStatus: "untrusted", currentHash: "c", command: '"x" hook --harness codex ' },
-  ];
-  process.stdout.write(JSON.stringify({ id, result: method === "hooks/list" ? { data: [{ hooks }] } : {} }) + "\\n");
-});
+const hooks = [
+  { key: "ours", source: "user", trustStatus: "untrusted", currentHash: "a", command: '"node" "run" hook --harness codex --event Stop' },
+  { key: "theirs", source: "user", trustStatus: "untrusted", currentHash: "b", command: "their-hook" },
+  { key: "approved", source: "user", trustStatus: "untrusted", currentHash: "sha256:yes", command: "my-hook" },
+  { key: "switched-off", source: "user", trustStatus: "untrusted", currentHash: "sha256:off", command: "off-hook" },
+  { key: "project", source: "project", trustStatus: "untrusted", currentHash: "c", command: '"x" hook --harness codex ' },
+];
+${fakeAppServer(`(method === "config/batchWrite" && note({ trusted: params.edits[0].value }),
+    method === "hooks/list" ? { data: [{ hooks }] } : {})`)}
 `;
 
 /** What these tests read of the profile layer we write. */

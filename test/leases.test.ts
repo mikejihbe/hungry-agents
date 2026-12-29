@@ -1,3 +1,4 @@
+import { readHookReceipts, recordHookReceipt } from "../src/hooks/receipts.js";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -34,7 +35,9 @@ test("ends the leases of dead sessions on this machine, and forgets old ones", (
   const elsewhere = add({ pid: 1111, host: "another-machine" });
   const recent = add({ state: "EXITED", ended_at_ms: now - HOUR });
   const old = add({ state: "EXITED", ended_at_ms: now - 8 * 24 * HOUR });
+  for (const id of [recent, old]) recordHookReceipt(s.paths, id, { event: "Stop", payload_keys: [], reply_keys: [] });
   assert.equal(s.store.reapDeadLeases(now, hostname(), (pid) => pid === 2222), 1);
+  assert.deepEqual([recent, old].map((id) => readHookReceipts(s.paths, id).length), [1, 0], "receipts go with the lease");
   assert.deepEqual(
     [dead, alive, elsewhere, recent, old].map((id) => s.store.getLease(id)?.state),
     ["EXITED", "ACTIVE", "ACTIVE", "EXITED", undefined],

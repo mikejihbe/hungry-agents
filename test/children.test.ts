@@ -2,11 +2,10 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { describe, it, test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { runSpawn, type SpawnResult } from "../src/orchestration/spawn.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import { HARNESS_BINARY_NAMES, type HarnessId } from "../src/types.js";
-import { sandbox, withEnv } from "./helpers.js";
+import { sandbox, withEnv, until } from "./helpers.js";
 
 const CLI = JSON.stringify(resolve("dist/cli.mjs"));
 
@@ -21,7 +20,7 @@ process.exit(spawnSync(process.execPath, post, { stdio: "inherit" }).status);
 function parentOf(cli: HarnessId) {
   const s = sandbox();
   const account = s.account(`${cli}:a`, { collector: "manual" });
-  s.quota(account.id, Object.fromEntries(account.windows.map((w) => [w.id, [0.1, 3]])));
+  s.quotaAll(account.id, 0.1, 3);
   s.save();
   s.fakeCli(HARNESS_BINARY_NAMES[cli], WORKER);
   const parent = s.lease(account.id).lease_id;
@@ -29,10 +28,6 @@ function parentOf(cli: HarnessId) {
     s.run("cli", args, { env: { HUNGRY_AGENTS_LEASE_ID: leaseId, HUNGRY_AGENTS_QUIET: "1" } });
   return { ...s, parent, as };
 }
-
-const until = async (what: string, done: () => boolean) => {
-  for (const deadline = Date.now() + 15_000; !done(); await delay(50)) assert.ok(Date.now() < deadline, what);
-};
 
 describe("a child session", () => {
   for (const cli of ["claude", "agy", "grok", "opencode", "codex"] as const) {

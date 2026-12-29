@@ -20,15 +20,15 @@
       "name": "leaves-import-only-leaves",
       "comment": "A leaf knows nothing of accounts on disk or running sessions. Pass the value in, or move the function up to the layer that has it.",
       "severity": "error",
-      "from": { "path": "^src/((types|paths|jsonl)[.]ts$|(harness|git|project)/)" },
-      "to": { "path": "^src/", "pathNot": "^src/((types|paths|jsonl)[.]ts$|(harness|git|project)/)" }
+      "from": { "path": "^src/((types|paths|jsonl|files)[.]ts$|(harness|git|project)/)" },
+      "to": { "path": "^src/", "pathNot": "^src/((types|paths|jsonl|files)[.]ts$|(harness|git|project)/)" }
     },
     {
       "name": "stores-import-only-stores-and-leaves",
       "comment": "Stores read and write what is on disk. Decide what to write in the caller, and move a helper that a store needs down to a leaf.",
       "severity": "error",
       "from": { "path": "^src/(state|config|pricing)/" },
-      "to": { "path": "^src/", "pathNot": "^src/((types|paths|jsonl)[.]ts$|(harness|git|project|state|config|pricing)/)" }
+      "to": { "path": "^src/", "pathNot": "^src/((types|paths|jsonl|files)[.]ts$|(harness|git|project|state|config|pricing)/)" }
     },
     {
       "name": "policy-does-not-import-sessions",
@@ -37,7 +37,7 @@
       "from": { "path": "^src/(collectors|overage|scheduler|handoff)/" },
       "to": {
         "path": "^src/",
-        "pathNot": "^src/((types|paths|jsonl)[.]ts$|(harness|git|project|state|config|pricing|collectors|overage|scheduler|handoff)/)"
+        "pathNot": "^src/((types|paths|jsonl|files)[.]ts$|(harness|git|project|state|config|pricing|collectors|overage|scheduler|handoff)/)"
       }
     },
     {

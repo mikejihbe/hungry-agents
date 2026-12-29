@@ -15,7 +15,7 @@ A file imports from its own row and the rows below it. Type-only imports count.
 | Sessions | `launch`, `session`, `orchestration`, `hooks`, `mcp` | Starting, moving and connecting live agents |
 | Policy | `collectors`, `overage`, `scheduler`, `handoff` | Reading quota and deciding what to do about it |
 | Stores | `state`, `config`, `pricing` | Files on disk |
-| Leaves | `types.ts`, `paths.ts`, `jsonl.ts`, `harness`, `git`, `project` | What everything else can use |
+| Leaves | `types.ts`, `paths.ts`, `jsonl.ts`, `files.ts`, `harness`, `git`, `project` | What everything else can use |
 
 Three more rules:
 

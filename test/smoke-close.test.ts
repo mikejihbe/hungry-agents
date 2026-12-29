@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runSmoke } from "../src/smoke/runner.js";
 import type { SmokeRunOptions } from "../src/smoke/types.js";
-import { sandbox, withEnv } from "./helpers.js";
+import { smokeParent, withEnv } from "./helpers.js";
 
 /** Stays up after it has answered, as an interactive CLI does. */
 const LINGERING_AGY = `#!${process.execPath}
@@ -16,13 +16,8 @@ else {
 `;
 
 async function liveChildren(options: SmokeRunOptions): Promise<number> {
-  const s = sandbox();
-  const account = s.account("agy:smoke", { collector: "manual" });
-  s.quota(account.id, Object.fromEntries(account.windows.map((w) => [w.id, [0.1, 3]])));
-  s.save();
-  s.fakeCli("agy", LINGERING_AGY);
-  const parentLeaseId = s.lease(account.id).lease_id;
-  const vars = { ...s.dirs, HOME: s.tmp, PATH: s.env["PATH"]!, HUNGRY_AGENTS_REX_BIN: "/nonexistent/rex" };
+  const s = smokeParent(LINGERING_AGY);
+  const { parentLeaseId, vars } = s;
   await withEnv(vars, () =>
     runSmoke(s.paths, {
       harnesses: ["agy"],

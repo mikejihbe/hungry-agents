@@ -4,9 +4,10 @@
  * They name `run.mjs` instead, which runs the build that launched the session
  * (`HUNGRY_AGENTS_DIST`), or the installed one outside a managed session.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { writeFileAtomic } from "../files.js";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { resolveHungryPaths } from "../paths.js";
 
 export interface Runner {
@@ -47,10 +48,7 @@ process.argv = [process.argv[0], script, ...args];
 await import(pathToFileURL(script).href);
 `;
   if (!existsSync(file) || readFileSync(file, "utf8") !== text) {
-    mkdirSync(dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, text, "utf8");
-    renameSync(tmp, file);
+    writeFileAtomic(file, text);
   }
   return { file, installed };
 }

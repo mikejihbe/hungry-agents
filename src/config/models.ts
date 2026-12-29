@@ -18,6 +18,7 @@ interface ModelList {
 export const modelListFile = (paths: HungryPaths, accountId: string): string =>
   join(paths.stateDir, "models", `${toSafeFileSlug(accountId)}.json`);
 
+/** Null when nothing has been cached, or what was cannot be parsed. */
 export function readModelList(paths: HungryPaths, accountId: string): ModelList | null {
   try {
     return JSON.parse(readFileSync(modelListFile(paths, accountId), "utf8")) as ModelList;

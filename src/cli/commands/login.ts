@@ -69,7 +69,7 @@ function namedAccount(accounts: AccountSpec[], typed: string, name?: string): { 
 
 /** The account to sign in to, with this command's flags applied but nothing saved. */
 function draftAccount(
-  { config, paths }: Invocation,
+  { config, paths }: Pick<Invocation, "config" | "paths">,
   values: LoginValues,
   { cli, name }: { cli: HarnessId; name?: string | undefined },
 ): AccountSpec {
@@ -155,6 +155,35 @@ function isCursorSignedIn(binary: string, env: NodeJS.ProcessEnv = process.env):
   }
 }
 
+interface SignIn {
+  args?: string[];
+  env?: NodeJS.ProcessEnv;
+  /** Where to run it; the profile, which has no folder-trust prompt and no project config, by default. */
+  cwd?: string | undefined;
+}
+
+/** What differs from `<cli> login` run in the profile. */
+const SIGN_IN: Partial<Record<HarnessId, (account: AccountSpec) => SignIn>> = {
+  // `claude login` would open a chat with "login" as its prompt.
+  claude: (account) => ({ args: ["auth", "login"], env: { CLAUDE_CONFIG_DIR: claudeConfigDir(account) } }),
+  codex(account) {
+    // Not saved on the account: a `CODEX_HOME` there means the user fills that folder.
+    const home = codexHome(account);
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    return { env: { CODEX_HOME: home } };
+  },
+  grok: (account) => ({ args: ["login", "--leader-socket", join(account.profile_dir, "leader.sock")], cwd: undefined }),
+};
+
+function signInCommand(account: AccountSpec) {
+  const own = SIGN_IN[account.cli]?.(account) ?? {};
+  return {
+    args: own.args ?? ["login"],
+    env: { ...unsignedEnv(), ...account.env, ...own.env },
+    cwd: "cwd" in own ? own.cwd : account.profile_dir,
+  };
+}
+
 /** Runs the harness's own browser sign-in inside the account's profile. */
 async function signIn(
   account: AccountSpec,
@@ -185,17 +214,8 @@ async function signIn(
     );
   }
 
+  const { args, env, cwd } = signInCommand(account);
   const isClaude = cli === "claude";
-  const env: NodeJS.ProcessEnv = { ...unsignedEnv(), ...account.env };
-  if (isClaude) env["CLAUDE_CONFIG_DIR"] = claudeConfigDir(account);
-  // Not saved on the account: a `CODEX_HOME` there means the user fills that folder.
-  if (cli === "codex") {
-    env["CODEX_HOME"] = codexHome(account);
-    mkdirSync(env["CODEX_HOME"], { recursive: true, mode: 0o700 });
-  }
-  // `claude login` would open a chat with "login" as its prompt.
-  const args = isClaude ? ["auth", "login"] : ["login"];
-  if (cli === "grok") args.push("--leader-socket", join(profileDir, "leader.sock"));
   progress(`Launching "${cli} ${args.join(" ")}" for isolated profile "${id}" (${profileDir})...`);
 
   // Claude Code may stay open after the browser sign-in, so watch for its credentials.
@@ -204,8 +224,7 @@ async function signIn(
     bin: binary,
     args,
     env,
-    // Inside the profile there is no folder-trust prompt and no project config.
-    cwd: cli === "grok" ? undefined : profileDir,
+    cwd,
     detectSuccess: isClaude ? () => claudeProfileCredentialsChanged(before, profileDir) : undefined,
   });
   if (!result.success) {
@@ -238,7 +257,7 @@ async function login(invocation: Invocation<typeof LOGIN_OPTIONS>): Promise<void
   if (!values["no-install"]) installOnFirstUse(paths);
   const { config, store } = invocation;
   const target = namedAccount(config.accounts, typed, positionals[1]);
-  const account = draftAccount(invocation as unknown as Invocation, values, target);
+  const account = draftAccount(invocation, values, target);
   if (account.cli === "opencode") adoptOpenCodeEndpoint(account, values);
 
   const profileDir = account.profile_dir;

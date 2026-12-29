@@ -265,9 +265,7 @@ describe("Harness over-quota detection & quota state updates across claude, grok
       ],
     });
     s.save();
-    for (const { id, windows } of s.config.accounts) {
-      s.quota(id, Object.fromEntries(windows.map((w) => [w.id, [0.2, 3]])), { ageMs: MINUTE });
-    }
+    for (const { id } of s.config.accounts) s.quotaAll(id, 0.2, 3, { ageMs: MINUTE });
 
     const transcript = writeJsonLines(join(s.tmp, "claude-session.jsonl"), [
       apiError("You've hit your 7-day limit · resets in 4h"),
