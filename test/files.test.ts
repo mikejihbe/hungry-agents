@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { lstatSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { writeFileAtomic } from "../src/files.js";
@@ -17,6 +17,13 @@ describe("writeFileAtomic", () => {
     assert.equal(readFileSync(join(dir, "kept"), "utf8"), "new");
     assert.equal(statSync(join(dir, "kept")).mode & 0o777, 0o600);
     assert.deepEqual(readdirSync(dir).sort(), ["kept", "link"]);
+  });
+
+  it("leaves no temporary file when the write cannot land", () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, "folder"));
+    assert.throws(() => writeFileAtomic(join(dir, "folder"), "x"));
+    assert.deepEqual(readdirSync(dir), ["folder"]);
   });
 
   it("creates missing folders", () => {

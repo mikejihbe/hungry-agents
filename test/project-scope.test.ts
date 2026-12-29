@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
 import { normalizeOriginUrl } from "../src/project/origin.js";
 import { anyAccountTagged, scopeConflict, parseTagList, type ProjectScope } from "../src/project/scope.js";
+import { resolveProjectScope, writeRepoScopeTags } from "../src/project/resolve.js";
 import { sandbox } from "./helpers.js";
 
 describe("project scope", () => {
@@ -45,5 +47,12 @@ describe("project scope", () => {
       "work",
       "personal",
     ]);
+  });
+
+  it("reads back the tags written into a repository", () => {
+    const s = sandbox();
+    assert.equal(spawnSync("git", ["init", "-q", s.tmp]).status, 0);
+    writeRepoScopeTags(s.tmp, ["Work", "work"]);
+    assert.deepEqual(resolveProjectScope(s.tmp, s.config).tags, ["work"]);
   });
 });
