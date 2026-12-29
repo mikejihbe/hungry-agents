@@ -55,6 +55,20 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     assert.equal((await collectGrokQuota(grok)).status, "unsupported");
   });
 
+  it("grok: a CLI that stops listening is a failed probe, not a crash", async () => {
+    const s = sandbox();
+    const grok = s.account("grok:a");
+    writeJson(join(grok.profile_dir!, "grok", "auth.json"), {});
+    // It answers the first request with its input already closed, so the next write finds no reader.
+    grok.collector_options.binary = s.fakeCli(
+      "grok",
+      script(`require("node:fs").closeSync(0);
+console.log(JSON.stringify({ id: 1, result: {} }));
+setTimeout(() => {}, 500);`),
+    );
+    assert.equal((await collectGrokQuota(grok)).status, "unreachable");
+  });
+
   it("claude: refreshes a rejected token and asks again", async () => {
     const s = sandbox();
     const claude = s.account("claude:a");
