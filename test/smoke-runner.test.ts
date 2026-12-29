@@ -72,7 +72,9 @@ test("the matrix passes a child that does everything its parent relies on", asyn
   const matrixOutput = join(tmp, "report.json");
   const report = await smoke({ liveSpawn: true, validateSpawn: true, spawnPollMs: 50, spawnTimeoutMs: 30_000, matrixOutput });
   assert.equal(report.mode, "live_spawn");
-  assert.deepEqual(severities(report.checks, "live_spawn:agy:"), { hooks_only: "pass" });
+  // What a warning says is the only clue to one that happens in CI alone.
+  const said = report.checks.filter((c) => c.severity !== "pass").map((c) => `${c.id}: ${c.detail}`).join("\n");
+  assert.deepEqual(severities(report.checks, "live_spawn:agy:"), { hooks_only: "pass" }, said);
   const { child_exited, ...matrixChecks } = severities(report.checks, "matrix:agy:hooks_only:");
   // It reports before it exits, and either may be seen first.
   assert.ok(["pass", "warn"].includes(child_exited!), child_exited);

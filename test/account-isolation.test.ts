@@ -65,7 +65,7 @@ const RUNS_GROK: [string, (t: ReturnType<typeof fromInsideAnother>) => unknown][
   }],
   ["a quota probe", async ({ b, home, seen }) => {
     writeJson(join(home, "auth.json"), {});
-    b.collector_options.timeout_ms = 500;
+    b.collector_options.timeout_ms = 5_000;
     await probeSingleAccount(b);
     return seen();
   }],

@@ -4,6 +4,7 @@ import { createServer, type Socket } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { mock, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { PtyRegistry } from "../src/orchestration/supervisor-pty.js";
 import { tailLogPath } from "../src/orchestration/db.js";
 import {
   clearSupervisorPid,
@@ -100,4 +101,20 @@ test("a long state path still gets a socket that fits, and a shared directory is
   mkdirSync(open);
   chmodSync(open, 0o777);
   assert.throws(() => ensurePrivateSocketDir(open), /Unsafe supervisor socket directory/);
+});
+
+// Plain pipes would report no terminal, so this only passes if node-pty really started the child.
+test("a supervised child gets a real terminal", async () => {
+  const { paths, tmp } = sandbox();
+  const out = join(tmp, "tty.txt");
+  const script = `require("node:fs").writeFileSync(${JSON.stringify(out)}, String(process.stdout.isTTY))`;
+  const registry = new PtyRegistry(paths, "root-tty-test");
+  try {
+    await registry.spawn({ argv: [process.execPath, "-e", script], env: process.env, cwd: tmp, leaseOutFile: join(tmp, "lease") });
+    const written = () => (existsSync(out) ? readFileSync(out, "utf8") : "");
+    for (const deadline = Date.now() + 10_000; !written() && Date.now() < deadline; ) await delay(50);
+    assert.equal(written(), "true");
+  } finally {
+    registry.shutdown();
+  }
 });
