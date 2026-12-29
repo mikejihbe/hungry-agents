@@ -56,15 +56,18 @@ export async function ensureFreshProbesForRouting(
   );
   const modelLists = refreshModelLists(config.accounts.filter((a) => !cli || a.cli === cli), paths);
   const outcome = { refreshed: [] as string[], failed: [] as string[] };
-  for (const { id } of stale) {
-    if (process.env["HUNGRY_AGENTS_QUIET"] !== "1") {
-      process.stderr.write(
-        `[hungry-agents] Refreshing quota for "${id}" before routing (stale or missing probe)...\n`,
-      );
-    }
-    const { results } = await probeAndRecordAccounts(config, store, paths, id);
-    (results[0]?.ok ? outcome.refreshed : outcome.failed).push(id);
-  }
+  const probed = await Promise.all(
+    stale.map(async ({ id }) => {
+      if (process.env["HUNGRY_AGENTS_QUIET"] !== "1") {
+        process.stderr.write(
+          `[hungry-agents] Refreshing quota for "${id}" before routing (stale or missing probe)...\n`,
+        );
+      }
+      const { results } = await probeAndRecordAccounts(config, store, paths, id);
+      return { id, ok: results[0]?.ok };
+    }),
+  );
+  for (const { id, ok } of probed) (ok ? outcome.refreshed : outcome.failed).push(id);
   await modelLists;
   return outcome;
 }
@@ -85,8 +88,8 @@ export function probeInBackgroundIfStale(
   const account = config.accounts.find((a) => a.id === lease?.account_id);
   if (!account) return false;
   const { defaults } = config;
-  if (!accountNeedsRoutingProbeRefresh(account, defaults, store, nowMs, defaults.probe_interval_sec)) return false;
   if (probeAttemptedWithin(paths, account.id, 60, nowMs)) return false;
+  if (!accountNeedsRoutingProbeRefresh(account, defaults, store, nowMs, defaults.probe_interval_sec)) return false;
   writeFileSync(probeStampPath(paths, account.id), String(nowMs), "utf8");
   spawn(process.execPath, [cliMjs, "probe", account.id], {
     detached: true,

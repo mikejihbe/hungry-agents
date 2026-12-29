@@ -1,3 +1,4 @@
+import { grokEnv, opencodeConfigDir } from "../harness/account-home.js";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -28,7 +29,7 @@ import {
   writeJsonFile,
 } from "../launch/harness-artifacts.js";
 import { agyManagedPath, sharedMcpPath, syncAgyMcp, syncGrokMcp, withoutGrokMcp } from "../mcp/shared.js";
-import { type HungryPaths, oldShimsDir, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
+import { type HungryPaths, oldShimsDir, resolveHungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { AccountSpec } from "../types.js";
 
@@ -226,8 +227,6 @@ function editJson(change: Change, file: string, edit: (root: Record<string, unkn
 
 /** What launching a session leaves in the folders its harness reads. */
 function removeHarnessEntries(change: Change, paths: HungryPaths, accounts: AccountSpec[], home: string): void {
-  const profileDir = (a: AccountSpec) => a.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(a.id));
-
   const agyHomes = accounts.filter((a) => a.cli === "agy").map((a) => a.env["HOME"] ?? home);
   for (const HOME of new Set([home, ...agyHomes])) {
     const mcpFile = resolveAgyMcpConfigPath({ HOME });
@@ -245,14 +244,14 @@ function removeHarnessEntries(change: Change, paths: HungryPaths, accounts: Acco
   }
 
   for (const account of accounts.filter((a) => a.cli === "grok")) {
-    const grokHome = account.env["GROK_HOME"] ?? join(profileDir(account), "grok");
+    const grokHome = grokEnv(account).GROK_HOME;
     removeIfPresent(change, join(grokHome, "hooks", "hungry-agents.json"));
     const config = join(grokHome, "config.toml");
     const text = existsSync(config) ? readFileSync(config, "utf8") : "";
     if (withoutGrokMcp(text, grokHome) !== text) change(`shared MCP servers in ${config}`, () => syncGrokMcp({}, grokHome));
   }
   for (const account of accounts.filter((a) => a.cli === "opencode")) {
-    const configDir = account.env["OPENCODE_CONFIG_DIR"] ?? profileDir(account);
+    const configDir = opencodeConfigDir(account);
     removeIfPresent(change, join(configDir, "plugins", "hungry-agents.js"));
   }
 }

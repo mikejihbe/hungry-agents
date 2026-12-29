@@ -16,20 +16,19 @@ import type { CollectedWindowReading, CollectorRunResult } from "./types.js";
 
 export async function probeSingleAccount(
   account: AccountSpec,
-  paths: HungryPaths = resolveHungryPaths(),
   nowMs: number = Date.now(),
 ): Promise<CollectorRunResult> {
   switch (account.collector) {
     case "claude-oauth":
       return await collectClaudeQuota(account);
     case "grok-stdio":
-      return await collectGrokQuota(account, paths);
+      return await collectGrokQuota(account);
     case "agy-cli":
       return await collectAntigravityQuota(account, nowMs);
     case "cursor-dashboard":
       return await collectCursorQuota(account, nowMs);
     case "codex-app-server":
-      return await collectCodexQuota(account, paths);
+      return await collectCodexQuota(account);
     case "local-http":
       return await collectLocalHttpHealth(account);
     case "manual":
@@ -89,7 +88,7 @@ export async function probeAndRecordAccounts(
       }
 
       writeFileSync(probeStampPath(paths, acct.id), String(nowMs), "utf8");
-      const res = await probeSingleAccount(acct, paths, nowMs);
+      const res = await probeSingleAccount(acct, nowMs);
 
       if (res.ok) {
         const disc = applyAutoDiscoveryToAccount({

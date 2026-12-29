@@ -1,4 +1,5 @@
 /** Shared setup: a throwaway installation with its own config, state, home and fake CLIs. */
+import { withEnv } from "../src/smoke/types.js";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,19 +40,7 @@ export function writeJsonLines(file: string, rows: unknown[]): string {
   return file;
 }
 
-/** Runs `fn` with some environment variables set, then puts the old ones back. */
-export async function withEnv<T>(vars: Record<string, string>, fn: () => T | Promise<T>): Promise<T> {
-  const before = Object.keys(vars).map((name) => [name, process.env[name]] as const);
-  Object.assign(process.env, vars);
-  try {
-    return await fn();
-  } finally {
-    for (const [name, value] of before) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-  }
-}
+export { withEnv };
 
 type InsertMessageInput = Parameters<AgentsStore["insertMessage"]>[0];
 

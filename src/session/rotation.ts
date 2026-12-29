@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { buildHeadlessArgs, buildInteractiveArgs } from "../harness/argv.js";
+import { buildHeadlessArgs, buildInteractiveArgs, HEADLESS } from "../harness/argv.js";
 import { withAgentsStore } from "../orchestration/db.js";
 import type { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
@@ -163,13 +163,13 @@ function codexTask(args: string[]): SessionTask {
   const promptAt = reopened.findLastIndex(
     (a, i) => !/^(-|exec$|e$)/.test(a) && !CODEX_VALUE_FLAGS.has(reopened[i - 1] ?? ""),
   );
-  return { cli: "codex", args: reopened, headless: reopened.includes("exec"), promptAt };
+  return { cli: "codex", args: reopened, headless: reopened.includes(HEADLESS.codex!), promptAt };
 }
 
 export function readSessionTask(cli: HarnessId, args: string[]): SessionTask {
   if (cli === "codex") return codexTask(args);
   const kept = withoutResumeFlags(cli, args);
-  const headless = cli === "opencode" ? kept[0] === "run" : kept.includes("-p") || kept.includes("--print");
+  const headless = cli === "opencode" ? kept[0] === HEADLESS.opencode : kept.includes("-p") || kept.includes("--print");
   return { cli, args: kept, headless, promptAt: findPrompt(cli, kept) };
 }
 
@@ -195,8 +195,8 @@ function isPromptOrRun({ cli, args, promptAt }: SessionTask, at: number): boolea
   const arg = args[at]!;
   if (at === promptAt) return true;
   // On codex `-p` names a profile and `-i` an image, which are the caller's to hear about.
-  if (cli === "codex") return arg === "exec";
-  return PROMPT_FLAGS.includes(arg) || (cli === "opencode" && at === 0 && arg === "run");
+  if (cli === "codex") return arg === HEADLESS.codex;
+  return PROMPT_FLAGS.includes(arg) || (cli === "opencode" && at === 0 && arg === HEADLESS.opencode);
 }
 
 /**
@@ -259,6 +259,7 @@ export function exportTranscript(
   try {
     const located = locateProviderSession(config, paths, lease.harness_session_id, {
       cli: lease.cli,
+      cliFirst: true,
     });
     if (!located) return null;
     return writeImportedSessionHandoff(

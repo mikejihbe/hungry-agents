@@ -1,3 +1,4 @@
+import { unsignedEnv } from "../harness/account-home.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { findBinary } from "../harness/find-binary.js";
@@ -22,7 +23,7 @@ async function readAgyUsage(account: AccountSpec): Promise<AgyUsageJson> {
   try {
     const { stdout } = await promisify(execFile)(binary, ["usage", "--json"], {
       timeout: account.collector_options.timeout_ms ?? 12000,
-      env: { ...process.env, ...account.env },
+      env: { ...unsignedEnv(), ...account.env },
     });
     return JSON.parse(stdout.trim()) as AgyUsageJson;
   } catch (err) {

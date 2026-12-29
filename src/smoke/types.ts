@@ -91,3 +91,17 @@ export interface SmokeReport {
   /** Populated when --validate-spawn / --matrix runs post-spawn checks */
   child_sessions?: ChildIntrospectionBundle[] | undefined;
 }
+
+/** Runs with these variables set, then puts back what was there. */
+export async function withEnv<T>(values: Record<string, string>, run: () => T | Promise<T>): Promise<T> {
+  const before = Object.keys(values).map((name) => [name, process.env[name]] as const);
+  Object.assign(process.env, values);
+  try {
+    return await run();
+  } finally {
+    for (const [name, value] of before) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}

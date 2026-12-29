@@ -1,4 +1,7 @@
 export const HARNESS_IDS = ["claude", "grok", "agy", "cursor", "opencode", "codex"] as const;
+/** The package version, as we report it to others. */
+export const VERSION = "0.4.0";
+
 export type HarnessId = (typeof HARNESS_IDS)[number];
 
 /**
@@ -105,7 +108,7 @@ export interface AccountSpec {
   max_concurrency?: number | undefined;
   collector: CollectorKind;
   collector_options: CollectorOptions;
-  profile_dir?: string;
+  profile_dir: string;
   env: Record<string, string>;
   extra_args: string[];
   windows: WindowSpec[];

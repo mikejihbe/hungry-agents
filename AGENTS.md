@@ -31,6 +31,15 @@ To check this against the real CLIs, run `npm run test:smoke:matrix` from a
 managed session. Unit tests and offline smoke cannot show that a harness loaded
 our hooks.
 
+## Each account keeps its own sign-in
+
+Two accounts of one harness must never share a sign-in, including when a session
+on one starts work for the other and passes its environment down. Get a harness's
+folder and environment from `src/harness/account-home.ts`, start from
+`unsignedEnv()` rather than `process.env`, and add a row to
+`test/account-isolation.test.ts` for each new place that runs a harness for an
+account.
+
 ## When a new model appears
 
 Accounts name a model family, and each CLI's own list fills in the version, so a

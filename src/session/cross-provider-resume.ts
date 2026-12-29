@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { expandTilde, type HungryPaths, toSafeFileSlug } from "../paths.js";
-import { codexHome } from "../harness/codex-app-server.js";
+import { codexHome, grokEnv, unsignedEnv } from "../harness/account-home.js";
 import { harnessArtifactPaths } from "../launch/harness-artifacts.js";
 import { isModelPattern, modelPatternRegExp } from "../config/models.js";
 import { findBinary } from "../harness/find-binary.js";
@@ -37,10 +37,6 @@ export function isLikelyHungryLeaseId(id: string): boolean {
   return UUID_RE.test(id.trim());
 }
 
-function accountProfileDir(account: AccountSpec, paths: HungryPaths): string {
-  return account.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(account.id));
-}
-
 /** What `opencode` or `grok` prints for an export, run as this account. */
 function runExport(
   cli: "opencode" | "grok",
@@ -50,15 +46,12 @@ function runExport(
 ): string | null {
   const binary = findBinary(HARNESS_BINARY_NAMES[cli]);
   if (!binary) return null;
-  const env: NodeJS.ProcessEnv = { ...process.env };
+  const env = unsignedEnv();
   if (account) {
-    const profileDir = accountProfileDir(account, paths);
     if (cli === "grok") {
-      env["GROK_AUTH_PATH"] = join(profileDir, "auth.json");
-      env["CLAUDE_CONFIG_DIR"] = harnessArtifactPaths(paths).grokCompatConfigDir;
-      env["GROK_HOME"] = profileDir;
+      Object.assign(env, grokEnv(account), { CLAUDE_CONFIG_DIR: harnessArtifactPaths(paths).grokCompatConfigDir });
     } else {
-      env["OPENCODE_CONFIG_DIR"] = profileDir;
+      env["OPENCODE_CONFIG_DIR"] = account.profile_dir;
     }
     Object.assign(env, account.env);
   }
@@ -185,17 +178,17 @@ const locateOpencode: Locate = (sessionId, accounts, paths) => {
   }
 };
 
-const locateClaude: Locate = (sessionId, accounts, paths) => {
+const locateClaude: Locate = (sessionId, accounts) => {
   const claudeAccounts = accounts.filter((a) => a.cli === "claude");
   const personalDir = join(homedir(), ".claude");
-  const profileDirs = new Set([...claudeAccounts.map((a) => accountProfileDir(a, paths)), personalDir]);
+  const profileDirs = new Set([...claudeAccounts.map((a) => a.profile_dir), personalDir]);
   for (const profileDir of profileDirs) {
     const jsonl = findFile(join(profileDir, "projects"), (name) => name === `${sessionId}.jsonl`, 8);
     if (!jsonl) continue;
     const transcriptMarkdown = claudeJsonlToMarkdown(jsonl);
     if (!transcriptMarkdown) return null;
     const owner =
-      claudeAccounts.find((a) => accountProfileDir(a, paths) === profileDir) ??
+      claudeAccounts.find((a) => a.profile_dir === profileDir) ??
       // An unmanaged session belongs to the only account there is, if there is only one.
       (claudeAccounts.length === 1 ? claudeAccounts[0] : undefined);
     return {
@@ -270,10 +263,10 @@ export function codexRolloutToMarkdown(rawJsonl: string): {
   return { markdown: turnsToMarkdown(turns), worktreePath, ...ran };
 }
 
-const locateCodex: Locate = (sessionId, accounts, paths) => {
+const locateCodex: Locate = (sessionId, accounts) => {
   if (!UUID_RE.test(sessionId)) return null;
   const homes = new Map<string, string | null>(
-    accounts.filter((a) => a.cli === "codex").map((a) => [codexHome(a, accountProfileDir(a, paths)), a.id]),
+    accounts.filter((a) => a.cli === "codex").map((a) => [codexHome(a), a.id]),
   );
   homes.set(join(homedir(), ".codex"), homes.get(join(homedir(), ".codex")) ?? null);
   for (const [home, accountId] of homes) {
@@ -312,10 +305,10 @@ export function decodeClaudeProjectsPath(jsonlPath: string): string | null {
 }
 
 /** Where Antigravity may keep conversations, and the account each place belongs to. */
-function agyRoots(accounts: AccountSpec[], paths: HungryPaths): Map<string, string | null> {
+function agyRoots(accounts: AccountSpec[]): Map<string, string | null> {
   const roots = new Map<string, string | null>([[join(homedir(), ".gemini", "antigravity-cli"), null]]);
   for (const account of accounts.filter((a) => a.cli === "agy")) {
-    const profileDir = accountProfileDir(account, paths);
+    const profileDir = account.profile_dir;
     const geminiHome = account.env["GEMINI_HOME"]?.trim();
     for (const parent of [profileDir, join(profileDir, ".gemini"), geminiHome && expandTilde(geminiHome)]) {
       const root = parent && join(parent, "antigravity-cli");
@@ -375,9 +368,9 @@ export function agyTranscriptJsonlToMarkdown(rawJsonl: string): {
   return { markdown, worktreePath };
 }
 
-const locateAgy: Locate = (sessionId, accounts, paths) => {
+const locateAgy: Locate = (sessionId, accounts) => {
   if (!UUID_RE.test(sessionId)) return null;
-  for (const [root, accountId] of agyRoots(accounts, paths)) {
+  for (const [root, accountId] of agyRoots(accounts)) {
     const transcript = join(root, "brain", sessionId, ".system_generated", "logs", "transcript_full.jsonl");
     if (!existsSync(transcript)) continue;
     const { markdown, worktreePath } = agyTranscriptJsonlToMarkdown(readFileSync(transcript, "utf8"));
@@ -396,7 +389,7 @@ const locateAgy: Locate = (sessionId, accounts, paths) => {
 
 const locateGrok: Locate = (sessionId, accounts, paths) => {
   for (const account of accounts.filter((a) => a.cli === "grok")) {
-    const leaderSocket = join(accountProfileDir(account, paths), "leader.sock");
+    const leaderSocket = join(account.profile_dir, "leader.sock");
     const markdown = runExport("grok", ["export", sessionId, "--leader-socket", leaderSocket], account, paths);
     if (!markdown) continue;
     return {
@@ -411,16 +404,29 @@ const locateGrok: Locate = (sessionId, accounts, paths) => {
   return null;
 };
 
+const LOCATORS: Partial<Record<HarnessId, Locate>> = {
+  opencode: locateOpencode,
+  claude: locateClaude,
+  grok: locateGrok,
+  agy: locateAgy,
+  codex: locateCodex,
+};
+
 export function locateProviderSession(
   config: HungryConfig,
   paths: HungryPaths,
   sessionId: string,
-  opts?: { cli?: HarnessId | undefined },
+  /** `cliFirst` takes a find on `cli` without asking the other harnesses, which can be slow. */
+  opts?: { cli?: HarnessId | undefined; cliFirst?: boolean },
 ): LocatedProviderSession | null {
   const id = sessionId.trim();
   if (!id) return null;
   const accounts = config.accounts.filter((a) => a.enabled);
-  const found = [locateOpencode, locateClaude, locateGrok, locateAgy, locateCodex]
+  const first = opts?.cliFirst && opts.cli ? LOCATORS[opts.cli] : undefined;
+  const own = first?.(id, accounts, paths);
+  if (own) return own;
+  const found = Object.values(LOCATORS)
+    .filter((locate) => locate !== first)
     .map((locate) => locate(id, accounts, paths))
     .filter((session) => session !== null);
   if (found.length <= 1) return found[0] ?? null;
