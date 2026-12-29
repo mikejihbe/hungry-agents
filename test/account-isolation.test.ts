@@ -6,12 +6,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, test } from "node:test";
 import { probeSingleAccount } from "../src/collectors/index.js";
 import { listModels } from "../src/collectors/models.js";
+import { SHELL_KEY_VARS, SIGN_IN_VARS } from "../src/harness/account-home.js";
 import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
 import { prepareSessionLaunchConfig } from "../src/launch/profile-setup.js";
 import { locateProviderSession } from "../src/session/cross-provider-resume.js";
+import { runDoctor } from "../src/smoke/doctor.js";
 import type { AccountSpec } from "../src/types.js";
 import { type Sandbox, sandbox, withEnv, writeJson } from "./helpers.js";
 
@@ -79,4 +81,22 @@ describe("separate grok accounts", () => {
       assert.equal(String(got).replace(/grok-4\.7\n/g, ""), t.own);
     });
   }
+});
+
+test("doctor warns about a key in the shell that would reach an account without its own", async () => {
+  const s = sandbox();
+  s.account("grok:a");
+  s.account("grok:b", { env: { XAI_API_KEY: "key-b" } });
+  s.account("claude:off", { enabled: false });
+  s.save();
+  const warned = (env: Record<string, string>) =>
+    withEnv(env, () => runDoctor(s.paths).checks.filter((c) => c.name === "shell_keys" && c.status === "warn"));
+  const clear = Object.fromEntries(Object.values(SHELL_KEY_VARS).flat().map((name) => [name, ""]));
+
+  const [warning, ...rest] = await warned({ ...clear, XAI_API_KEY: "secret", ANTHROPIC_API_KEY: "secret" });
+  assert.match(warning!.detail, /^XAI_API_KEY is set in this shell and reaches grok:a,/);
+  assert.doesNotMatch(warning!.detail, /secret/);
+  assert.deepEqual(rest, []);
+  // A key this session took from its own account is not the user's.
+  assert.deepEqual(await warned({ ...clear, XAI_API_KEY: "key-b", [SIGN_IN_VARS]: "XAI_API_KEY" }), []);
 });
