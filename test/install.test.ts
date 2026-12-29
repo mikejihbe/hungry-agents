@@ -152,6 +152,27 @@ for (const [name, run] of [
   });
 }
 
+for (const [name, run] of [
+  ["install", (s: Sandbox) => runInstall(s.paths, { homeDir: s.tmp, linkSkill: false })],
+  ["uninstall", (s: Sandbox) => runUninstall(s.paths, { homeDir: s.tmp })],
+] as const) {
+  test(`${name} removes the agy plugin of an older build, and only ours`, { skip: process.platform === "win32" }, () => {
+    const s = sandbox();
+    const plugin = join(s.paths.pluginsDir, "agy-plugin");
+    const link = join(s.tmp, ".gemini", "config", "plugins", "hungry-agents");
+    mkdirSync(plugin, { recursive: true });
+    mkdirSync(join(link, ".."), { recursive: true });
+    symlinkSync(plugin, link, "dir");
+    run(s);
+    assert.throws(() => lstatSync(link));
+    assert.ok(!existsSync(plugin));
+
+    mkdirSync(link);
+    run(s);
+    assert.ok(existsSync(link), "a plugin folder the user made stays");
+  });
+}
+
 /** Everything under the home directory, except the stand-in CLIs. */
 const filesIn = (s: Sandbox) =>
   (readdirSync(s.tmp, { recursive: true }) as string[]).filter((f) => !f.startsWith("bin")).sort();

@@ -73,7 +73,8 @@ const RENDERERS: Record<HookHarness, Renderer> = {
       ? { hookSpecificOutput: { hookEventName: event, additionalContext: systemNotice } }
       : null;
     if (event === "PreToolUse") return reply({ ...(allow ? { decision: "allow" } : deny(reason)), ...note });
-    if (event === "Stop" && continueWith) return reply({ decision: "block", reason: continueWith });
+    // Grok takes any note on Stop as a reason to keep going.
+    if (event === "Stop") return continueWith ? reply({ decision: "block", reason: continueWith }) : SILENT;
     return note && event !== "StopFailure" ? reply(note) : SILENT;
   },
 

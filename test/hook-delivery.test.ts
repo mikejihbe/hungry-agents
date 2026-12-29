@@ -29,6 +29,10 @@ test("claude and grok notices are nested under hookSpecificOutput", () => {
   }
 });
 
+test("a notice alone does not keep grok going at Stop", () => {
+  assert.equal(render("grok", "Stop", "draining"), "");
+});
+
 test("an unmanaged grok session may use its tools", () => {
   assert.deepEqual(JSON.parse(renderNoLeaseOutcome("grok", "PreToolUse").stdout), { decision: "allow" });
 });

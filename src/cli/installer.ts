@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmdirSync,
   rmSync,
   symlinkSync,
@@ -90,6 +91,19 @@ function removeOldShims(change: Change, home: string, paths: HungryPaths): void 
     change(`PATH block in ${file}`, () => (remove ? rmSync(file) : writeFileSync(file, after, "utf8")));
   }
   removeIfPresent(change, shims);
+}
+
+/**
+ * An earlier build gave agy its hooks as a plugin. agy still loads one left
+ * behind, so every hook runs twice.
+ */
+function removeOldAgyPlugin(change: Change, home: string, paths: HungryPaths): void {
+  const link = join(home, ".gemini", "config", "plugins", "hungry-agents");
+  const plugin = join(paths.pluginsDir, "agy-plugin");
+  if (isSymlink(link) && resolve(dirname(link), readlinkSync(link)) === plugin) {
+    change(`old agy plugin link ${link}`, () => unlinkSync(link));
+  }
+  removeIfPresent(change, plugin);
 }
 
 const SKILL = "hungry-agents";
@@ -201,7 +215,9 @@ export function runInstall(
   new FsStateStore(paths);
   ensureHarnessPluginArtifacts(paths, { install: true });
   const removed: string[] = [];
-  removeOldShims((what, apply) => (apply(), removed.push(what)), home, paths);
+  const change: Change = (what, apply) => (apply(), removed.push(what));
+  removeOldShims(change, home, paths);
+  removeOldAgyPlugin(change, home, paths);
   const manifest: InstallManifest = {
     installed_at: new Date().toISOString(),
     platform,
@@ -230,6 +246,7 @@ function removeHarnessEntries(change: Change, paths: HungryPaths, accounts: Acco
 
   const agyHomes = accounts.filter((a) => a.cli === "agy").map((a) => a.env["HOME"] ?? home);
   for (const HOME of new Set([home, ...agyHomes])) {
+    removeOldAgyPlugin(change, HOME, paths);
     const mcpFile = resolveAgyMcpConfigPath({ HOME });
     const managedFile = agyManagedPath(paths);
     const shared = (readJsonObject(managedFile)[mcpFile] ?? []) as string[];
