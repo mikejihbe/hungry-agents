@@ -22,6 +22,7 @@ You need Node.js 22 or newer, and the CLIs you want to use already installed.
 
 > [!WARNING]
 > Sessions run without permission prompts by default, so unattended agents don't stall. They can do anything your user can. To turn prompts back on, run `hungry-agents config set permissions prompt`.
+> Sessions also skip each CLI's "trust this folder?" dialog, so a new folder's own hooks and MCP servers run without asking. To be asked, run `hungry-agents config set folder-trust prompt`.
 
 ```bash
 npm install -g hungry-agents

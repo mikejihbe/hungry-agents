@@ -84,9 +84,15 @@ export interface ProjectOriginSpec {
 export const PERMISSION_MODES = ["bypass", "prompt"] as const;
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
 
+/** `trust` opens a session's folder without the harness's trust dialog; `prompt` leaves it to ask. */
+export const FOLDER_TRUST_MODES = ["trust", "prompt"] as const;
+export type FolderTrustMode = (typeof FOLDER_TRUST_MODES)[number];
+
 export interface AccountSpec {
   /** Overrides `defaults.permission_mode` for this account. */
   permission_mode?: PermissionMode | undefined;
+  /** Overrides `defaults.folder_trust` for this account. */
+  folder_trust?: FolderTrustMode | undefined;
   id: string;
   cli: HarnessId;
   enabled: boolean;
@@ -129,6 +135,8 @@ export interface DefaultsConfig {
   allow_git_commit_no_verify: boolean;
   /** @default bypass */
   permission_mode: PermissionMode;
+  /** @default trust */
+  folder_trust: FolderTrustMode;
   /**
    * When some accounts have tags and the project has none.
    * @default untagged_accounts_only

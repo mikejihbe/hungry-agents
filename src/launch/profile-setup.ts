@@ -148,6 +148,9 @@ export function ensureOpenCodeProviderConfig(
   });
 }
 
+/** Marks a `CLAUDE_CODE_SANDBOXED` that we set, so a child session does not inherit it. */
+const SET_SANDBOXED = "HUNGRY_AGENTS_SET_SANDBOXED";
+
 /** A session about to start; each harness adds what it needs to `env` and `argv`. */
 interface Launch {
   account: AccountSpec;
@@ -160,6 +163,8 @@ interface Launch {
   baseEnv: NodeJS.ProcessEnv;
   /** The flag that turns the harness's permission prompts off, if they should be. */
   bypass: string | null;
+  /** Whether to open the session's folder without the harness's trust dialog. */
+  trustFolder: boolean;
   env: NodeJS.ProcessEnv;
   /** Our flags, which go before the user's. */
   injected: string[];
@@ -206,6 +211,20 @@ function permissionFlag(account: AccountSpec, paths: HungryPaths, baseEnv: NodeJ
   return flag;
 }
 
+/** Claude Code has no flag for this, and the variable is undocumented. */
+function trustClaudeFolder({ trustFolder, env }: Launch): void {
+  if (trustFolder && !env["CLAUDE_CODE_SANDBOXED"]) {
+    Object.assign(env, { CLAUDE_CODE_SANDBOXED: "1", [SET_SANDBOXED]: "1" });
+  }
+}
+
+/** Ours from the session that started this one; each account decides for itself. */
+function dropParentFolderTrust(env: NodeJS.ProcessEnv): void {
+  if (!env[SET_SANDBOXED]) return;
+  delete env["CLAUDE_CODE_SANDBOXED"];
+  delete env[SET_SANDBOXED];
+}
+
 const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
   claude(launch) {
     const { account, modelSpec, env, injected, sharedMcp } = launch;
@@ -238,6 +257,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     }
     injectDefault(launch, "--model", modelSpec.model, "-m");
     injectDefault(launch, "--effort", modelSpec.effort);
+    trustClaudeFolder(launch);
   },
 
   // Unified Grok Build CLI (2.x): per-account isolation via GROK_HOME —
@@ -262,6 +282,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     injectDefault(launch, "--leader-socket", join(launch.profileDir, "leader.sock"));
     injectDefault(launch, "--model", modelSpec.model, "-m");
     injectDefault(launch, "--effort", modelSpec.effort, "--reasoning-effort");
+    if (launch.trustFolder && !userPassed(launch, "--trust", "--trust-folder")) injected.push("--trust");
     if (!userPassed(launch, "--allow", "--allowedTools", "--allowed-tools", "--always-approve")) {
       injected.push("--allow=Bash(hungry-agents *)");
     }
@@ -296,8 +317,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
         sharedMcp: launch.sharedMcp,
         envNames: Object.keys(env),
         userConfig: source ? readUserToml(join(source, "config.toml")) : {},
-        // The folder-trust dialog would leave an unattended session waiting.
-        trustDir: launch.bypass ? process.cwd() : undefined,
+        trustDir: launch.trustFolder ? process.cwd() : undefined,
       });
       injected.push("--profile", CODEX_PROFILE);
     } else if (asked) {
@@ -310,7 +330,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     const { modelSpec, env, sharedMcp } = launch;
     ensureAgyProfileIntegration(env);
     if (sharedMcp) syncAgyMcp(sharedMcp, resolveAgyMcpConfigPath(env), agyManagedPath(launch.paths));
-    injectDefault(launch, "--settings", buildAgySessionSettings(env));
+    injectDefault(launch, "--settings", buildAgySessionSettings(env, launch.trustFolder ? process.cwd() : undefined));
     injectDefault(launch, "--model", modelSpec.model);
     injectDefault(launch, "--effort", modelSpec.effort);
   },
@@ -347,6 +367,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
       mergeCursorConfig(source, join(xdg, "cursor"));
     }
     if (ours(home)) shareUserConfig("cursor", userHome(launch), join(userHome(launch), ".cursor"), join(home, ".cursor"));
+    if (launch.trustFolder && !userPassed(launch, "--trust")) launch.injected.push("--trust");
     injectDefault(launch, "--model", launch.modelSpec.model, "-m");
   },
 
@@ -408,6 +429,8 @@ export function prepareSessionLaunchConfig(params: {
     ...(lease.parent_lease_id ? { HUNGRY_AGENTS_PARENT_LEASE_ID: lease.parent_lease_id } : {}),
   };
 
+  dropParentFolderTrust(env);
+
   // A broken shared file must not stop a session from starting.
   let sharedMcp: SharedMcpServers | null = null;
   try {
@@ -425,6 +448,7 @@ export function prepareSessionLaunchConfig(params: {
     sharedMcp,
     baseEnv,
     bypass: permissionFlag(account, paths, baseEnv, [...account.extra_args, ...params.userArgv]),
+    trustFolder: (account.folder_trust ?? loadConfig(paths).defaults.folder_trust) === "trust",
     env,
     injected: [...account.extra_args],
     userArgv: [...params.userArgv],

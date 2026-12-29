@@ -63,8 +63,9 @@ export function ensureAgyProfileIntegration(env: NodeJS.ProcessEnv): { hooksFile
  * Value for agy's `--settings`: pre-approves our own MCP tools and CLI for one
  * session without writing to the user's settings. Their rules are carried over
  * in case the flag replaces `permissions` instead of merging into it.
+ * `trustDir` is trusted for this session, so agy does not ask about it.
  */
-export function buildAgySessionSettings(env: NodeJS.ProcessEnv = process.env): string {
+export function buildAgySessionSettings(env: NodeJS.ProcessEnv = process.env, trustDir?: string): string {
   const settings = readJsonObject(geminiFile(env, "antigravity-cli", "settings.json"));
   const permissions = (settings["permissions"] ?? {}) as { allow?: unknown };
   const allow = new Set<unknown>([
@@ -72,5 +73,9 @@ export function buildAgySessionSettings(env: NodeJS.ProcessEnv = process.env): s
     ...PREAPPROVED_TOOLS.map((tool) => `mcp(hungry-agents/${tool})`),
     "command(hungry-agents)",
   ]);
-  return JSON.stringify({ permissions: { ...permissions, allow: [...allow] } });
+  const trusted = Array.isArray(settings["trustedWorkspaces"]) ? (settings["trustedWorkspaces"] as unknown[]) : [];
+  return JSON.stringify({
+    permissions: { ...permissions, allow: [...allow] },
+    ...(trustDir ? { trustedWorkspaces: [...new Set([...trusted, trustDir])] } : {}),
+  });
 }
