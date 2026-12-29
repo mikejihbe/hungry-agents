@@ -2,11 +2,12 @@ import { existsSync } from "node:fs";
 import { loadConfig } from "../config/schema.js";
 import { mcpWarnings } from "../mcp/inspect.js";
 import { type HungryPaths, oldShimsDir, resolveHungryPaths } from "../paths.js";
+import { SHELL_KEY_VARS, unsignedEnv } from "../harness/account-home.js";
 import { findBinary } from "../harness/find-binary.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { anyAccountTagged, formatScopeWarning } from "../project/scope.js";
 import { resolveProjectScope } from "../project/resolve.js";
-import { HARNESS_BINARY_NAMES, HARNESS_IDS, type HungryConfig } from "../types.js";
+import { HARNESS_BINARY_NAMES, HARNESS_IDS, type AccountSpec, type HungryConfig } from "../types.js";
 
 interface DoctorCheck {
   name: string;
@@ -28,6 +29,21 @@ function checkProjectScope(config: HungryConfig): Omit<DoctorCheck, "name"> {
       ? "Tagged accounts configured; cwd project untagged (default policy applies)"
       : "No project tag filtering active",
   };
+}
+
+/** One warning for each key in the user's shell that accounts without their own would pick up. */
+function shellKeyWarnings(accounts: AccountSpec[]): string[] {
+  const env = unsignedEnv();
+  const reached = new Map<string, string[]>();
+  for (const account of accounts.filter((a) => a.enabled)) {
+    for (const name of SHELL_KEY_VARS[account.cli]) {
+      if (env[name] && !(name in account.env)) reached.set(name, [...(reached.get(name) ?? []), account.id]);
+    }
+  }
+  return [...reached].map(
+    ([name, ids]) =>
+      `${name} is set in this shell and reaches ${ids.join(", ")}, where it can override an account's own sign-in; unset it, or set it in that account's env`,
+  );
 }
 
 export function runDoctor(paths: HungryPaths = resolveHungryPaths()): { ok: boolean; checks: DoctorCheck[] } {
@@ -73,6 +89,13 @@ export function runDoctor(paths: HungryPaths = resolveHungryPaths()): { ok: bool
       const warnings = mcpWarnings(accounts, paths);
       if (warnings.length === 0) add("mcp_servers", "pass", "No shadowed or unshared MCP servers");
       for (const warning of warnings) add("mcp_servers", "warn", warning);
+    });
+  }
+  if (accounts) {
+    attempt("shell_keys", () => {
+      const warnings = shellKeyWarnings(accounts);
+      if (warnings.length === 0) add("shell_keys", "pass", "No sign-in keys in this shell reach an account");
+      for (const warning of warnings) add("shell_keys", "warn", warning);
     });
   }
   const shims = oldShimsDir(paths);
