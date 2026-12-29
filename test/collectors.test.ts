@@ -34,6 +34,8 @@ describe("quota probes", () => {
   it("grok: asks over JSON-RPC, and says when that is gone", async () => {
     const s = sandbox();
     const grok = s.account("grok:a");
+    // A CLI to find, so the answer does not depend on grok being installed here.
+    grok.collector_options.binary = s.fakeCli("grok", script("process.exit(1);"));
     assert.equal((await collectGrokQuota(grok, s.paths)).status, "auth_err", "not signed in");
     writeJson(join(grok.profile_dir!, "grok", "auth.json"), {});
     const serve = (reply: object) =>
