@@ -116,18 +116,25 @@ const tomlKey = (k: string): string => (/^[A-Za-z0-9_-]+$/.test(k) ? k : tomlStr
 /** The names we last wrote: Grok drops every comment when it saves, and the markers with them. */
 const grokRecord = (grokHome: string): string => join(grokHome, ".hungry-agents-mcp.json");
 
+type GrokConfig = { mcp_servers?: Record<string, { env?: Record<string, unknown> }> };
+
+/** Null for a file that does not parse, which is left as it is. */
+function parseGrok(toml: string): GrokConfig | null {
+  try {
+    return parse(toml);
+  } catch {
+    return null;
+  }
+}
+
 /** Grok's config without the servers we wrote. */
 export function withoutGrokMcp(toml: string, grokHome: string): string {
   const start = toml.indexOf(GROK_BEGIN);
   const end = toml.indexOf(GROK_END);
   const rest =
     start === -1 || end === -1 ? toml : toml.slice(0, start) + toml.slice(end + GROK_END.length).replace(/^\n/, "");
-  let config: { mcp_servers?: Record<string, { env?: Record<string, unknown> }> };
-  try {
-    config = parse(rest);
-  } catch {
-    return rest;
-  }
+  const config = parseGrok(rest);
+  if (!config) return rest;
   const record = grokRecord(grokHome);
   const written = new Set(existsSync(record) ? (JSON.parse(readFileSync(record, "utf8")) as string[]) : []);
   // Only we set the sign-in folder, which finds entries stranded before there was a record.
@@ -145,13 +152,15 @@ export function syncGrokMcp(servers: SharedMcpServers, grokHome: string): void {
   const file = join(grokHome, "config.toml");
   const before = existsSync(file) ? readFileSync(file, "utf8") : "";
   const own = withoutGrokMcp(before, grokHome);
+  // Parsed, since `[mcp_servers."a"]` and `[mcp_servers.a]` are the same table.
+  const theirs = parseGrok(own)?.mcp_servers ?? {};
 
   const tables: string[] = [];
   const written: string[] = [];
   for (const [name, s] of Object.entries(servers)) {
     const key = tomlKey(name);
     // TOML rejects a table defined twice, so leave the user's definition alone.
-    if (own.includes(`[mcp_servers.${key}]`)) continue;
+    if (Object.hasOwn(theirs, name)) continue;
     const lines = [`[mcp_servers.${key}]`];
     if (s.url) {
       lines.push(`url = ${tomlString(s.url)}`);
