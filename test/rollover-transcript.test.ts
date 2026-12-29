@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { exportTranscript } from "../src/session/rotation.js";
+import { exportSession } from "../src/session/rotation.js";
 import { sandbox, withEnv, writeJsonLines } from "./helpers.js";
 
 const SESSION = "0e0e0e0e-1111-4222-8333-444444444444";
@@ -17,7 +17,7 @@ function moving() {
   s.fakeCli("grok", `#!/bin/sh\n: > "${ran}"\nexit 1\n`);
   const lease = { ...s.lease(claude.id), harness_session_id: SESSION };
   const exported = () =>
-    withEnv({ HOME: s.tmp, PATH: s.env["PATH"]! }, () => exportTranscript(s.config, s.paths, lease));
+    withEnv({ HOME: s.tmp, PATH: s.env["PATH"]! }, () => exportSession(s.config, s.paths, lease).transcript);
   return { s, claude, exported, grokRan: () => existsSync(ran) };
 }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { deliverNudgeForSpawn, resolveSpawnTerminalBackend } from "../src/orchestration/terminal-backends/registry.js";
@@ -11,7 +11,7 @@ import {
   rexServerReachable,
   writeRexEnvFile,
 } from "../src/orchestration/terminal-backends/rex-cli.js";
-import { rexBackend, spawnChildInRex } from "../src/orchestration/terminal-backends/rex.js";
+import { nameRexWindow, rexBackend, spawnChildInRex } from "../src/orchestration/terminal-backends/rex.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import type { SpawnRow } from "../src/orchestration/types.js";
 import { runSpawn } from "../src/orchestration/spawn.js";
@@ -158,3 +158,59 @@ test("a Rex child that never reports in is closed, and its environment file remo
   assert.match(calls, /"block","close","block:fake-rex-child"/);
   assert.deepEqual(readdirSync(join(s.paths.stateDir, "rex-env")), []);
 });
+
+test("a session's name goes on its window, unless someone else named it or it is split", async () => {
+  const log = join(tempDir(), "rex-calls.jsonl");
+  for (const [label, blocks, expected] of [
+    ["Window 4be59274", ["block:me"], "Fix login"],
+    ["\u2800\u2800↳ #2 claude (claude:work)", ["block:me"], "\u2800\u2800↳ #2 Fix login"],
+    ["Old name", ["block:me"], "Fix login"],
+    ["My own tab", ["block:me"], null],
+    ["Window 4be59274", ["block:me", "block:other"], null],
+  ] as const) {
+    const windows = [{ window_id: "window:1", label, layers: [{ blocks: blocks.map((block_id) => ({ block_id })) }] }];
+    writeFileSync(log, "");
+    await withEnv({ FAKE_REX_LOG: log, FAKE_REX_WINDOWS_JSON: JSON.stringify(windows) }, () =>
+      nameRexWindow({ ...process.env, ...useFakeRex, REX_BLOCK: "block:me" }, "Fix login", "Old name"),
+    );
+    const renamed = readFileSync(log, "utf8").split("\n").find((line) => line.includes('"rename"'));
+    assert.equal(renamed ? (JSON.parse(renamed) as string[]).at(-1) : null, expected, label);
+  }
+});
+
+for (const [name, inParentsPane, expected] of [
+  ["a running session names its Rex window after itself", false, ["Fix login"]],
+  ["a child in its parent's pane leaves the window alone", true, []],
+] as const) {
+  test(name, async () => {
+    const s = sandbox();
+    const claude = s.account("claude:a");
+    s.save();
+    s.quota(claude.id, { "5h": [0.1, 1], "7d": [0.05, 1] });
+    s.fakeCli("claude", `#!${process.execPath}\nsetTimeout(() => {}, 4500);\n`);
+    const log = join(s.tmp, "rex-calls.jsonl");
+    writeFileSync(log, "");
+    const windows = [{ window_id: "window:1", label: "Window 4be59274", layers: [{ blocks: [{ block_id: "block:me" }] }] }];
+    const vars: Record<string, string> = {
+      ...useFakeRex,
+      REX_BLOCK: "block:me",
+      HUNGRY_AGENTS_SESSION_NAME: "Fix login",
+      FAKE_REX_LOG: log,
+      FAKE_REX_WINDOWS_JSON: JSON.stringify(windows),
+    };
+    if (inParentsPane) {
+      const parent = s.lease(claude.id);
+      s.store.updateLease(parent.lease_id, (l) => {
+        l.rex_block = "block:me";
+      });
+      vars["HUNGRY_AGENTS_PARENT_LEASE_ID"] = parent.lease_id;
+    }
+    const res = spawnSync(process.execPath, [resolve("dist/session.mjs"), "--cli", "claude", "--"], {
+      env: { ...s.env, ...vars },
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const renames = readFileSync(log, "utf8").split("\n").filter((line) => line.includes('"rename"'));
+    assert.deepEqual(renames.map((line) => (JSON.parse(line) as string[]).at(-1)), expected);
+  });
+}

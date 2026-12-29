@@ -1,11 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { loadConfig } from "../config/schema.js";
 import { buildHeadlessArgs, buildInteractiveArgs } from "../harness/argv.js";
+import { namedPrompt } from "../harness/session-name.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { describeCandidates, waitForAccount } from "../scheduler/recovery.js";
 import { buildImportSeedPrompt } from "../session/import-context.js";
 import { routeWorkForTier, runSessionSync } from "../session/routed-launcher.js";
-import { EXIT_QUOTA_ROLLOVER } from "../session/rotation.js";
+import { EXIT_QUOTA_ROLLOVER, exportSession } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { CandidateEvaluation, CapabilityTier, HarnessId, HungryConfig } from "../types.js";
 import { leaseNotFound } from "./errors.js";
@@ -31,6 +32,8 @@ export interface DispatchOptions {
   preferredCli?: HarnessId;
   /** Account to use while it has quota, e.g. the one that owns a resumed session. */
   preferredAccountId?: string | undefined;
+  /** Name of the session this one continues. */
+  sessionName?: string | undefined;
 }
 
 interface DispatchAttempt {
@@ -101,6 +104,15 @@ function listAttempts(
   ];
 }
 
+/** What to ask for and what to call it. A resumed lease keeps its old session's name. */
+function readWork(config: HungryConfig, store: FsStateStore, opts: DispatchOptions) {
+  const given = opts.specFile ? readFileSync(opts.specFile, "utf8") : (opts.prompt ?? "");
+  const resumed = opts.resumeLeaseId ? store.getLease(opts.resumeLeaseId) : null;
+  if (!resumed) return { prompt: given, sessionName: opts.sessionName };
+  const { name } = exportSession(config, store.paths, resumed);
+  return { prompt: given && namedPrompt(name, given), sessionName: name };
+}
+
 export async function runDispatch(
   opts: DispatchOptions,
   paths: HungryPaths = resolveHungryPaths(),
@@ -109,7 +121,7 @@ export async function runDispatch(
   const store = new FsStateStore(paths);
   checkOptions(opts, store);
   const tier = opts.tier ?? config.defaults.default_tier;
-  const prompt = opts.specFile ? readFileSync(opts.specFile, "utf8") : (opts.prompt ?? "");
+  const { prompt, sessionName } = readWork(config, store, opts);
 
   let emitScope = true;
   const { candidate, routing } = await waitForAccount({
@@ -147,6 +159,7 @@ export async function runDispatch(
     importContextFile: opts.importContextFile,
     attachAsChild: opts.attachAsChild,
     maxRollovers: opts.maxRollovers,
+    sessionName,
   });
   return { ok: session.status === 0, attempts: listAttempts(config, store, candidate, session) };
 }

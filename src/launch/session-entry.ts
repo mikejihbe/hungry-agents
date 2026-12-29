@@ -10,7 +10,7 @@ import { withCurrentModel } from "../config/models.js";
 import { routeWorkForTier } from "../session/routed-launcher.js";
 import {
   EXIT_QUOTA_ROLLOVER,
-  exportTranscript,
+  exportSession,
   hasReported,
   heldAccounts,
   isQuotaSpent,
@@ -40,10 +40,14 @@ import {
 } from "../types.js";
 import { trustCodexHooks } from "./codex.js";
 import { prepareSessionLaunchConfig } from "./profile-setup.js";
+import { namedPrompt, nameArgs } from "../harness/session-name.js";
+import { leaseName } from "../orchestration/session-list.js";
+import { nameRexWindow } from "../orchestration/terminal-backends/rex.js";
 import { commandFor, findBinary } from "../harness/find-binary.js";
 
 const WATCH_MS = 1_000;
 const KILL_AFTER_MS = 5_000;
+const NAME_MS = 3_000;
 
 const log = (line: string): void => {
   process.stderr.write(`[hungry-agents] ${line}\n`);
@@ -131,11 +135,12 @@ function openLease(
     grace_remaining: graceCalls,
   });
   const rexBlock = process.env["REX_BLOCK"]?.trim();
-  if (rexBlock) {
-    store.updateLease(lease.lease_id, (l) => {
-      l.rex_block = rexBlock;
-    });
-  }
+  const sessionName = process.env["HUNGRY_AGENTS_SESSION_NAME"];
+  delete sessionEnv["HUNGRY_AGENTS_SESSION_NAME"];
+  store.updateLease(lease.lease_id, (l) => {
+    if (rexBlock) l.rex_block = rexBlock;
+    if (sessionName) l.session_name = sessionName;
+  });
 
   // Only a resume takes over a handoff; a child must leave its parent's alone.
   if (resumedLeaseId) {
@@ -192,8 +197,8 @@ async function moveSession({ config, store, tier, task, lease, graceCalls }: Mov
   const leaseId = lease.lease_id;
   const handoffPath = store.handoffFilePath(leaseId);
   const spent = isQuotaSpent(lease.state);
-  const transcript = exportTranscript(config, paths, lease);
-  const prompt = rotationPrompt(task, handoffPath, transcript, spent);
+  const { transcript, name } = exportSession(config, paths, lease);
+  const prompt = namedPrompt(name, rotationPrompt(task, handoffPath, transcript, spent));
   const left = leaveAccount(store, leaseId) ?? lease;
   log(`Handing off from "${left.account_id}"; moving this session to another account.`);
 
@@ -224,6 +229,11 @@ async function moveSession({ config, store, tier, task, lease, graceCalls }: Mov
 
   const account = config.accounts.find((a) => a.id === candidate.account_id)!;
   moveLease(store, leaseId, candidate, graceCalls);
+  if (name) {
+    store.updateLease(leaseId, (l) => {
+      l.session_name = name;
+    });
+  }
   const dropped = droppedFlags(task, candidate.cli);
   const warning = dropped.length
     ? ` Not enforced on ${candidate.cli}: \`${dropped.join(" ")}\`, from its ${task.cli} launch.`
@@ -236,6 +246,21 @@ async function moveSession({ config, store, tier, task, lease, graceCalls }: Mov
     argv: rotatedArgs(task, candidate.cli, withDroppedFlags(prompt, task, candidate.cli)),
     transcript,
   };
+}
+
+/** Shows the session's name on its terminal window, as it gets one or is renamed. */
+function syncWindowName(store: FsStateStore, leaseId: string): void {
+  const lease = store.getLease(leaseId);
+  if (!lease?.rex_block) return;
+  // A child without a pane of its own runs in its parent's, and must not rename that.
+  const parent = lease.parent_lease_id ? store.getLease(lease.parent_lease_id) : null;
+  if (parent && parent.state !== "EXITED" && parent.rex_block === lease.rex_block) return;
+  const name = leaseName(lease, store.paths);
+  if (!name || name === lease.window_name) return;
+  nameRexWindow(process.env, name, lease.window_name);
+  store.updateLease(leaseId, (l) => {
+    l.window_name = name;
+  });
 }
 
 async function runSession(): Promise<void> {
@@ -295,7 +320,7 @@ async function runSession(): Promise<void> {
       modelSpec,
       lease: store.getLease(leaseId) ?? lease,
       handoffFilePath: handoffPath,
-      userArgv,
+      userArgv: [...userArgv, ...nameArgs(account.cli, store.getLease(leaseId)?.session_name, headless)],
       paths,
       baseEnv: sessionEnv,
     });
@@ -319,7 +344,9 @@ async function runSession(): Promise<void> {
         running.kill("SIGTERM");
         killTimer = setTimeout(() => running.kill("SIGKILL"), KILL_AFTER_MS);
       }, WATCH_MS);
+      const naming = setInterval(() => syncWindowName(store, leaseId), NAME_MS);
       const done = (): void => {
+        clearInterval(naming);
         clearInterval(watch);
         clearTimeout(killTimer);
         child = null;
