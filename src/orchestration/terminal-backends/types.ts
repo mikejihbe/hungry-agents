@@ -7,6 +7,8 @@ export interface TerminalSpawnHandle {
   child_lease_id?: string;
   /** The user's own terminal, which closing the child must leave open. */
   borrowed?: boolean;
+  /** Holds the child's environment until its launcher has read it. */
+  env_file?: string;
   [field: string]: unknown;
 }
 

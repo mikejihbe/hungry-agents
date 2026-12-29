@@ -7,7 +7,7 @@ import { runAgentsTail } from "../orchestration/agents-cli.js";
 import { type AgentsStore, openAgentsStore, withAgentsStore } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import type { SpawnResult } from "../orchestration/spawn.js";
-import { rexBackend } from "../orchestration/terminal-backends/rex.js";
+import { readRexTail } from "../orchestration/terminal-backends/rex.js";
 import { parseHandle } from "../orchestration/terminal-backends/types.js";
 import type { SpawnRow } from "../orchestration/types.js";
 import type { HungryPaths } from "../paths.js";
@@ -16,6 +16,9 @@ import type { HarnessId } from "../types.js";
 import { buildChildIntrospectionBundle } from "./child-introspect.js";
 import { harnessVersion, observe, recordObservation } from "./observations.js";
 import { type ChildIntrospectionBundle, checksAbout, type SmokeCheck } from "./types.js";
+
+const CHILD_TIMEOUT_MS = 180_000;
+const CHILD_POLL_MS = 2_500;
 
 function smokeMarker(harness: HarnessId): string {
   return `SMOKED-${harness}`;
@@ -115,7 +118,7 @@ function readChildOutput(
   rexHandleJson: string | null,
 ): { source: string; text: string } | null {
   if (rexHandleJson) {
-    const text = rexBackend.readTail!(paths, parseHandle(rexHandleJson), 0);
+    const text = readRexTail(parseHandle(rexHandleJson), 0);
     return text ? { source: "rex:capture", text } : null;
   }
   try {
@@ -137,7 +140,7 @@ interface WatchedChild {
 
 /** Polls a child until it has printed the marker and is done, or time runs out. */
 async function watchChild(
-  { paths, harness, childLeaseId, timeoutMs = 180_000, pollMs = 2_500 }: SmokeChild,
+  { paths, harness, childLeaseId, timeoutMs = CHILD_TIMEOUT_MS, pollMs = CHILD_POLL_MS }: SmokeChild,
   store: FsStateStore,
   agents: AgentsStore,
   rexHandleJson: string | null,
@@ -163,7 +166,7 @@ async function watchChild(
 
 /** Whether the child did its task: printed the marker, ended or stayed up as it should, and reported. */
 function checkOutcome(
-  { harness, backend, timeoutMs = 180_000 }: SmokeChild,
+  { harness, backend, timeoutMs = CHILD_TIMEOUT_MS }: SmokeChild,
   { markerFound, hasResult, exited, state, output }: WatchedChild,
 ): SmokeCheck[] {
   const check = matrixCheck(harness, backend);
@@ -313,15 +316,13 @@ export async function validatePostSpawn(
  * effect a child can report: the code is in its system prompt and nowhere else.
  * For the others, a child that reports shows the CLI accepted the flag.
  */
-export function passthroughCase(harness: HarnessId, seed: string, cwd: string): { args: string[]; code?: string } | null {
-  if (harness === "claude") {
-    const code = `P-${seed}`;
-    return { args: ["--append-system-prompt", `Smoke passthrough code: ${code}`], code };
-  }
-  if (harness === "grok") return { args: ["--no-memory"] };
-  if (harness === "agy" || harness === "codex") return { args: ["--add-dir", cwd] };
-  return harness === "opencode" ? { args: ["--auto"] } : null;
-}
+export const PASSTHROUGH: Partial<Record<HarnessId, (seed: string) => { args: string[]; code?: string }>> = {
+  claude: (seed) => ({ args: ["--append-system-prompt", `Smoke passthrough code: P-${seed}`], code: `P-${seed}` }),
+  grok: () => ({ args: ["--no-memory"] }),
+  agy: () => ({ args: ["--add-dir", process.cwd()] }),
+  codex: () => ({ args: ["--add-dir", process.cwd()] }),
+  opencode: () => ({ args: ["--auto"] }),
+};
 
 export function buildPassthroughSpawnPrompt(harness: HarnessId): string {
   const marker = smokeMarker(harness);
@@ -330,7 +331,7 @@ export function buildPassthroughSpawnPrompt(harness: HarnessId): string {
 
 /** An interactive child given its own harness args must still get its prompt, and them. */
 export async function validatePassthrough(
-  { paths, harness, backend, childLeaseId, timeoutMs = 180_000, pollMs = 2_500 }: SmokeChild,
+  { paths, harness, backend, childLeaseId, timeoutMs = CHILD_TIMEOUT_MS, pollMs = CHILD_POLL_MS }: SmokeChild,
   code: string | undefined,
 ): Promise<SmokeCheck> {
   const latest = () => withAgentsStore(paths, (agents) => agents.getLatestResultForChild(childLeaseId)?.body);
@@ -364,7 +365,7 @@ export function buildHandoffSpawnPrompt(harness: HarnessId, scenario: HandoffCas
  * that has reported its result must be left alone.
  */
 export async function validateHandoff(
-  { paths, harness, backend, childLeaseId, timeoutMs = 180_000, pollMs = 2_500 }: SmokeChild,
+  { paths, harness, backend, childLeaseId, timeoutMs = CHILD_TIMEOUT_MS, pollMs = CHILD_POLL_MS }: SmokeChild,
   scenario: HandoffCase,
 ): Promise<SmokeCheck> {
   const store = new FsStateStore(paths);

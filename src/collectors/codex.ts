@@ -1,8 +1,7 @@
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
-import { codexHome, withCodexAppServer } from "../harness/codex-app-server.js";
+import { codexEnv, codexHome } from "../harness/account-home.js";
+import { withCodexAppServer } from "../harness/codex-app-server.js";
 import { findBinary } from "../harness/find-binary.js";
-import { type HungryPaths, toSafeFileSlug } from "../paths.js";
 import type { AccountSpec } from "../types.js";
 import { clampFraction, percentReading, ProbeFailure, runProbe } from "./probe.js";
 import type { CollectorRunResult, DiscoveredWindowMeta } from "./types.js";
@@ -53,16 +52,16 @@ export function codexReadings(
   };
 }
 
-export function collectCodexQuota(account: AccountSpec, paths: HungryPaths): Promise<CollectorRunResult> {
+export function collectCodexQuota(account: AccountSpec): Promise<CollectorRunResult> {
   return runProbe(account, async () => {
     const binary = account.collector_options.binary ?? findBinary("codex");
     if (!binary) throw new ProbeFailure("unreachable", "codex binary not found on PATH");
-    const home = codexHome(account, account.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(account.id)));
+    const home = codexHome(account);
     mkdirSync(home, { recursive: true, mode: 0o700 });
     try {
       const limits = await withCodexAppServer(
         binary,
-        { ...process.env, ...account.env, CODEX_HOME: home },
+        codexEnv(account),
         account.collector_options.timeout_ms ?? 10_000,
         (call) => call<CodexRateLimits>("account/rateLimits/read", null),
       );

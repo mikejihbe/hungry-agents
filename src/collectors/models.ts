@@ -1,13 +1,13 @@
 import { execFile } from "node:child_process";
-import { join } from "node:path";
 import { promisify } from "node:util";
 import { isModelPattern, modelListFile, readModelList } from "../config/models.js";
-import { codexHome, withCodexAppServer } from "../harness/codex-app-server.js";
+import { codexEnv, grokEnv, unsignedEnv } from "../harness/account-home.js";
+import { withCodexAppServer } from "../harness/codex-app-server.js";
 import { findBinary } from "../harness/find-binary.js";
-import { type HungryPaths, toSafeFileSlug } from "../paths.js";
+import type { HungryPaths } from "../paths.js";
 import { atomicWriteJson } from "../state/fs-store.js";
 import { type AccountSpec, HARNESS_BINARY_NAMES, type HarnessId } from "../types.js";
-import { grokAccountEnv, grokProbeArgs } from "./grok.js";
+import { grokProbeArgs } from "./grok.js";
 
 const LIST_TTL_MS = 24 * 60 * 60 * 1000;
 const RETRY_AFTER_FAILURE_MS = 10 * 60 * 1000;
@@ -26,23 +26,21 @@ export function parseModelList(text: string): string[] {
 }
 
 /** Asks the account's CLI which models it can run. */
-export async function listModels(account: AccountSpec, paths: HungryPaths): Promise<string[]> {
+export async function listModels(account: AccountSpec): Promise<string[]> {
   const name = HARNESS_BINARY_NAMES[account.cli];
   const binary = account.collector_options.binary ?? findBinary(name);
   if (!binary) throw new Error(`${name} not found on PATH`);
   if (account.cli === "codex") {
     // No `models` command: its app-server answers instead.
-    const home = codexHome(account, account.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(account.id)));
-    const env = { ...process.env, ...account.env, CODEX_HOME: home };
-    const { data } = await withCodexAppServer(binary, env, LIST_TIMEOUT_MS, (call) =>
+    const { data } = await withCodexAppServer(binary, codexEnv(account), LIST_TIMEOUT_MS, (call) =>
       call<{ data: { id: string }[] }>("model/list", {}),
     );
     if (data.length === 0) throw new Error("no model ids in the answer");
     return data.map((model) => model.id);
   }
   const grok = account.cli === "grok";
-  const listing = promisify(execFile)(binary, ["models", ...(grok ? grokProbeArgs(account, paths) : [])], {
-    env: { ...process.env, ...account.env, ...(grok ? grokAccountEnv(account, paths) : {}) },
+  const listing = promisify(execFile)(binary, ["models", ...(grok ? grokProbeArgs(account) : [])], {
+    env: { ...unsignedEnv(), ...account.env, ...(grok ? grokEnv(account) : {}) },
     timeout: LIST_TIMEOUT_MS,
   });
   listing.child.stdin?.end();
@@ -60,7 +58,8 @@ export async function refreshModelLists(accounts: AccountSpec[], paths: HungryPa
   });
   await Promise.all(
     stale.map(async (account) => {
-      const models = await listModels(account, paths).catch(() => null);
+      // Signed out, offline or no CLI: the last list that could be read stays.
+      const models = await listModels(account).catch(() => null);
       atomicWriteJson(modelListFile(paths, account.id), {
         checked_at_ms: Date.now(),
         ok: models !== null,

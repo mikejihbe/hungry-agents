@@ -4,7 +4,6 @@ import { LISTS_MODELS, listModels } from "../collectors/models.js";
 import { isModelPattern, KNOWN_MODELS, newestModel } from "../config/models.js";
 import { buildHeadlessArgs } from "../harness/argv.js";
 import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
-import type { HungryPaths } from "../paths.js";
 import { buildSessionLaunchEnv, buildSessionNodeArgv } from "../session/routed-launcher.js";
 import { type AccountSpec, CAPABILITY_TIERS } from "../types.js";
 import { checksAbout, errorText, type SmokeCheck } from "./types.js";
@@ -17,13 +16,13 @@ const setModel = (account: AccountSpec, tier: string) =>
   `hungry-agents account model ${account.id} --tier ${tier} --model <id>`;
 
 /** Whether each tier's model is one the account's CLI lists, and whether the CLI lists any we have not seen. */
-export async function modelListChecks(account: AccountSpec, paths: HungryPaths): Promise<SmokeCheck[]> {
+export async function modelListChecks(account: AccountSpec): Promise<SmokeCheck[]> {
   const harness = account.cli;
   if (!LISTS_MODELS.includes(harness)) return [];
   const check = checksAbout(`${account.id}:models`, { harness });
   let ids: string[];
   try {
-    ids = await listModels(account, paths);
+    ids = await listModels(account);
   } catch (err) {
     const hint = `Sign in with \`hungry-agents login ${account.id}\`, or fix parseModelList if the list changed shape.`;
     return [check("list", "fail", errorText(err), { hint })];

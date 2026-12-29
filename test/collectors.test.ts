@@ -36,7 +36,7 @@ describe("quota probes", () => {
     const grok = s.account("grok:a");
     // A CLI to find, so the answer does not depend on grok being installed here.
     grok.collector_options.binary = s.fakeCli("grok", script("process.exit(1);"));
-    assert.equal((await collectGrokQuota(grok, s.paths)).status, "auth_err", "not signed in");
+    assert.equal((await collectGrokQuota(grok)).status, "auth_err", "not signed in");
     writeJson(join(grok.profile_dir!, "grok", "auth.json"), {});
     const serve = (reply: object) =>
       s.fakeCli(
@@ -50,9 +50,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     grok.collector_options.binary = serve({
       result: { config: { creditUsagePercent: 40, currentPeriod: { end: RESET } } },
     });
-    assert.deepEqual(read(await collectGrokQuota(grok, s.paths))["7d"], [0.4, Date.parse(RESET)]);
+    assert.deepEqual(read(await collectGrokQuota(grok))["7d"], [0.4, Date.parse(RESET)]);
     serve({ error: { code: -32601, message: "no such method" } });
-    assert.equal((await collectGrokQuota(grok, s.paths)).status, "unsupported");
+    assert.equal((await collectGrokQuota(grok)).status, "unsupported");
   });
 
   it("claude: refreshes a rejected token and asks again", async () => {

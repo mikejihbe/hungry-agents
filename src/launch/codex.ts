@@ -1,5 +1,5 @@
 /** What Codex CLI needs written into an account's `CODEX_HOME`. */
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { stringify } from "smol-toml";
@@ -65,7 +65,7 @@ export function ensureCodexHooks(home: string, dataDir: string, source: string |
   const record = join(home, ".hungry-agents-user-hooks.json");
   const root = readJson(file);
   const hooks = { ...(root["hooks"] as HookEvents | undefined) };
-  const copied = (existsSync(record) ? readJsonObject(record) : {}) as HookEvents;
+  const copied = (readJsonObject(record)) as HookEvents;
   const theirs = source && source !== home ? userHooks(source) : {};
   for (const event of new Set([...Object.keys(hooks), ...Object.keys(theirs), ...Object.keys(ours)])) {
     const kept = (hooks[event] ?? []).filter(

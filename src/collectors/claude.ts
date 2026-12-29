@@ -1,3 +1,5 @@
+import { unsignedEnv } from "../harness/account-home.js";
+import { VERSION } from "../types.js";
 import { homedir } from "node:os";
 import type { AccountSpec } from "../types.js";
 import { extractClaudeCredentials, readClaudeCredentialStore } from "./claude-credential-store.js";
@@ -15,7 +17,7 @@ interface ClaudeToken {
 }
 
 function resolveClaudeOAuthToken(account: AccountSpec): ClaudeToken {
-  const envToken = account.env["CLAUDE_CODE_OAUTH_TOKEN"] ?? process.env["CLAUDE_CODE_OAUTH_TOKEN"];
+  const envToken = account.env["CLAUDE_CODE_OAUTH_TOKEN"] ?? unsignedEnv()["CLAUDE_CODE_OAUTH_TOKEN"];
   const fromEnv = envToken ? extractClaudeCredentials(envToken) : null;
   if (fromEnv?.token) return { ...fromEnv, source: "env:CLAUDE_CODE_OAUTH_TOKEN", fixed: true };
   const configDir = resolveClaudeConfigDir(account, homedir());
@@ -144,7 +146,7 @@ export function collectClaudeQuota(account: AccountSpec): Promise<CollectorRunRe
           Authorization: `Bearer ${auth.token}`,
           "anthropic-beta": "oauth-2025-04-20",
           Accept: "application/json",
-          "User-Agent": "hungry-agents/0.4.0",
+          "User-Agent": `hungry-agents/${VERSION}`,
         },
         signal: AbortSignal.timeout(account.collector_options.timeout_ms ?? 10000),
       });

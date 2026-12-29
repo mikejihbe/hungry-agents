@@ -12,7 +12,7 @@ export function buildInteractiveArgs(cli: HarnessId, prompt: string, extraArgs: 
 }
 
 /** How each harness is asked to run a prompt and exit, when not with `-p`. */
-const HEADLESS: Partial<Record<HarnessId, string>> = { opencode: "run", codex: "exec" };
+export const HEADLESS: Partial<Record<HarnessId, string>> = { opencode: "run", codex: "exec" };
 
 /** Args that run one prompt and exit; the caller's own flags replace ours. */
 export function buildHeadlessArgs(cli: HarnessId, prompt: string, extraArgs: string[] = []): string[] {

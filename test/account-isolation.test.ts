@@ -1,0 +1,82 @@
+/**
+ * Two accounts of one harness never share a sign-in, even when one starts work
+ * for the other from inside its own session. Add a row for any new place that
+ * runs a harness for an account.
+ */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { probeSingleAccount } from "../src/collectors/index.js";
+import { listModels } from "../src/collectors/models.js";
+import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
+import { prepareSessionLaunchConfig } from "../src/launch/profile-setup.js";
+import { locateProviderSession } from "../src/session/cross-provider-resume.js";
+import type { AccountSpec } from "../src/types.js";
+import { type Sandbox, sandbox, withEnv, writeJson } from "./helpers.js";
+
+const SESSION = "0e0e0e0e-1111-4222-8333-444444444444";
+const SIGN_IN = ["GROK_HOME", "GROK_AUTH_PATH", "XAI_API_KEY", "GROK_OAUTH_TOKEN"] as const;
+
+/** A `grok` that notes the sign-in it was started with. */
+const fakeGrok = (s: Sandbox) => {
+  const log = join(s.tmp, "grok-env");
+  s.fakeCli("grok", `#!/bin/sh\nfor v in ${SIGN_IN.join(" ")}; do eval "echo $v=\\$$v"; done >> "${log}"\necho grok-4.7\n`);
+  return () => readFileSync(log, "utf8");
+};
+
+const launchEnv = (s: Sandbox, account: AccountSpec, baseEnv: NodeJS.ProcessEnv) => {
+  ensureHarnessPluginArtifacts(s.paths);
+  return prepareSessionLaunchConfig({
+    account,
+    modelSpec: account.models.medium!,
+    lease: s.lease(account.id),
+    handoffFilePath: join(s.tmp, "handoff.md"),
+    userArgv: [],
+    paths: s.paths,
+    baseEnv,
+  }).env;
+};
+
+/** Account `b`, seen from a session that is running on account `a`. */
+function fromInsideAnother() {
+  const s = sandbox();
+  const a = s.account("grok:a", { env: { XAI_API_KEY: "key-a", GROK_OAUTH_TOKEN: "token-a" } });
+  const b = s.account("grok:b");
+  const session = launchEnv(s, a, { HOME: s.tmp, PATH: s.env["PATH"] });
+  const inside = Object.fromEntries(Object.entries(session).filter((e): e is [string, string] => e[1] !== undefined));
+  const home = join(b.profile_dir, "grok");
+  const own = `GROK_HOME=${home}\nGROK_AUTH_PATH=${join(home, "auth.json")}\nXAI_API_KEY=\nGROK_OAUTH_TOKEN=\n`;
+  return { s, b, inside, home, own, seen: fakeGrok(s) };
+}
+
+const RUNS_GROK: [string, (t: ReturnType<typeof fromInsideAnother>) => unknown][] = [
+  ["a session", ({ s, b, inside }) => {
+    const env = launchEnv(s, b, inside);
+    s.fakeCli("show", "");
+    return SIGN_IN.map((v) => `${v}=${env[v] ?? ""}\n`).join("");
+  }],
+  ["a model list", async ({ b, seen }) => (await listModels(b), seen())],
+  ["a transcript export", ({ s, seen }) => {
+    // Otherwise a is asked first, rightly as itself.
+    s.config.accounts[0]!.enabled = false;
+    locateProviderSession(s.config, s.paths, SESSION, { cli: "grok" });
+    return seen();
+  }],
+  ["a quota probe", async ({ b, home, seen }) => {
+    writeJson(join(home, "auth.json"), {});
+    b.collector_options.timeout_ms = 500;
+    await probeSingleAccount(b);
+    return seen();
+  }],
+];
+
+describe("separate grok accounts", () => {
+  for (const [what, run] of RUNS_GROK) {
+    it(`${what} for one signs in as itself`, async () => {
+      const t = fromInsideAnother();
+      const got = await withEnv(t.inside, () => run(t));
+      assert.equal(String(got).replace(/grok-4\.7\n/g, ""), t.own);
+    });
+  }
+});

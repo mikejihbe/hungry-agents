@@ -1,10 +1,12 @@
 /** Takes a server added to one harness into the shared list, and says so. */
 import { basename } from "node:path";
 import type { HungryPaths } from "../paths.js";
+import { HARNESS_BINARY_NAMES, HARNESS_IDS } from "../types.js";
 import { parseMcpAdd } from "./add-args.js";
 import { addSharedServer, defaultTags } from "./registry.js";
 
-const HARNESSES = new Set(["claude", "agy", "grok", "opencode", "codex"]);
+// Cursor is not a target; see AGENTS.md.
+const HARNESSES = new Set(HARNESS_IDS.filter((id) => id !== "cursor").map((id) => HARNESS_BINARY_NAMES[id]));
 
 function isMcpAdd(argv: string[]): boolean {
   return argv[0] === "mcp" && argv[1] === "add" && !argv.includes("--help") && !argv.includes("-h");
