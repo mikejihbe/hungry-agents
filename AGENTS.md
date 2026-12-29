@@ -122,6 +122,15 @@ feature intact. These are the habits that had let it grow.
   with other inputs is a row in a table. Keep a test if it can fail when every
   other test passes.
 
+## Formal verification
+
+Changes to quota rollover, hooks, rotation, file locks or paid-overflow
+accounting (`src/scheduler/rollover-*`, `src/scheduler/engine.ts`, `src/hooks/`,
+`src/handoff/`, `src/session/rotation.ts`, `src/launch/session-entry.ts`,
+`src/state/`, `src/overage/`) are checked by
+`.agents/skills/verify-quota-rollover/SKILL.md`. Read and run it when you touch
+those files, and advance its sync commit once the verification matches the code.
+
 Before you finish, reread the diff and delete each part the feature works
 without. Shorter names and denser lines don't count: fewer ideas do. Give the net
 line change in `src` in the PR, and say what the lines buy if it is large.
