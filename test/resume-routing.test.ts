@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { sandbox, writeJsonLines } from "./helpers.js";
@@ -40,6 +40,20 @@ describe("resume-session routing", () => {
       assert.deepEqual(t.launches(), [expected]);
     });
   }
+
+  it("names the claude session it opens after the one it continues", () => {
+    const t = setup({ agy: 0.99, claude: 0.1 });
+    const annotations = join(t.tmp, ".gemini", "antigravity-cli", "annotations");
+    mkdirSync(annotations, { recursive: true });
+    writeFileSync(join(annotations, `${SESSION}.pbtxt`), 'title:"Fix login redirect"');
+    const seen = join(t.tmp, "seen");
+    t.fakeCli("claude", `#!/bin/sh\nprintf '%s|' "$@" > "${seen}"\n`);
+    const res = t.cli("resume-session", SESSION);
+    assert.equal(res.status, 0, res.stderr);
+    const args = readFileSync(seen, "utf8");
+    assert.match(args, /\|Fix login redirect\n\nContinue where the imported session left off\./);
+    assert.match(args, /\|--name\|Fix login redirect\|/);
+  });
 
   it("--dry-run --json reports what it found and starts nothing", () => {
     const t = setup({ agy: 0.1, claude: 0.1 });
