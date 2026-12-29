@@ -24,7 +24,8 @@ export const HOUR = 3_600_000;
 /** A folder that is removed when the test process ends. */
 export function tempDir(): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ha-test-")));
-  process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+  // A background process a test started may still be writing here, so the removal retries.
+  process.on("exit", () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   return dir;
 }
 
