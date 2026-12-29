@@ -79,4 +79,8 @@ export function resolveHungryPaths(
   };
 }
 
+/** What a session's hooks were sent and said, kept as long as its lease. */
+export const hookReceiptFile = (paths: HungryPaths, leaseId: string): string =>
+  join(paths.stateDir, "hook-receipts", `${toSafeFileSlug(leaseId)}.jsonl`);
+
 export const oldShimsDir = (paths: HungryPaths) => join(paths.dataDir, "shims");

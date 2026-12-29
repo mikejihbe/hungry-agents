@@ -19,7 +19,6 @@ import { SMOKE_DRAIN_ENV } from "../scheduler/rollover-engine.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   type AccountSpec,
-  type CapabilityTier,
   HARNESS_BINARY_NAMES,
   HARNESS_IDS,
   type HarnessId,
@@ -232,7 +231,7 @@ async function spawnFor(
   request: { prompt: string; interactive?: boolean; extraArgs?: string[] },
 ) {
   const base = {
-    tier: (options.tier ?? "medium") as CapabilityTier,
+    tier: options.tier ?? "medium",
     cli: harness,
     parent_lease_id: parentLeaseId,
     terminal_backend: backend,

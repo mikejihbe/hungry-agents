@@ -40,7 +40,7 @@ interface SpawnOptions {
   /** Custom block/window label override. */
   label?: string | undefined;
   extraArgs?: string[];
-  /** How long a background child has to report its lease id. */
+  /** How long a background child has to report its lease id. Only tests shorten it. */
   leaseTimeoutMs?: number;
 }
 

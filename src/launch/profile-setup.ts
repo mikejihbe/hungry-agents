@@ -29,7 +29,7 @@ import { agentsDbPath } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import { type HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
-import type { AccountSpec, EffortLevel, HarnessId, LeaseRecord, ModelTierSpec } from "../types.js";
+import type { AccountSpec, HarnessId, LeaseRecord, ModelTierSpec } from "../types.js";
 import { buildAgySessionSettings, ensureAgyProfileIntegration, resolveAgyMcpConfigPath } from "./agy-hooks.js";
 import { CODEX_PROFILE, ensureCodexHooks, ensureCodexRules, writeCodexProfile } from "./codex.js";
 import {
@@ -286,7 +286,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     if (!userPassed(launch, "--no-daemon")) injected.push("--no-daemon");
     // Interactive codex rejects `--effort`, which `resume-session` passes; the profile takes it.
     const at = launch.userArgv.indexOf("--effort");
-    const asked = at === -1 ? undefined : (launch.userArgv.splice(at, 2)[1] as EffortLevel | undefined);
+    const asked = at === -1 ? undefined : launch.userArgv.splice(at, 2)[1];
     const effort = asked ?? modelSpec.effort;
     if (!userPassed(launch, "--profile", "-p")) {
       writeCodexProfile({

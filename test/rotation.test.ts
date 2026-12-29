@@ -12,8 +12,7 @@ function workspace() {
   const s = sandbox();
   /** Sets every window of an account to the same reading. */
   const use = (accountId: string, used: number, resetsInHours: number, now?: number) => {
-    const { windows } = s.config.accounts.find((a) => a.id === accountId)!;
-    s.quota(accountId, Object.fromEntries(windows.map((w) => [w.id, [used, resetsInHours]])), { now });
+    s.quotaAll(accountId, used, resetsInHours, { now });
   };
   for (const id of ["agy:default", "claude:default"]) {
     s.account(id, { collector: "manual" });

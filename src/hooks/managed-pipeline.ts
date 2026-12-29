@@ -1,3 +1,4 @@
+import type { HookHarness } from "./adapters.js";
 import { loadConfig } from "../config/schema.js";
 import { drainAgentsForHook } from "../orchestration/hook-drain.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
@@ -17,7 +18,7 @@ interface ManagedHookPipelineInput {
   config?: HungryConfig;
   store?: FsStateStore;
   paths?: HungryPaths;
-  harness?: string;
+  harness?: HookHarness;
 }
 
 const joinNotes = (...notes: (string | null | undefined)[]): string | undefined =>

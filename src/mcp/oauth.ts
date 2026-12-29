@@ -3,15 +3,15 @@
  * Many proxies read the same token file, so refreshes are serialised: a server
  * that rotates refresh tokens would otherwise sign the losers out.
  */
+import { writeFileAtomic } from "../files.js";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { auth, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import type { OAuthClientInformationMixed, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
-import { replaceFile } from "../state/file-lock.js";
 
 const REFRESH_MARGIN_MS = 60_000;
 const LOCK_STALE_MS = 30_000;
@@ -53,10 +53,7 @@ export class SharedOAuth implements OAuthClientProvider {
   }
 
   private write(change: Partial<Saved>): void {
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ ...this.read(), ...change }), { mode: 0o600 });
-    replaceFile(tmp, this.file);
-    if (process.platform !== "win32") chmodSync(this.file, 0o600);
+    writeFileAtomic(this.file, JSON.stringify({ ...this.read(), ...change }), { mode: 0o600 });
   }
 
   forgetSignIn(): void {

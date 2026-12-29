@@ -1,3 +1,4 @@
+import type { CapabilityTier } from "../types.js";
 import type { CollectorRunResult } from "../collectors/types.js";
 import type { ChildSessionStatus, MessageRow } from "../orchestration/types.js";
 import type { HarnessId } from "../types.js";
@@ -50,7 +51,7 @@ export interface SmokeRunOptions {
   spawnTimeoutMs?: number | undefined;
   spawnPollMs?: number | undefined;
   matrixOutput?: string | undefined;
-  tier?: string | undefined;
+  tier?: CapabilityTier | undefined;
   parentLeaseId?: string | undefined;
   /** Treat warnings as exit failure. */
   strict?: boolean | undefined;

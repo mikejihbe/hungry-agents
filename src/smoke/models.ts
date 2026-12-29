@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { LISTS_MODELS, listModels } from "../collectors/models.js";
+import { listModels, listsModels } from "../collectors/models.js";
 import { isModelPattern, KNOWN_MODELS, newestModel } from "../config/models.js";
 import { buildHeadlessArgs } from "../harness/argv.js";
 import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
@@ -18,7 +18,7 @@ const setModel = (account: AccountSpec, tier: string) =>
 /** Whether each tier's model is one the account's CLI lists, and whether the CLI lists any we have not seen. */
 export async function modelListChecks(account: AccountSpec): Promise<SmokeCheck[]> {
   const harness = account.cli;
-  if (!LISTS_MODELS.includes(harness)) return [];
+  if (!listsModels(harness)) return [];
   const check = checksAbout(`${account.id}:models`, { harness });
   let ids: string[];
   try {

@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, it } from "node:test";
 import { withAgentsStore } from "../src/orchestration/db.js";
-import { sandbox } from "./helpers.js";
+import { sandbox, until } from "./helpers.js";
 
 const SESSION = "6c0e8a52-1111-4222-8333-944455556666";
 
@@ -16,7 +16,7 @@ describe("moving a restricted session to another harness", () => {
     const grok = s.account("grok:b");
     s.save();
     s.quota(claude.id, { "5h": [0.1, 1], "7d": [0.05, 1] });
-    s.quota(grok.id, Object.fromEntries(grok.windows.map((w) => [w.id, [0.5, 100]])));
+    s.quotaAll(grok.id, 0.5, 100);
 
     const before = join(s.tmp, "claude.json");
     const after = join(s.tmp, "grok.json");
@@ -57,7 +57,7 @@ require("node:fs").writeFileSync(${JSON.stringify(after)}, JSON.stringify(proces
     );
     assert.equal(res.status, 0, res.stderr);
 
-    for (let i = 0; i < 150 && !existsSync(after); i++) await delay(200);
+    await until("the session moved", () => existsSync(after));
     assert.ok(existsSync(after), "the session never reached grok");
     await delay(200);
 

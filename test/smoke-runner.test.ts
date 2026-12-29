@@ -8,7 +8,7 @@ import type { SpawnResult } from "../src/orchestration/spawn.js";
 import { validatePostSpawn } from "../src/smoke/post-spawn-validate.js";
 import { runSmoke } from "../src/smoke/runner.js";
 import type { SmokeCheck, SmokeRunOptions } from "../src/smoke/types.js";
-import { mail, sandbox, withEnv } from "./helpers.js";
+import { mail, sandbox, withEnv, smokeParent } from "./helpers.js";
 
 test("runSmoke offline includes all harnesses and pass config when setup", async () => {
   const s = sandbox();
@@ -56,16 +56,12 @@ if (/record a handoff/.test(hook("Stop"))) cli("handoff", "--summary", "step 1 d
 `;
 
 function matrix(script: string) {
-  const s = sandbox();
-  const account = s.account("agy:smoke", { collector: "manual" });
-  s.quota(account.id, Object.fromEntries(account.windows.map((w) => [w.id, [0.1, 3]])));
-  s.save();
-  s.fakeCli("agy", script);
-  const parentLeaseId = s.lease(account.id).lease_id;
-  const vars = { ...s.dirs, HOME: s.tmp, PATH: s.env["PATH"]!, HUNGRY_AGENTS_QUIET: "1", HUNGRY_AGENTS_REX_BIN: "/nonexistent/rex" };
+  const s = smokeParent(script);
+  const { parentLeaseId } = s;
+  const vars = { ...s.vars, HUNGRY_AGENTS_QUIET: "1" };
   const smoke = (options: SmokeRunOptions) =>
     withEnv(vars, () => runSmoke(s.paths, { harnesses: ["agy"], backends: ["hooks_only"], parentLeaseId, ...options }));
-  return { ...s, parentLeaseId, vars, smoke };
+  return { ...s, vars, smoke };
 }
 
 const severities = (checks: SmokeCheck[], prefix: string) =>

@@ -46,6 +46,8 @@ import { nameRexWindow } from "../orchestration/terminal-backends/rex.js";
 import { commandFor, findBinary } from "../harness/find-binary.js";
 
 const WATCH_MS = 1_000;
+/** How long a child that has already reported is left before we look again; each look opens the database. */
+const REPORTED_RECHECK_MS = 10_000;
 const KILL_AFTER_MS = 5_000;
 const NAME_MS = 3_000;
 
@@ -334,12 +336,19 @@ async function runSession(): Promise<void> {
     return new Promise((resolve, reject) => {
       let stopped = false;
       let killTimer: NodeJS.Timeout | undefined;
+      let recheckAt = 0;
       const watch = setInterval(() => {
         const current = store.getLease(leaseId);
         if (stopped || !current || !isRotationDue(current, Date.now(), handoffPath)) return;
         // A headless run ends by itself when its turn does; only unstick it.
         if (headless && current.turn_ended_at_ms) return;
-        if (!current.move_requested && hasReported(paths, leaseId)) return;
+        if (!current.move_requested) {
+          if (Date.now() < recheckAt) return;
+          if (hasReported(paths, leaseId)) {
+            recheckAt = Date.now() + REPORTED_RECHECK_MS;
+            return;
+          }
+        }
         stopped = true;
         running.kill("SIGTERM");
         killTimer = setTimeout(() => running.kill("SIGKILL"), KILL_AFTER_MS);

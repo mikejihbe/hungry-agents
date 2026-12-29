@@ -121,7 +121,7 @@
   },
   "src/mcp/inspect.ts": {
     "complexity": {
-      "count": 2
+      "count": 1
     }
   },
   "src/mcp/registry.ts": {

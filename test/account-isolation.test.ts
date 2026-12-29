@@ -65,6 +65,12 @@ const RUNS_GROK: [string, (t: ReturnType<typeof fromInsideAnother>) => unknown][
     locateProviderSession(s.config, s.paths, SESSION, { cli: "grok" });
     return seen();
   }],
+  ["a sign-in", ({ s, seen }) => {
+    s.save();
+    const res = s.cli("login", "grok:b", "--no-install");
+    assert.equal(res.status, 0, res.stderr);
+    return seen();
+  }],
   ["a quota probe", async ({ b, home, seen }) => {
     writeJson(join(home, "auth.json"), {});
     b.collector_options.timeout_ms = 5_000;

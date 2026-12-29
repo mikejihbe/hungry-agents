@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { writeFileAtomic } from "../files.js";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { expandTilde, type HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
 import { replaceOldDefaultModels } from "./mutate.js";
@@ -18,7 +19,6 @@ import {
   type ProjectOriginSpec,
   type WindowSpec,
 } from "../types.js";
-import { replaceFile } from "../state/file-lock.js";
 
 class ConfigValidationError extends Error {
   override name = "ConfigValidationError";
@@ -369,12 +369,9 @@ export function saveConfig(
   paths: HungryPaths = resolveHungryPaths(),
 ): void {
   const validated = validateConfigObject(withoutUndefined(config), paths);
-  mkdirSync(dirname(paths.configFile), { recursive: true });
   const header =
     "# hungry-agents configuration (managed via CLI: `hungry-agents login`, `hungry-agents config`, `hungry-agents account`)";
-  const tmpPath = `${paths.configFile}.${process.pid}.tmp`;
-  writeFileSync(tmpPath, `${header}\n${stringifyToml({ model_patterns: true, ...withoutUndefined(validated) })}\n`, "utf8");
-  replaceFile(tmpPath, paths.configFile);
+  writeFileAtomic(paths.configFile, `${header}\n${stringifyToml({ model_patterns: true, ...withoutUndefined(validated) })}\n`);
 }
 
 export function writeEmptyConfigIfMissing(

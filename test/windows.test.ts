@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { commandFor } from "../src/harness/find-binary.js";
 import { supervisorSocketPath } from "../src/orchestration/supervisor.js";
-import { replaceFile } from "../src/state/file-lock.js";
+import { replaceFile } from "../src/files.js";
 import { sandbox, tempDir } from "./helpers.js";
 
 test("a .cmd script npm wrote is run as what it points at, with every argument whole", () => {

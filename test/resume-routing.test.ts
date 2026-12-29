@@ -11,8 +11,8 @@ const SESSION = "b0361f4e-53b4-4222-bce4-d5a18fc4323c";
 function setup(used: { agy: number; claude: number }) {
   const s = sandbox();
   for (const cli of ["agy", "claude"] as const) {
-    const { id, windows } = s.account(`${cli}:default`, { collector: "manual" });
-    s.quota(id, Object.fromEntries(windows.map((w) => [w.id, [used[cli], 1]])));
+    const { id } = s.account(`${cli}:default`, { collector: "manual" });
+    s.quotaAll(id, used[cli], 1);
   }
   s.save();
   const logs = join(s.tmp, ".gemini", "antigravity-cli", "brain", SESSION, ".system_generated", "logs");

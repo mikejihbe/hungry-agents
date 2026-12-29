@@ -3,11 +3,11 @@
  * harness at launch. Each harness takes them differently: claude a launch flag,
  * opencode an env var, grok and agy only their own config files.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { writeFileAtomic } from "../files.js";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { parse, stringify } from "smol-toml";
 import type { HungryPaths } from "../paths.js";
-import { replaceFile } from "../state/file-lock.js";
 
 export interface SharedMcpServer {
   url?: string;
@@ -28,13 +28,7 @@ export function sharedMcpPath(paths: HungryPaths): string {
 
 /** Headers and env often hold tokens, so these files are readable by the owner only. */
 export function writePrivate(path: string, text: string): void {
-  // Renaming onto a symlink would replace the link, not the file the user keeps behind it.
-  const file = existsSync(path) ? realpathSync(path) : path;
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
-  replaceFile(tmp, file);
-  if (process.platform !== "win32") chmodSync(file, 0o600);
+  writeFileAtomic(path, text, { mode: 0o600 });
 }
 
 /** A JSON file we add to: empty when missing or blank, an error when we would lose what is in it. */

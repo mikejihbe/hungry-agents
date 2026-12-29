@@ -1,20 +1,14 @@
+import { writeFileAtomic } from "../files.js";
 import { randomUUID } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
-import { dirname, join } from "node:path";
-import { type HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
+import { join } from "node:path";
+import { type HungryPaths, resolveHungryPaths, toSafeFileSlug, hookReceiptFile } from "../paths.js";
 import {
   computeRateLimitCooldownMs,
   DEFAULT_RATE_LIMIT_BACKOFF_MS,
 } from "./rate-limit.js";
-import { replaceFile, underLock } from "./file-lock.js";
+import { underLock } from "./file-lock.js";
 import type {
     AccountQuotaFile,
     AccountRateLimitState,
@@ -40,10 +34,7 @@ export function isProcessAlive(pid: number): boolean {
 }
 
 export function atomicWriteJson(targetPath: string, data: unknown): void {
-  mkdirSync(dirname(targetPath), { recursive: true });
-  const tmpPath = `${targetPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-  writeFileSync(tmpPath, JSON.stringify(data, null, 2) + "\n", "utf8");
-  replaceFile(tmpPath, targetPath);
+  writeFileAtomic(targetPath, JSON.stringify(data, null, 2) + "\n");
 }
 
 function safeReadJson<T>(filePath: string): T | null {
@@ -401,6 +392,7 @@ export class FsStateStore {
         nowMs - lease.ended_at_ms > LEASE_RETENTION_MS
       ) {
         rmSync(this.leaseFilePath(lease.lease_id), { force: true });
+        rmSync(hookReceiptFile(this.paths, lease.lease_id), { force: true });
       }
     }
     return reaped;
