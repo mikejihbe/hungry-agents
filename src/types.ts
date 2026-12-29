@@ -225,6 +225,10 @@ export interface LeaseRecord {
   notified_state?: LeaseState;
   /** The harness's own session id, so a resumed session can find its old parent. */
   harness_session_id?: string;
+  /** Name carried over from before a move, so the new session keeps it. */
+  session_name?: string;
+  /** The name last shown on the session's terminal window. */
+  window_name?: string;
   /** Rex block the session was started in, to say which window it is. */
   rex_block?: string;
   /** When the harness last finished a turn; cleared by any later hook. */

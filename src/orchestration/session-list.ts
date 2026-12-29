@@ -1,19 +1,21 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { HungryPaths } from "../paths.js";
 import { FsStateStore, isProcessAlive } from "../state/fs-store.js";
 import type { LeaseRecord } from "../types.js";
 import { openAgentsStore } from "./db.js";
-import { parseJsonLines } from "../jsonl.js";
+import { preferredName } from "../harness/session-name.js";
 import { resolveRootLeaseId } from "./root-lease.js";
+import { readClaudeSessionTitle } from "../session/cross-provider-resume.js";
 import { buildChildStatus } from "./status.js";
 import {
   execRex,
   resolveRexBinary,
   rexServerTarget,
 } from "./terminal-backends/rex-cli.js";
+import { UNNAMED_REX_WINDOW } from "./terminal-backends/rex.js";
 
 export interface SessionNode {
   lease_id: string;
@@ -32,7 +34,6 @@ export interface SessionNode {
   children: SessionNode[];
 }
 
-/** The name claude shows for a session: the user's, else the generated one. */
 function claudeSessionTitle(sessionId: string, paths: HungryPaths): string | null {
   const profiles = existsSync(paths.profilesDir) ? readdirSync(paths.profilesDir) : [];
   const roots = [join(homedir(), ".claude"), ...profiles.map((name) => join(paths.profilesDir, name))];
@@ -40,10 +41,13 @@ function claudeSessionTitle(sessionId: string, paths: HungryPaths): string | nul
     .map((root) => join(root, "projects"))
     .flatMap((dir) => (existsSync(dir) ? readdirSync(dir).map((name) => join(dir, name, `${sessionId}.jsonl`)) : []))
     .find((path) => existsSync(path));
-  if (!file) return null;
-  const titleLines = readFileSync(file, "utf8").split("\n").filter((line) => line.includes('-title"'));
-  const titles = parseJsonLines(titleLines.join("\n")) as { aiTitle?: string; customTitle?: string }[];
-  return titles.findLast((t) => t.customTitle)?.customTitle ?? titles.findLast((t) => t.aiTitle)?.aiTitle ?? null;
+  return file ? readClaudeSessionTitle(file) : null;
+}
+
+/** What a session is called now, without asking its harness to export it. */
+export function leaseName(lease: LeaseRecord, paths: HungryPaths): string | null {
+  const shown = lease.harness_session_id ? claudeSessionTitle(lease.harness_session_id, paths) : null;
+  return preferredName(lease.cli, shown, lease.session_name);
 }
 
 function ps(args: string[]): string {
@@ -103,7 +107,7 @@ function rexLocations(env: NodeJS.ProcessEnv = process.env): Map<string, string>
       (json(["window", "ls", "-s", session.session_id]) as { windows?: RexWindow[] } | null)?.windows ?? [];
     windows.forEach((window, index) => {
       // Unnamed windows get a meaningless id-based label.
-      const name = /^Window [0-9a-f]{8}$/.test(window.label)
+      const name = UNNAMED_REX_WINDOW.test(window.label)
         ? ""
         : ` "${String(window.label).replace(/^[\s\u2800]+/, "")}"`;
       for (const layer of window.layers ?? []) {
@@ -164,9 +168,7 @@ export function buildSessionTree(
         warning:
           health && health.suspicion !== "ok" ? health.suspicion_detail : null,
         unread: health?.unread_to_child ?? 0,
-        title: lease.harness_session_id
-          ? claudeSessionTitle(lease.harness_session_id, paths)
-          : null,
+        title: leaseName(lease, paths),
         where,
         directory: lease.worktree_path,
         started_at_ms: lease.started_at_ms,

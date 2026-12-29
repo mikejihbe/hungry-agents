@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { buildHeadlessArgs, buildInteractiveArgs } from "../harness/argv.js";
+import { preferredName } from "../harness/session-name.js";
 import { withAgentsStore } from "../orchestration/db.js";
 import type { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
@@ -249,26 +250,26 @@ export function rotationPrompt(
   return parts.join("\n\n");
 }
 
-/** Best effort: the old harness's transcript, as a file the next one can read. */
-export function exportTranscript(
+/** Best effort: the old harness's transcript, as a file the next one can read, and its name. */
+export function exportSession(
   config: HungryConfig,
   paths: HungryPaths,
   lease: LeaseRecord,
-): string | null {
-  if (!lease.harness_session_id) return null;
+): { transcript: string | null; name: string | undefined } {
+  let transcript: string | null = null;
+  let shown: string | null = null;
   try {
-    const located = locateProviderSession(config, paths, lease.harness_session_id, {
-      cli: lease.cli,
-    });
-    if (!located) return null;
-    return writeImportedSessionHandoff(
-      paths,
-      lease.harness_session_id,
-      buildImportedSessionMarkdown(located),
-    );
+    const located = lease.harness_session_id
+      ? locateProviderSession(config, paths, lease.harness_session_id, { cli: lease.cli })
+      : null;
+    if (located) {
+      shown = located.title;
+      transcript = writeImportedSessionHandoff(paths, located.sessionId, buildImportedSessionMarkdown(located));
+    }
   } catch {
-    return null;
+    // The handoff file still carries the task on.
   }
+  return { transcript, name: preferredName(lease.cli, shown, lease.session_name) ?? undefined };
 }
 
 /**

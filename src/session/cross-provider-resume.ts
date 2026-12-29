@@ -204,12 +204,19 @@ const locateClaude: Locate = (sessionId, accounts, paths) => {
       accountId: owner?.id ?? null,
       worktreePath: readClaudeSessionCwd(jsonl) ?? decodeClaudeProjectsPath(jsonl),
       ...readClaudeSessionModel(jsonl),
-      title: null,
+      title: readClaudeSessionTitle(jsonl),
       transcriptMarkdown,
     };
   }
   return null;
 };
+
+/** The name claude shows for a session: the user's, else the generated one. */
+export function readClaudeSessionTitle(jsonlPath: string): string | null {
+  const titleLines = readFileSync(jsonlPath, "utf8").split("\n").filter((line) => line.includes('-title"'));
+  const titles = parseJsonLines(titleLines.join("\n")) as { aiTitle?: string; customTitle?: string }[];
+  return titles.findLast((t) => t.customTitle)?.customTitle ?? titles.findLast((t) => t.aiTitle)?.aiTitle ?? null;
+}
 
 /**
  * The directory a claude session last ran in, as recorded in its transcript.
