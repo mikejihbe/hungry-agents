@@ -85,7 +85,7 @@ export function selectAccount(
     role: modelSpec.role,
     tier,
     model_spec: withCurrentModel(account, modelSpec, store.paths),
-    active_leases: store.getActiveLeases(account.id).length,
+    active_leases: ctx.activeLeaseCount(account.id),
     max_concurrency: account.max_concurrency ?? null,
     warm_cache_tokens: 0,
     cache_stickiness_bonus: 0,
@@ -100,7 +100,7 @@ export function selectAccount(
     const conflict = scopeConflict(account, scope, defaults, taggedAccountsExist);
     if (conflict) return candidate(account, modelSpec, { disqualify_reason: conflict });
 
-    const activeLeases = store.getActiveLeases(account.id).length;
+    const activeLeases = ctx.activeLeaseCount(account.id);
     const limit = account.max_concurrency;
     const windows =
       account.windows.length > 0
@@ -157,7 +157,7 @@ export function selectAccount(
   const evaluatePaid = (account: AccountSpec, modelSpec: ModelTierSpec): CandidateEvaluation | null => {
     const cap = accountMaxOverageUsd(account);
     if (cap === null || scopeConflict(account, scope, defaults, taggedAccountsExist)) return null;
-    const activeLeases = store.getActiveLeases(account.id).length;
+    const activeLeases = ctx.activeLeaseCount(account.id);
     if (account.max_concurrency !== undefined && activeLeases >= account.max_concurrency) return null;
     const spent = loadOverageLedger(store.paths, account.id, nowMs).attributed_usd;
     if (spent >= cap) return null;

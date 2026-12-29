@@ -12,7 +12,7 @@ import {
 import { detectOpenCodeEndpoint, stripTrailingV1 } from "../../config/opencode-endpoint.js";
 import { saveConfig } from "../../config/schema.js";
 import { type HungryPaths, toSafeFileSlug } from "../../paths.js";
-import { codexHome } from "../../harness/codex-app-server.js";
+import { claudeConfigDir, codexHome, unsignedEnv } from "../../harness/account-home.js";
 import { type CursorIsolationPlan, ensureCursorIsolatedHome, planCursorIsolation } from "../../launch/cursor-isolation.js";
 import { ensureGrokProfileHooks, ensureOpenCodeProviderConfig } from "../../launch/profile-setup.js";
 import { commandFor, findBinary } from "../../harness/find-binary.js";
@@ -186,11 +186,11 @@ async function signIn(
   }
 
   const isClaude = cli === "claude";
-  const env: NodeJS.ProcessEnv = { ...process.env, ...account.env };
-  if (isClaude) env["CLAUDE_CONFIG_DIR"] = account.env["CLAUDE_CONFIG_DIR"] ?? profileDir;
+  const env: NodeJS.ProcessEnv = { ...unsignedEnv(), ...account.env };
+  if (isClaude) env["CLAUDE_CONFIG_DIR"] = claudeConfigDir(account);
   // Not saved on the account: a `CODEX_HOME` there means the user fills that folder.
   if (cli === "codex") {
-    env["CODEX_HOME"] = codexHome(account, profileDir);
+    env["CODEX_HOME"] = codexHome(account);
     mkdirSync(env["CODEX_HOME"], { recursive: true, mode: 0o700 });
   }
   // `claude login` would open a chat with "login" as its prompt.
@@ -241,7 +241,7 @@ async function login(invocation: Invocation<typeof LOGIN_OPTIONS>): Promise<void
   const account = draftAccount(invocation as unknown as Invocation, values, target);
   if (account.cli === "opencode") adoptOpenCodeEndpoint(account, values);
 
-  const profileDir = account.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(account.id));
+  const profileDir = account.profile_dir;
   const isolation = isolateProfile(account, profileDir, paths, target.name);
   const signedIn = !values["register-only"] && account.cli !== "opencode";
   if (signedIn) await signIn(account, profileDir, isolation);

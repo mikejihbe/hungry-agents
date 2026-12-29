@@ -1,3 +1,4 @@
+import { VERSION } from "../types.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,7 +79,6 @@ export function harnessArtifactPaths(paths: HungryPaths) {
   return {
     claudePluginDir: join(paths.pluginsDir, "claude-plugin"),
     grokCompatConfigDir: join(paths.pluginsDir, "grok-compat"),
-    agySettingsFile: join(paths.pluginsDir, "agy", "session-settings.json"),
     opencodePluginStub: join(paths.pluginsDir, "opencode", "hungry-agents.js"),
   };
 }
@@ -91,7 +91,7 @@ export function ensureHarnessPluginArtifacts(
   const artifacts = harnessArtifactPaths(paths);
   writeJsonFile(join(artifacts.claudePluginDir, ".claude-plugin", "plugin.json"), {
     name: "hungry-agents",
-    version: "0.4.0",
+    version: VERSION,
     description: "Quota-paced 85% drain warning, 90% rollover, and budget MCP tools",
   });
   // Stays running while the session is idle, so a child's result can start a turn.
@@ -112,7 +112,6 @@ export function ensureHarnessPluginArtifacts(
   });
 
   // agy hooks live in ~/.gemini/config/hooks.json (see agy-hooks.ts), not here.
-  writeJsonFile(artifacts.agySettingsFile, {});
 
   // OpenCode ignores `.mjs` files in its plugins folder.
   mkdirSync(dirname(artifacts.opencodePluginStub), { recursive: true });

@@ -3,7 +3,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { stripTrailingV1 } from "../config/opencode-endpoint.js";
 import { loadConfig } from "../config/schema.js";
-import { codexHome } from "../harness/codex-app-server.js";
+import {
+  claudeConfigDir,
+  codexHome,
+  grokEnv,
+  opencodeConfigDir,
+  SIGN_IN_VARS,
+  signInVars,
+  unsignedEnv,
+} from "../harness/account-home.js";
 import { permissionBypassFlag } from "../harness/permissions.js";
 import { buildHungryAgentsSessionPreamble } from "../hooks/session-preamble.js";
 import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
@@ -19,7 +27,7 @@ import {
 } from "../mcp/shared.js";
 import { agentsDbPath } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
-import { type HungryPaths, toSafeFileSlug } from "../paths.js";
+import { type HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { AccountSpec, EffortLevel, HarnessId, LeaseRecord, ModelTierSpec } from "../types.js";
 import { buildAgySessionSettings, ensureAgyProfileIntegration, resolveAgyMcpConfigPath } from "./agy-hooks.js";
@@ -201,7 +209,7 @@ function permissionFlag(account: AccountSpec, paths: HungryPaths, baseEnv: NodeJ
 const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
   claude(launch) {
     const { account, modelSpec, env, injected, sharedMcp } = launch;
-    const configDir = account.env["CLAUDE_CONFIG_DIR"] ?? launch.profileDir;
+    const configDir = claudeConfigDir(account);
     env["CLAUDE_CONFIG_DIR"] = configDir;
     const source = userConfigSource(launch, "CLAUDE_CONFIG_DIR", ".claude");
     if (source) {
@@ -239,9 +247,8 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
   // fallback for anyone still running a 1.x binary.
   grok(launch) {
     const { account, modelSpec, env, injected, paths } = launch;
-    const grokHome = account.env["GROK_HOME"] ?? join(launch.profileDir, "grok");
-    env["GROK_HOME"] = grokHome;
-    env["GROK_AUTH_PATH"] = account.env["GROK_AUTH_PATH"] ?? join(grokHome, "auth.json");
+    const { GROK_HOME: grokHome, GROK_AUTH_PATH } = grokEnv(account);
+    Object.assign(env, { GROK_HOME: grokHome, GROK_AUTH_PATH });
     env["CLAUDE_CONFIG_DIR"] = account.env["CLAUDE_CONFIG_DIR"] ?? harnessArtifactPaths(paths).grokCompatConfigDir;
     mkdirSync(grokHome, { recursive: true, mode: 0o700 });
     // Written first, so a file of this name in the user's hooks is never linked over it and written through.
@@ -268,7 +275,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
 
   codex(launch) {
     const { account, modelSpec, env, injected, paths } = launch;
-    const home = codexHome(account, launch.profileDir);
+    const home = codexHome(account);
     env["CODEX_HOME"] = home;
     mkdirSync(home, { recursive: true, mode: 0o700 });
     const source = userConfigSource(launch, "CODEX_HOME", ".codex");
@@ -345,7 +352,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
 
   opencode(launch) {
     const { account, modelSpec, env, sharedMcp } = launch;
-    const configDir = account.env["OPENCODE_CONFIG_DIR"] ?? launch.profileDir;
+    const configDir = opencodeConfigDir(account);
     env["OPENCODE_CONFIG_DIR"] = configDir;
     ensureOpenCodeProviderConfig(configDir, account, modelSpec);
     const pluginsDir = join(configDir, "plugins");
@@ -377,7 +384,7 @@ export function prepareSessionLaunchConfig(params: {
   baseEnv?: NodeJS.ProcessEnv;
 }): { env: NodeJS.ProcessEnv; finalArgv: string[] } {
   const { account, modelSpec, lease, paths, baseEnv = process.env } = params;
-  const profileDir = account.profile_dir ?? join(paths.profilesDir, toSafeFileSlug(account.id));
+  const profileDir = account.profile_dir;
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
     try {
@@ -388,8 +395,9 @@ export function prepareSessionLaunchConfig(params: {
   }
 
   const env: NodeJS.ProcessEnv = {
-    ...baseEnv,
+    ...unsignedEnv(baseEnv),
     ...account.env,
+    [SIGN_IN_VARS]: signInVars(account),
     HUNGRY_AGENTS_LEASE_ID: lease.lease_id,
     HUNGRY_AGENTS_ACCOUNT_ID: account.id,
     HUNGRY_AGENTS_TIER: lease.tier,

@@ -1,3 +1,4 @@
+import { unsignedEnv } from "../harness/account-home.js";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -155,7 +156,7 @@ async function answer(registry: PtyRegistry, req: SupervisorRequest): Promise<un
     case "ping":
       return true;
     case "spawn_pty":
-      return registry.spawn({ ...req, env: { ...process.env, ...req.env } });
+      return registry.spawn({ ...req, env: { ...unsignedEnv(), ...req.env } });
     case "nudge":
       return registry.nudge(req.child_lease_id, req.body, req.submit);
     default:

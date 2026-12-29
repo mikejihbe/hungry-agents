@@ -12,6 +12,15 @@ import {
 } from "./rex-cli.js";
 import type { TerminalBackend, TerminalSpawnHandle } from "./types.js";
 
+/** The last `lines` of what the child's block shows, all of it for 0. */
+export function readRexTail(handle: TerminalSpawnHandle, lines: number): string | null {
+  if (!handle.block_id) return null;
+  const res = execRex([...rexServerTarget(process.env), "capture", "-b", handle.block_id, "--trim"]);
+  if (res.status !== 0 || !res.stdout.trim()) return null;
+  const text = res.stdout.trimEnd();
+  return lines > 0 ? text.split("\n").slice(-lines).join("\n") : text;
+}
+
 export const rexBackend: TerminalBackend = {
   id: "rex",
   label: "Rex terminal multiplexer",
@@ -27,13 +36,7 @@ export const rexBackend: TerminalBackend = {
     }
     return { delivered: true, detail: input.submit ? "rex send + send-key enter" : "rex send" };
   },
-  readTail(_paths, handle, lines) {
-    if (!handle.block_id) return null;
-    const res = execRex([...rexServerTarget(process.env), "capture", "-b", handle.block_id, "--trim"]);
-    if (res.status !== 0 || !res.stdout.trim()) return null;
-    const text = res.stdout.trimEnd();
-    return lines > 0 ? text.split("\n").slice(-lines).join("\n") : text;
-  },
+  readTail: (_paths, handle, lines) => readRexTail(handle, lines),
 };
 
 function envFlag(raw: string | undefined): boolean | undefined {
@@ -131,7 +134,7 @@ export function spawnChildInRex(
 }
 
 /** What Rex saw happen to a block's command, then whatever it printed. */
-function rexPostMortem(paths: HungryPaths, handle: TerminalSpawnHandle, blockId: string): string {
+function rexPostMortem(handle: TerminalSpawnHandle, blockId: string): string {
   const res = execRex([...rexServerTarget(process.env), "block", "call", "process", "-b", blockId]);
   let exit = "";
   try {
@@ -140,7 +143,7 @@ function rexPostMortem(paths: HungryPaths, handle: TerminalSpawnHandle, blockId:
   } catch {
     // Not every Rex answers this; the screen may still say.
   }
-  const screen = rexBackend.readTail!(paths, handle, 10) ?? "";
+  const screen = readRexTail(handle, 10) ?? "";
   return [exit, screen].filter(Boolean).join("\n");
 }
 
@@ -148,10 +151,10 @@ function rexPostMortem(paths: HungryPaths, handle: TerminalSpawnHandle, blockId:
  * Closes the block of a child that never reported in, and removes the
  * environment file it may not have read. Returns what could be learned first.
  */
-export function abandonRexChild(paths: HungryPaths, handle: TerminalSpawnHandle): string {
-  if (typeof handle["env_file"] === "string") rmSync(handle["env_file"], { force: true });
+export function abandonRexChild(handle: TerminalSpawnHandle): string {
+  if (handle.env_file) rmSync(handle.env_file, { force: true });
   if (!handle.block_id) return "";
-  const found = rexPostMortem(paths, handle, handle.block_id);
+  const found = rexPostMortem(handle, handle.block_id);
   const closed = execRex([...rexServerTarget(process.env), "block", "close", handle.block_id]);
   const window = closed.status === 0 ? "" : `Could not close Rex block ${handle.block_id}: ${closed.stderr.trim()}`;
   return [found, window].filter(Boolean).join("\n");

@@ -32,14 +32,18 @@ export interface SessionNode {
   children: SessionNode[];
 }
 
-/** The name claude shows for a session: the user's, else the generated one. */
-function claudeSessionTitle(sessionId: string, paths: HungryPaths): string | null {
+/** Every folder claude keeps transcripts in, the user's own and each profile's. */
+function claudeProjectDirs(paths: HungryPaths): string[] {
   const profiles = existsSync(paths.profilesDir) ? readdirSync(paths.profilesDir) : [];
   const roots = [join(homedir(), ".claude"), ...profiles.map((name) => join(paths.profilesDir, name))];
-  const file = roots
+  return roots
     .map((root) => join(root, "projects"))
-    .flatMap((dir) => (existsSync(dir) ? readdirSync(dir).map((name) => join(dir, name, `${sessionId}.jsonl`)) : []))
-    .find((path) => existsSync(path));
+    .flatMap((dir) => (existsSync(dir) ? readdirSync(dir).map((name) => join(dir, name)) : []));
+}
+
+/** The name claude shows for a session: the user's, else the generated one. */
+function claudeSessionTitle(sessionId: string, projectDirs: string[]): string | null {
+  const file = projectDirs.map((dir) => join(dir, `${sessionId}.jsonl`)).find((path) => existsSync(path));
   if (!file) return null;
   const titleLines = readFileSync(file, "utf8").split("\n").filter((line) => line.includes('-title"'));
   const titles = parseJsonLines(titleLines.join("\n")) as { aiTitle?: string; customTitle?: string }[];
@@ -131,6 +135,7 @@ export function buildSessionTree(
   const agents = openAgentsStore(paths);
   try {
     let locations: Map<string, string> | null = null;
+    let projectDirs: string[] | null = null;
     const hasRex = resolveRexBinary(env) !== null;
     const toNode = (lease: LeaseRecord): SessionNode => {
       const running = lease.state !== "EXITED" && isProcessAlive(lease.pid);
@@ -164,9 +169,10 @@ export function buildSessionTree(
         warning:
           health && health.suspicion !== "ok" ? health.suspicion_detail : null,
         unread: health?.unread_to_child ?? 0,
-        title: lease.harness_session_id
-          ? claudeSessionTitle(lease.harness_session_id, paths)
-          : null,
+        title:
+          lease.cli === "claude" && lease.harness_session_id
+            ? claudeSessionTitle(lease.harness_session_id, (projectDirs ??= claudeProjectDirs(paths)))
+            : null,
         where,
         directory: lease.worktree_path,
         started_at_ms: lease.started_at_ms,

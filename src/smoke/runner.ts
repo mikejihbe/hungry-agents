@@ -32,12 +32,20 @@ import {
   buildMatrixSpawnPrompt,
   buildPassthroughSpawnPrompt,
   HANDOFF_CASES,
-  passthroughCase,
+  PASSTHROUGH,
   validateHandoff,
   validatePassthrough,
   validatePostSpawn,
 } from "./post-spawn-validate.js";
-import { checksAbout, errorText, type ChildIntrospectionBundle, type SmokeCheck, type SmokeReport, type SmokeRunOptions } from "./types.js";
+import {
+  checksAbout,
+  errorText,
+  withEnv,
+  type ChildIntrospectionBundle,
+  type SmokeCheck,
+  type SmokeReport,
+  type SmokeRunOptions,
+} from "./types.js";
 
 const globalCheck = checksAbout("global");
 
@@ -120,14 +128,12 @@ async function harnessChecks(harness: HarnessId, config: HungryConfig, paths: Hu
       ];
     }
     case "agy": {
-      const settings = artifacts.agySettingsFile;
       // Read-only: a session launch installs these; a smoke check must not.
       const hooks = resolveAgyHooksJsonPath();
       const mcp = resolveAgyMcpConfigPath();
       const servers = readJsonObject(mcp)["mcpServers"] as Record<string, unknown> | undefined;
       return [
         account,
-        check("artifacts:session_settings", existsSync(settings) ? "pass" : "warn", settings),
         check("profile:hooks_json", Boolean(readJsonObject(hooks)[HUNGRY_AGY_HOOK_SET_ID]), hooks, {
           hint: "Run `hungry-agents open --cli agy` once to refresh profile hooks.",
         }),
@@ -209,19 +215,6 @@ function backendChecks(paths: HungryPaths, backends: string[], live: boolean): S
   });
 }
 
-async function withEnv<T>(values: Record<string, string>, run: () => Promise<T>): Promise<T> {
-  const before = Object.keys(values).map((name) => [name, process.env[name]] as const);
-  Object.assign(process.env, values);
-  try {
-    return await run();
-  } finally {
-    for (const [name, value] of before) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-  }
-}
-
 /** One harness on one backend, and the session its children are started from. */
 interface SmokeTarget {
   paths: HungryPaths;
@@ -274,7 +267,7 @@ async function* validateTarget(
 
   const childOf = ({ child_lease_id }: SpawnResult) => ({ paths, harness, backend, childLeaseId: child_lease_id ?? "", ...patience });
   // Args after `--` only reach an interactive child, and rex is the backend here that has one.
-  const extra = backend === "rex" ? passthroughCase(harness, canary, process.cwd()) : null;
+  const extra = backend === "rex" ? PASSTHROUGH[harness]?.(canary) : undefined;
   if (extra) {
     const request = { prompt: buildPassthroughSpawnPrompt(harness), interactive: true, extraArgs: extra.args };
     yield validatePassthrough(childOf(await spawnFor(target, { [CANARY_ENV]: canary }, request)), extra.code);
@@ -446,7 +439,7 @@ async function liveChecks(
         ),
       ];
   const accounts = config.accounts.filter((a) => a.enabled && harnesses.includes(a.cli));
-  return [...hooks, ...(await Promise.all(accounts.map((a) => modelListChecks(a, paths)))).flat()];
+  return [...hooks, ...(await Promise.all(accounts.map((a) => modelListChecks(a)))).flat()];
 }
 
 export async function runSmoke(

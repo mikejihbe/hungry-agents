@@ -1,3 +1,4 @@
+import { claudeConfigDir } from "../harness/account-home.js";
 import { execFileSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
@@ -33,7 +34,7 @@ interface ClaudeCredentialsBlob {
 }
 
 export function resolveClaudeConfigDir(account: AccountSpec, home: string = homedir()): string {
-  return resolve(expandTilde(account.env["CLAUDE_CONFIG_DIR"] ?? account.profile_dir ?? join(home, ".claude"), home));
+  return resolve(expandTilde(claudeConfigDir(account), home));
 }
 
 export function oauthNeedsRefresh(expiresAtMs: number | null, nowMs: number = Date.now()): boolean {

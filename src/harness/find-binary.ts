@@ -21,8 +21,8 @@ function isExecutableFile(
 export function findBinary(
   binaryName: string,
   env: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform,
 ): string | null {
+  const { platform } = process;
   const searchDirs = (env["PATH"] ?? "").split(delimiter).filter(Boolean);
 
   const extensions =

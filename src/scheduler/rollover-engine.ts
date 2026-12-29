@@ -97,15 +97,18 @@ function judgeManagedEvent(managed: ManagedEvent): HookVerdict {
   }
 
   if ((input.event === "PostToolUse" || input.event === "Stop") && modelSpec) {
-    attributeOverageTurn({
-      paths,
-      store,
-      account,
-      lease,
-      quotaView: evaluateQuota(),
-      transcriptPath: input.transcriptPath,
-      nowMs,
-    });
+    // Without a budget there is nothing to attribute, and the evaluation scans every lease.
+    if (accountMaxOverageUsd(account) !== null) {
+      attributeOverageTurn({
+        paths,
+        store,
+        account,
+        lease,
+        quotaView: evaluateQuota(),
+        transcriptPath: input.transcriptPath,
+        nowMs,
+      });
+    }
     lease =
       store.recordOptimisticTurnOnLease({
         lease_id: leaseId,

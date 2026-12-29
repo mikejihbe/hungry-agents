@@ -8,7 +8,7 @@ import knownModels from "./known-models.json" with { type: "json" };
 export const KNOWN_MODELS: Partial<Record<HarnessId, string[]>> = knownModels;
 
 /** What an account's CLI said it can run. */
-export interface ModelList {
+interface ModelList {
   checked_at_ms: number;
   /** False when the last check failed, which leaves the earlier `models` in place. */
   ok: boolean;

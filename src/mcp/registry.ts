@@ -15,6 +15,8 @@ import { currentRunner, resolveDistBundlePaths } from "../launch/harness-artifac
 import { SharedOAuth } from "./oauth.js";
 import { loadSharedMcp, readServers, saveSharedMcp, type SharedMcpServer, type SharedMcpServers } from "./shared.js";
 
+export const MCP_EXTRA_ENV = "HUNGRY_AGENTS_MCP_EXTRA";
+
 export interface SharedEntry {
   key: string;
   name: string;
@@ -73,8 +75,6 @@ export function launchMcp(
     ...(extra ? readServers(extra) : {}),
   };
 }
-
-export const MCP_EXTRA_ENV = "HUNGRY_AGENTS_MCP_EXTRA";
 
 /**
  * A new server's tags: the adding account's inside a session, else the project's.

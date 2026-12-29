@@ -1,12 +1,8 @@
 /** Where Codex CLI keeps an account, and how to ask it about one. */
 import { spawn } from "node:child_process";
-import { join } from "node:path";
 import { createInterface } from "node:readline";
-import type { AccountSpec } from "../types.js";
+import { VERSION } from "../types.js";
 import { commandFor } from "./find-binary.js";
-
-export const codexHome = (account: AccountSpec, profileDir: string): string =>
-  account.env["CODEX_HOME"] ?? join(profileDir, "codex");
 
 type Call = <T>(method: string, params: unknown) => Promise<T>;
 
@@ -50,7 +46,7 @@ export async function withCodexAppServer<T>(
     return await Promise.race([
       failed,
       (async () => {
-        await call("initialize", { clientInfo: { name: "hungry-agents", version: "0.4.0" } });
+        await call("initialize", { clientInfo: { name: "hungry-agents", version: VERSION } });
         send({ method: "initialized" });
         return use(call);
       })(),

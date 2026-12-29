@@ -1,7 +1,8 @@
+import { VERSION } from "../types.js";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { HungryPaths } from "../paths.js";
+import { grokEnv, unsignedEnv } from "../harness/account-home.js";
 import { commandFor, findBinary } from "../harness/find-binary.js";
 import type { AccountSpec } from "../types.js";
 import { clampFraction, parseTimestamp, percentReading, ProbeFailure, runProbe } from "./probe.js";
@@ -75,19 +76,10 @@ function parseLegacyReset(reset: unknown): number | null {
 export const extractGrokBillingMetrics = (result: Json): GrokBillingMetrics =>
   readCreditsConfig(result) ?? readFlatPayload(result) ?? readLegacyUsage(result);
 
-const grokProfileDir = (account: AccountSpec, paths: HungryPaths): string =>
-  account.profile_dir ?? join(paths.profilesDir, account.id);
-
-/** GROK_HOME isolates sign-in and sessions while HOME keeps ~/.gitconfig and ~/.ssh. */
-export function grokAccountEnv(account: AccountSpec, paths: HungryPaths) {
-  const GROK_HOME = account.env["GROK_HOME"] ?? join(grokProfileDir(account, paths), "grok");
-  return { GROK_HOME, GROK_AUTH_PATH: account.env["GROK_AUTH_PATH"] ?? join(GROK_HOME, "auth.json") };
-}
-
 /** Keeps a check off the default ~/.grok/leader.sock. */
-export const grokProbeArgs = (account: AccountSpec, paths: HungryPaths): string[] => [
+export const grokProbeArgs = (account: AccountSpec): string[] => [
   "--leader-socket",
-  join(grokProfileDir(account, paths), "leader-probe.sock"),
+  join(account.profile_dir, "leader-probe.sock"),
 ];
 
 /** Asks a private `grok agent stdio` for the account's billing over JSON-RPC. */
@@ -164,19 +156,19 @@ function requestGrokBilling(account: AccountSpec, binary: string, socketArgs: st
     );
     send(1, "initialize", {
       protocolVersion: 1,
-      clientInfo: { name: "hungry-agents", version: "0.1.0" },
+      clientInfo: { name: "hungry-agents", version: VERSION },
       capabilities: {},
     });
   });
 }
 
-export function collectGrokQuota(account: AccountSpec, paths: HungryPaths): Promise<CollectorRunResult> {
+export function collectGrokQuota(account: AccountSpec): Promise<CollectorRunResult> {
   return runProbe(account, async () => {
     const binary = account.collector_options.binary ?? findBinary("grok");
     if (!binary) throw new ProbeFailure("unreachable", "grok binary not found on PATH");
 
-    mkdirSync(grokProfileDir(account, paths), { recursive: true });
-    const signIn = grokAccountEnv(account, paths);
+    mkdirSync(account.profile_dir, { recursive: true });
+    const signIn = grokEnv(account);
     const authFile = signIn.GROK_AUTH_PATH;
     if (!existsSync(authFile) && !account.env["GROK_OAUTH_TOKEN"] && !account.env["XAI_API_KEY"]) {
       throw new ProbeFailure(
@@ -185,8 +177,8 @@ export function collectGrokQuota(account: AccountSpec, paths: HungryPaths): Prom
       );
     }
 
-    const billing = await requestGrokBilling(account, binary, grokProbeArgs(account, paths), {
-      ...process.env,
+    const billing = await requestGrokBilling(account, binary, grokProbeArgs(account), {
+      ...unsignedEnv(),
       ...signIn,
       ...account.env,
     });
