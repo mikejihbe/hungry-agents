@@ -321,10 +321,18 @@ test("an opencode.json that only names the user's model is left alone", () => {
   assert.deepEqual(readJson(file), { model: "a" });
 });
 
-test("a server the user defined with a quoted key is not defined twice in grok's config", { todo: "syncGrokMcp looks for one spelling of the table header" }, () => {
+test("a server the user defined with a quoted key is not defined twice in grok's config", () => {
   const home = tempDir();
   const file = join(home, "config.toml");
   writeFileSync(file, '[mcp_servers."a"]\nurl = "https://mine.invalid"\n');
   syncGrokMcp({ a: { url: "https://shared.invalid" } }, home);
   assert.doesNotThrow(() => parse(readFileSync(file, "utf8")));
+});
+
+test("a grok config that does not parse keeps what the user wrote", () => {
+  const home = tempDir();
+  const file = join(home, "config.toml");
+  writeFileSync(file, "[ui\n");
+  syncGrokMcp({ a: { url: "https://shared.invalid" } }, home);
+  assert.match(readFileSync(file, "utf8"), /^\[ui\n[^]*\[mcp_servers\.a\]/);
 });
