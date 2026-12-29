@@ -1,3 +1,4 @@
+import { VERSION } from "../types.js";
 import { handleMcpToolCall, MCP_TOOLS } from "./tools.js";
 
 interface McpRpcRequest {
@@ -15,7 +16,7 @@ async function answer({ method, params }: McpRpcRequest): Promise<Reply> {
         result: {
           protocolVersion: params?.protocolVersion ?? "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "hungry-agents", version: "0.4.0" },
+          serverInfo: { name: "hungry-agents", version: VERSION },
         },
       };
     case "ping":

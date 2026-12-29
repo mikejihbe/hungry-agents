@@ -30,3 +30,17 @@ describe("probe refresh before routing", () => {
     });
   });
 });
+
+describe("refreshing several accounts", () => {
+  it("probes every stale one and reports each outcome in account order", async () => {
+    const s = sandbox();
+    // Nothing listens on port 9, so both checks fail without leaving the machine.
+    const down = { collector: "local-http" as const, windows: [], collector_options: { base_url: "http://127.0.0.1:9" } };
+    s.account("opencode:a", down);
+    s.account("opencode:b", down);
+    assert.deepEqual(await ensureFreshProbesForRouting(s.config, s.store, s.paths), {
+      refreshed: [],
+      failed: ["opencode:a", "opencode:b"],
+    });
+  });
+});

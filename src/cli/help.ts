@@ -1,4 +1,5 @@
 /** `--help` output and command lookup, both read from the command table. */
+import { VERSION } from "../types.js";
 import { parseArgs } from "node:util";
 import type { HungryPaths } from "../paths.js";
 import { type Command, Invocation, type OptionSpecs, type OptionValues } from "./command.js";
@@ -69,7 +70,7 @@ export function renderOverview(): string {
     ),
   );
   return (
-    `hungry-agents v0.4.0 — Quota-paced multi-account agent scheduler\n` +
+    `hungry-agents v${VERSION} — Quota-paced multi-account agent scheduler\n` +
     `${block("Usage", ["hungry-agents <command> [options]"])}${groups.join("")}\n` +
     `Run "hungry-agents <command> --help" for its options and examples.\n`
   );

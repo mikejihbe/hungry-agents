@@ -22,7 +22,7 @@ async function probeQuota(paths: HungryPaths, accountId: string): Promise<QuotaP
   const account = loadConfig(paths).accounts.find((a) => a.id === accountId);
   if (!account || account.collector === "manual") return null;
   try {
-    const result = await probeSingleAccount(account, paths);
+    const result = await probeSingleAccount(account);
     return { ...result, debug_payload: trimDebugPayload(result.debug_payload) };
   } catch (err) {
     return { account_id: accountId, ok: false, status: "unreachable", error_msg: errorText(err), readings: [] };

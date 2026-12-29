@@ -104,11 +104,6 @@
       "count": 1
     }
   },
-  "src/launch/profile-setup.ts": {
-    "complexity": {
-      "count": 1
-    }
-  },
   "src/launch/session-entry.ts": {
     "complexity": {
       "count": 2

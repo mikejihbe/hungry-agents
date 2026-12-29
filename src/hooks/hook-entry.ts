@@ -87,9 +87,10 @@ async function main(): Promise<void> {
     }
     // Codex calls this after every model request, not just the failed ones.
     if (harness === "codex" && input.event === "StopFailure" && !input.failureError) return process.exit(0);
-    const verdict = runManagedHookPipeline({ leaseId, input, paths, store, harness });
+    const config = loadConfig(paths);
+    const verdict = runManagedHookPipeline({ leaseId, input, paths, store, harness, config });
     try {
-      probeInBackgroundIfStale(loadConfig(paths), store, leaseId, resolveDistBundlePaths().cliMjs);
+      probeInBackgroundIfStale(config, store, leaseId, resolveDistBundlePaths().cliMjs);
     } catch {
       // A failed refresh must never change the quota verdict.
     }

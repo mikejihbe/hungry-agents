@@ -34,19 +34,27 @@ export interface SessionNode {
   children: SessionNode[];
 }
 
-function claudeSessionTitle(sessionId: string, paths: HungryPaths): string | null {
+/** Every folder claude keeps transcripts in, the user's own and each profile's. */
+function claudeProjectDirs(paths: HungryPaths): string[] {
   const profiles = existsSync(paths.profilesDir) ? readdirSync(paths.profilesDir) : [];
   const roots = [join(homedir(), ".claude"), ...profiles.map((name) => join(paths.profilesDir, name))];
-  const file = roots
+  return roots
     .map((root) => join(root, "projects"))
-    .flatMap((dir) => (existsSync(dir) ? readdirSync(dir).map((name) => join(dir, name, `${sessionId}.jsonl`)) : []))
-    .find((path) => existsSync(path));
+    .flatMap((dir) => (existsSync(dir) ? readdirSync(dir).map((name) => join(dir, name)) : []));
+}
+
+/** The name claude shows for a session: the user's, else the generated one. */
+function claudeSessionTitle(sessionId: string, projectDirs: string[]): string | null {
+  const file = projectDirs.map((dir) => join(dir, `${sessionId}.jsonl`)).find((path) => existsSync(path));
   return file ? readClaudeSessionTitle(file) : null;
 }
 
 /** What a session is called now, without asking its harness to export it. */
-export function leaseName(lease: LeaseRecord, paths: HungryPaths): string | null {
-  const shown = lease.harness_session_id ? claudeSessionTitle(lease.harness_session_id, paths) : null;
+export function leaseName(lease: LeaseRecord, paths: HungryPaths, projectDirs = claudeProjectDirs(paths)): string | null {
+  const shown =
+    lease.cli === "claude" && lease.harness_session_id
+      ? claudeSessionTitle(lease.harness_session_id, projectDirs)
+      : null;
   return preferredName(lease.cli, shown, lease.session_name);
 }
 
@@ -135,6 +143,7 @@ export function buildSessionTree(
   const agents = openAgentsStore(paths);
   try {
     let locations: Map<string, string> | null = null;
+    let projectDirs: string[] | null = null;
     const hasRex = resolveRexBinary(env) !== null;
     const toNode = (lease: LeaseRecord): SessionNode => {
       const running = lease.state !== "EXITED" && isProcessAlive(lease.pid);
@@ -168,7 +177,7 @@ export function buildSessionTree(
         warning:
           health && health.suspicion !== "ok" ? health.suspicion_detail : null,
         unread: health?.unread_to_child ?? 0,
-        title: leaseName(lease, paths),
+        title: leaseName(lease, paths, (projectDirs ??= claudeProjectDirs(paths))),
         where,
         directory: lease.worktree_path,
         started_at_ms: lease.started_at_ms,

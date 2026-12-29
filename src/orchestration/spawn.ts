@@ -176,8 +176,8 @@ function startDetached({ paths, rootLeaseId, spawnId, node, argv, env }: SpawnPl
  * A child that never reported in has no lease, so nothing could list or close
  * it later. Stop it now.
  */
-function abandon(paths: HungryPaths, backendId: string, started: StartedChild): string {
-  if (backendId === "rex") return abandonRexChild(paths, started.handle ?? {});
+function abandon(backendId: string, started: StartedChild): string {
+  if (backendId === "rex") return abandonRexChild(started.handle ?? {});
   try {
     if (started.pid) process.kill(started.pid, "SIGTERM");
   } catch {
@@ -223,11 +223,11 @@ function startChild(plan: SpawnPlan): StartedChild | Promise<StartedChild> {
 
 /** Waits for the child to report its lease, and stops one that does not. */
 async function awaitLease(plan: SpawnPlan, started: StartedChild): Promise<string> {
-  const { opts, paths, backendId, detached, leaseOutFile } = plan;
+  const { opts, backendId, detached, leaseOutFile } = plan;
   const childLeaseId = await waitForLeaseOutFile(leaseOutFile, detached ? (opts.leaseTimeoutMs ?? 15_000) : 2_000);
   if (childLeaseId) return childLeaseId;
   if (!detached) throw new Error("Child exited without writing a lease id");
-  const found = abandon(paths, backendId, started);
+  const found = abandon(backendId, started);
   throw new Error(
     `Timed out waiting for the child's lease id, so it was stopped.${found ? `\n${found}` : ""}\n` +
       (backendId === "rex" ? "Retry, or use --terminal-backend hooks_only --headless --detach." : "Retry the spawn."),

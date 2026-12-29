@@ -4,6 +4,7 @@
  * keeps values such as API keys off the command line, where any process can read
  * them, and is deleted as soon as it is read.
  */
+import { unsignedEnv } from "../../harness/account-home.js";
 import { spawn } from "node:child_process";
 import { readFileSync, unlinkSync } from "node:fs";
 
@@ -22,7 +23,7 @@ try {
   process.exit(1);
 }
 
-const child = spawn(command, args, { stdio: "inherit", env: { ...process.env, ...env } });
+const child = spawn(command, args, { stdio: "inherit", env: { ...unsignedEnv(), ...env } });
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   process.on(signal, () => child.kill(signal));
 }
