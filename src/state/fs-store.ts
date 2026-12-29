@@ -1,14 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
-  closeSync,
   existsSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
@@ -18,6 +15,7 @@ import {
   computeRateLimitCooldownMs,
   DEFAULT_RATE_LIMIT_BACKOFF_MS,
 } from "./rate-limit.js";
+import { underLock } from "./file-lock.js";
 import type {
     AccountQuotaFile,
     AccountRateLimitState,
@@ -54,38 +52,6 @@ function safeReadJson<T>(filePath: string): T | null {
     return JSON.parse(readFileSync(filePath, "utf8")) as T;
   } catch {
     return null;
-  }
-}
-
-/** A lock is held for one read and one rename, so one this old was left by a process that died. */
-const LOCK_STALE_MS = 5_000;
-const sleeper = new Int32Array(new SharedArrayBuffer(4));
-
-/** Waits a moment for whoever holds `lock`, or clears it if they are gone. */
-function awaitLock(lock: string): void {
-  const takenAt = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
-  if (takenAt !== undefined && Date.now() - takenAt > LOCK_STALE_MS) rmSync(lock, { force: true });
-  else Atomics.wait(sleeper, 0, 0, 2);
-}
-
-/** Runs `action` while no other process is in here for the same file. */
-function underLock<T>(path: string, action: () => T): T {
-  const lock = `${path}.lock`;
-  for (;;) {
-    try {
-      closeSync(openSync(lock, "wx"));
-      break;
-    } catch (err) {
-      // Windows answers EPERM while the last holder's file is still being deleted.
-      const { code } = err as NodeJS.ErrnoException;
-      if (code !== "EEXIST" && code !== "EPERM") throw err;
-      awaitLock(lock);
-    }
-  }
-  try {
-    return action();
-  } finally {
-    rmSync(lock, { force: true });
   }
 }
 
@@ -218,24 +184,29 @@ export class FsStateStore {
    * cooldown. Without this a throttled probe keeps reporting the old error.
    */
   forgetAuthFailure(accountId: string): void {
-    const file = this.getAccountQuotaFile(accountId);
-    if (!file) return;
-    for (const [id, quote] of Object.entries(file.windows)) {
-      if (quote.status === "auth_err") delete file.windows[id];
-    }
-    file.rate_limit = null;
-    atomicWriteJson(this.quotaFilePath(accountId), file);
+    if (!this.getAccountQuotaFile(accountId)) return;
+    this.updateQuotaFile(accountId, (file) => {
+      for (const [id, quote] of Object.entries(file.windows)) {
+        if (quote.status === "auth_err") delete file.windows[id];
+      }
+      file.rate_limit = null;
+      return 0;
+    });
   }
 
-  /** The account's stored quota, or a blank record for one never probed. */
-  private quotaFile(accountId: string): AccountQuotaFile {
-    return this.getAccountQuotaFile(accountId) ?? { account_id: accountId, updated_at_ms: 0, windows: {} };
-  }
-
-  private saveQuotaFile(file: AccountQuotaFile, nowMs: number): AccountQuotaFile {
-    file.updated_at_ms = Math.max(file.updated_at_ms, nowMs);
-    atomicWriteJson(this.quotaFilePath(file.account_id), file);
-    return file;
+  /**
+   * Changes the account's stored quota, or a blank one for an account never
+   * probed, with other writers held off. `change` returns when it learned it.
+   */
+  private updateQuotaFile(accountId: string, change: (file: AccountQuotaFile) => number): AccountQuotaFile {
+    const path = this.quotaFilePath(accountId);
+    return underLock(path, () => {
+      const file = this.getAccountQuotaFile(accountId) ?? { account_id: accountId, updated_at_ms: 0, windows: {} };
+      const learnedAtMs = change(file);
+      file.updated_at_ms = Math.max(file.updated_at_ms, learnedAtMs);
+      atomicWriteJson(path, file);
+      return file;
+    });
   }
 
   recordAccountRateLimit(
@@ -243,10 +214,11 @@ export class FsStateStore {
     params: { now_ms?: number; retry_after_ms?: number | null | undefined; error_msg?: string | null } = {},
   ): AccountRateLimitState {
     const nowMs = params.now_ms ?? Date.now();
-    const file = this.quotaFile(accountId);
-    file.rate_limit = nextRateLimit(file.rate_limit, nowMs, params.error_msg, params.retry_after_ms);
-    this.saveQuotaFile(file, nowMs);
-    return file.rate_limit;
+    const file = this.updateQuotaFile(accountId, (quota) => {
+      quota.rate_limit = nextRateLimit(quota.rate_limit, nowMs, params.error_msg, params.retry_after_ms);
+      return nowMs;
+    });
+    return file.rate_limit!;
   }
 
   /** A harness said its quota is spent: hold these windows until they reset. */
@@ -259,29 +231,30 @@ export class FsStateStore {
     now_ms?: number;
   }): AccountQuotaFile {
     const nowMs = params.now_ms ?? Date.now();
-    const file = this.quotaFile(params.account_id);
-    const resets = params.window_ids.map((id) => {
-      const prev = file.windows[id];
-      const known = [params.resets_at_ms, prev?.resets_at_ms].find((at) => at && at > nowMs);
-      const resetsAtMs = known ?? nowMs + (params.fallback_hold_ms ?? 30 * 60_000);
-      file.windows[id] = {
-        window_id: id,
-        probed_at_ms: nowMs,
-        utilization: Math.max(1.0, prev?.utilization ?? 0),
-        resets_at_ms: resetsAtMs,
-        duration_hours_hint: prev?.duration_hours_hint,
-        raw_used: 100,
-        raw_limit: 100,
-        status: "ok",
-        latency_ms: 0,
-        error_msg: params.error_msg ?? null,
-      };
-      return resetsAtMs;
+    return this.updateQuotaFile(params.account_id, (file) => {
+      const resets = params.window_ids.map((id) => {
+        const prev = file.windows[id];
+        const known = [params.resets_at_ms, prev?.resets_at_ms].find((at) => at && at > nowMs);
+        const resetsAtMs = known ?? nowMs + (params.fallback_hold_ms ?? 30 * 60_000);
+        file.windows[id] = {
+          window_id: id,
+          probed_at_ms: nowMs,
+          utilization: Math.max(1.0, prev?.utilization ?? 0),
+          resets_at_ms: resetsAtMs,
+          duration_hours_hint: prev?.duration_hours_hint,
+          raw_used: 100,
+          raw_limit: 100,
+          status: "ok",
+          latency_ms: 0,
+          error_msg: params.error_msg ?? null,
+        };
+        return resetsAtMs;
     });
     if (resets.length > 0) {
       file.quota_exhausted_until_ms = Math.max(file.quota_exhausted_until_ms ?? 0, Math.min(...resets));
     }
-    return this.saveQuotaFile(file, nowMs);
+    return nowMs;
+    });
   }
 
   recordAccountQuotes(
@@ -289,38 +262,39 @@ export class FsStateStore {
     quotes: RecordWindowQuoteInput[],
     extraUsageEnabled?: boolean | null,
   ): AccountQuotaFile {
-    const file = this.quotaFile(accountId);
-    const probedAtMs = Math.max(file.updated_at_ms, ...quotes.map((q) => q.probed_at_ms)) || Date.now();
+    return this.updateQuotaFile(accountId, (file) => {
+      const probedAtMs = Math.max(file.updated_at_ms, ...quotes.map((q) => q.probed_at_ms)) || Date.now();
 
-    for (const q of quotes) {
-      const prev = file.windows[q.window_id];
-      // A throttled probe says nothing about the window, so keep what we knew.
-      if (q.status === "rate_limited" && prev) continue;
-      const measured = q.status === "ok" ? q : prev;
-      file.windows[q.window_id] = {
-        window_id: q.window_id,
-        probed_at_ms: q.probed_at_ms,
-        utilization: measured?.utilization ?? 0,
-        resets_at_ms: measured?.resets_at_ms ?? null,
-        duration_hours_hint: q.duration_hours_hint ?? prev?.duration_hours_hint,
-        raw_used: q.raw_used ?? null,
-        raw_limit: q.raw_limit ?? null,
-        status: q.status,
-        latency_ms: q.latency_ms,
-        error_msg: q.error_msg ?? null,
-      };
-    }
+      for (const q of quotes) {
+        const prev = file.windows[q.window_id];
+        // A throttled probe says nothing about the window, so keep what we knew.
+        if (q.status === "rate_limited" && prev) continue;
+        const measured = q.status === "ok" ? q : prev;
+        file.windows[q.window_id] = {
+          window_id: q.window_id,
+          probed_at_ms: q.probed_at_ms,
+          utilization: measured?.utilization ?? 0,
+          resets_at_ms: measured?.resets_at_ms ?? null,
+          duration_hours_hint: q.duration_hours_hint ?? prev?.duration_hours_hint,
+          raw_used: q.raw_used ?? null,
+          raw_limit: q.raw_limit ?? null,
+          status: q.status,
+          latency_ms: q.latency_ms,
+          error_msg: q.error_msg ?? null,
+        };
+      }
 
-    const throttled = quotes.filter((q) => q.status === "rate_limited");
-    if (throttled.length < quotes.length) {
-      file.rate_limit = null;
-      if (quotes.some((q) => q.status === "ok")) file.quota_exhausted_until_ms = null;
-    } else if (throttled.length > 0) {
-      const reason = throttled.findLast((q) => q.error_msg)?.error_msg;
-      file.rate_limit = nextRateLimit(file.rate_limit, probedAtMs, reason);
-    }
-    if (extraUsageEnabled !== undefined) file.extra_usage_enabled = extraUsageEnabled;
-    return this.saveQuotaFile(file, probedAtMs);
+      const throttled = quotes.filter((q) => q.status === "rate_limited");
+      if (throttled.length < quotes.length) {
+        file.rate_limit = null;
+        if (quotes.some((q) => q.status === "ok")) file.quota_exhausted_until_ms = null;
+      } else if (throttled.length > 0) {
+        const reason = throttled.findLast((q) => q.error_msg)?.error_msg;
+        file.rate_limit = nextRateLimit(file.rate_limit, probedAtMs, reason);
+      }
+      if (extraUsageEnabled !== undefined) file.extra_usage_enabled = extraUsageEnabled;
+      return probedAtMs;
+    });
   }
 
   recordSnapshot(input: RecordWindowQuoteInput): void {
@@ -483,9 +457,14 @@ export class FsStateStore {
       .sort((a, b) => (b.ended_at_ms ?? b.heartbeat_at_ms) - (a.ended_at_ms ?? a.heartbeat_at_ms));
   }
 
+  /**
+   * Takes the handoff unless a session still running has it. The returned lease
+   * names whoever holds it now.
+   */
   claimLeaseHandoff(fromLeaseId: string, claimedByLeaseId: string): LeaseRecord | null {
     return this.updateLease(fromLeaseId, (lease) => {
-      lease.handoff_claimed_by ??= claimedByLeaseId;
+      const holder = lease.handoff_claimed_by && this.getLease(lease.handoff_claimed_by);
+      if (!holder || holder.state === "EXITED") lease.handoff_claimed_by = claimedByLeaseId;
     });
   }
 }

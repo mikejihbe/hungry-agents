@@ -95,7 +95,8 @@ function checkFloor(measured, base) {
   return Object.entries(floor).flatMap(([kind, least]) => {
     console.log(`${kind}: ${measured[kind].toFixed(2)}% of src, floor ${least}%`);
     return [
-      measured[kind] < least && `${kind} fell below the floor. Test what you added, or restore the test you removed.`,
+      // Measured on macOS: elsewhere the macOS-only paths never run.
+      process.platform === "darwin" && measured[kind] < least && `${kind} fell below the floor. Test what you added, or restore the test you removed.`,
       least < before[kind] && `${FLOOR_FILE} lowers ${kind} from ${before[kind]}. The floor only goes up.`,
     ];
   });

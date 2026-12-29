@@ -125,8 +125,9 @@ function judgeManagedEvent(managed: ManagedEvent): HookVerdict {
     budgetUsd !== null && quota.inOverageSpendState
       ? computeOverageDollarThresholds(loadOverageLedger(paths, account.id, nowMs).attributed_usd, budgetUsd)
       : computeWindowThresholds(quota.windows, config.defaults);
-  // Lets the live smoke matrix test handoff without spending a real quota.
-  const forceDrain = process.env[SMOKE_DRAIN_ENV] === "1" && lease.state === "ACTIVE";
+  // Lets the live smoke matrix test handoff without spending a real quota. Only as
+  // the turn ends: a warning any earlier gets a handoff written before Stop can ask.
+  const forceDrain = input.event === "Stop" && process.env[SMOKE_DRAIN_ENV] === "1" && lease.state === "ACTIVE";
   const state = forceDrain ? "DRAINING" : lease.state;
   const transition = resolveLeaseStateTransition(state, lease.grace_remaining, thresholds);
   if (input.event !== "PreToolUse") return settle(withNotice(transition, thresholds.maxUtil, thresholds.summary));

@@ -151,7 +151,8 @@ if (args[0] === "app-server") {
 
 describe("the user's own setup reaches an account", () => {
   for (const [cli, { binary = cli, setup, folder, dir, files }] of Object.entries(HARNESSES)) {
-    it(cli, () => {
+    // Cursor accounts move HOME only on macOS, so elsewhere there is nothing to share into.
+    it(cli, { skip: cli === "cursor" && process.platform !== "darwin" }, () => {
       const s = sandbox();
       const account = s.account(`${cli}:a`);
       setup?.(account);
