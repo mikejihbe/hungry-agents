@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { isModelPattern, modelListFile, readModelList } from "../config/models.js";
 import { codexHome, withCodexAppServer } from "../harness/codex-app-server.js";
-import { findBinary } from "../harness/find-binary.js";
+import { commandFor, findBinary } from "../harness/find-binary.js";
 import { type HungryPaths, toSafeFileSlug } from "../paths.js";
 import { atomicWriteJson } from "../state/fs-store.js";
 import { type AccountSpec, HARNESS_BINARY_NAMES, type HarnessId } from "../types.js";
@@ -41,7 +41,7 @@ export async function listModels(account: AccountSpec, paths: HungryPaths): Prom
     return data.map((model) => model.id);
   }
   const grok = account.cli === "grok";
-  const listing = promisify(execFile)(binary, ["models", ...(grok ? grokProbeArgs(account, paths) : [])], {
+  const listing = promisify(execFile)(...commandFor(binary, ["models", ...(grok ? grokProbeArgs(account, paths) : [])]), {
     env: { ...process.env, ...account.env, ...(grok ? grokAccountEnv(account, paths) : {}) },
     timeout: LIST_TIMEOUT_MS,
   });

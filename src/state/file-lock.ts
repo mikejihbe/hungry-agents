@@ -1,4 +1,4 @@
-import { closeSync, openSync, rmSync, statSync } from "node:fs";
+import { closeSync, openSync, renameSync, rmSync, statSync } from "node:fs";
 
 /** A lock is held for one read and one rename, so one this old was left by a process that died. */
 const LOCK_STALE_MS = 5_000;
@@ -29,5 +29,17 @@ export function underLock<T>(path: string, action: () => T): T {
     return action();
   } finally {
     rmSync(lock, { force: true });
+  }
+}
+
+/** Puts `from` in place of `to`. Windows refuses while anyone has `to` open, which readers do briefly. */
+export function replaceFile(from: string, to: string): void {
+  for (const deadline = Date.now() + LOCK_STALE_MS; ; Atomics.wait(sleeper, 0, 0, 2)) {
+    try {
+      return renameSync(from, to);
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if ((code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") || Date.now() > deadline) throw err;
+    }
   }
 }

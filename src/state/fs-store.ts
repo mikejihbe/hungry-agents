@@ -4,7 +4,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -15,7 +14,7 @@ import {
   computeRateLimitCooldownMs,
   DEFAULT_RATE_LIMIT_BACKOFF_MS,
 } from "./rate-limit.js";
-import { underLock } from "./file-lock.js";
+import { replaceFile, underLock } from "./file-lock.js";
 import type {
     AccountQuotaFile,
     AccountRateLimitState,
@@ -44,7 +43,7 @@ export function atomicWriteJson(targetPath: string, data: unknown): void {
   mkdirSync(dirname(targetPath), { recursive: true });
   const tmpPath = `${targetPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
   writeFileSync(tmpPath, JSON.stringify(data, null, 2) + "\n", "utf8");
-  renameSync(tmpPath, targetPath);
+  replaceFile(tmpPath, targetPath);
 }
 
 function safeReadJson<T>(filePath: string): T | null {

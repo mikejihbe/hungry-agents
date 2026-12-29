@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { dirname, join } from "node:path";
@@ -58,10 +58,23 @@ const MAX_SOCKET_PATH_BYTES = 103;
  * from the long path so every process computes the same one.
  */
 export function supervisorSocketPath(paths: HungryPaths, rootLeaseId: string): string {
+  if (process.platform === "win32") return `\\\\.\\pipe\\hungry-agents-${pipeName(stateDir(paths, rootLeaseId))}`;
   const beside = join(stateDir(paths, rootLeaseId), "supervisor.sock");
-  if (process.platform === "win32" || Buffer.byteLength(beside) <= MAX_SOCKET_PATH_BYTES) return beside;
+  if (Buffer.byteLength(beside) <= MAX_SOCKET_PATH_BYTES) return beside;
   const name = createHash("sha256").update(beside).digest("hex").slice(0, 16);
   return join(shortSocketDir(), `${name}.sock`);
+}
+
+/** Pipe names are shared by every user, so this one is random and kept with the session's state. */
+function pipeName(dir: string): string {
+  const file = join(dir, "supervisor.pipe");
+  mkdirSync(dir, { recursive: true });
+  try {
+    writeFileSync(file, randomUUID(), { flag: "wx" });
+  } catch {
+    // another process named it first
+  }
+  return readFileSync(file, "utf8");
 }
 
 function shortSocketDir(): string {
@@ -152,8 +165,12 @@ async function answer(registry: PtyRegistry, req: SupervisorRequest): Promise<un
 
 export function startSupervisorIpcServer(paths: HungryPaths, rootLeaseId: string): { stop(): void } {
   const socketPath = supervisorSocketPath(paths, rootLeaseId);
-  ensurePrivateSocketDir(dirname(socketPath));
-  rmSync(socketPath, { force: true });
+  // A Windows pipe is not a file: there is no directory to check, and nothing left behind.
+  const isFile = process.platform !== "win32";
+  if (isFile) {
+    ensurePrivateSocketDir(dirname(socketPath));
+    rmSync(socketPath, { force: true });
+  }
   const registry = new PtyRegistry(paths, rootLeaseId);
   const server = createServer((conn) => {
     const reply = async (line: string) => {
@@ -171,7 +188,7 @@ export function startSupervisorIpcServer(paths: HungryPaths, rootLeaseId: string
     stop() {
       registry.shutdown();
       server.close();
-      rmSync(socketPath, { force: true });
+      if (isFile) rmSync(socketPath, { force: true });
     },
   };
 }

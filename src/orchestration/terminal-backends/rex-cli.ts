@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { findBinary } from "../../harness/find-binary.js";
+import { commandFor, findBinary } from "../../harness/find-binary.js";
 import type { HungryPaths } from "../../paths.js";
 
 export function resolveRexBinary(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -17,7 +17,7 @@ export function execRex(
 ): { stdout: string; stderr: string; status: number } {
   const binary = resolveRexBinary(env);
   if (!binary) return { stdout: "", stderr: "rex binary not found", status: 127 };
-  const res = spawnSync(binary, args, { env, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+  const res = spawnSync(...commandFor(binary, args), { env, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
   return {
     stdout: res.stdout ?? "",
     stderr: res.stderr || (res.error?.message ?? ""),

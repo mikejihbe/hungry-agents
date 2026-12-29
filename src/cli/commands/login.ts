@@ -15,7 +15,7 @@ import { type HungryPaths, toSafeFileSlug } from "../../paths.js";
 import { codexHome } from "../../harness/codex-app-server.js";
 import { type CursorIsolationPlan, ensureCursorIsolatedHome, planCursorIsolation } from "../../launch/cursor-isolation.js";
 import { ensureGrokProfileHooks, ensureOpenCodeProviderConfig } from "../../launch/profile-setup.js";
-import { findBinary } from "../../harness/find-binary.js";
+import { commandFor, findBinary } from "../../harness/find-binary.js";
 import {
   type AccountSpec,
   CAPABILITY_TIERS,
@@ -143,7 +143,7 @@ function isolateProfile(
 
 function isCursorSignedIn(binary: string, env: NodeJS.ProcessEnv = process.env): boolean {
   try {
-    const out = execFileSync(binary, ["status", "--format", "json"], {
+    const out = execFileSync(...commandFor(binary, ["status", "--format", "json"]), {
       encoding: "utf8",
       timeout: 5000,
       stdio: ["ignore", "pipe", "ignore"],

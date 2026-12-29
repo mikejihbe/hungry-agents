@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { deliverNudgeForSpawn, resolveSpawnTerminalBackend } from "../src/orchestration/terminal-backends/registry.js";
@@ -16,9 +16,9 @@ import { withAgentsStore } from "../src/orchestration/db.js";
 import type { SpawnRow } from "../src/orchestration/types.js";
 import { runSpawn } from "../src/orchestration/spawn.js";
 import { resolveDistBundlePaths } from "../src/launch/harness-artifacts.js";
-import { sandbox, tempDir, withEnv } from "./helpers.js";
+import { sandbox, tempDir, withEnv, fakeProgram } from "./helpers.js";
 
-const fakeRex = resolve("test/fixtures/fake-rex.mjs");
+const fakeRex = fakeProgram(tempDir(), "rex", readFileSync(resolve("test/fixtures/fake-rex.mjs"), "utf8"));
 const useFakeRex = { HUNGRY_AGENTS_REX_BIN: fakeRex };
 const insideRex = { REX_BLOCK: "block:01a10d99", REX_SERVER: "/nonexistent/rex.sock" };
 
@@ -44,9 +44,9 @@ test("parseRexCreationJson accepts each shape Rex has answered with", () => {
 
 test("resolveRexBinary finds rex on the PATH it is given", () => {
   const bin = tempDir();
-  copyFileSync(fakeRex, join(bin, "rex"));
-  chmodSync(join(bin, "rex"), 0o755);
-  assert.equal(resolveRexBinary({ PATH: bin }), join(bin, "rex"));
+  const rex = fakeProgram(bin, "rex", "#!/bin/sh\n");
+  // Windows file names ignore case, and PATHEXT spells the extension in capitals.
+  assert.equal(resolveRexBinary({ PATH: bin })?.toLowerCase(), rex.toLowerCase());
 });
 
 test("rex backend delivers nudges and reads the tail", async () => {

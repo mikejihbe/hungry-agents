@@ -11,7 +11,7 @@ import { tempDir, writeJson } from "./helpers.js";
 /** Polls too rarely to interrupt a script that exits by itself, unless told otherwise. */
 const login = (script: string, signedIn?: boolean, pollIntervalMs = 2_000) =>
   runInteractiveLogin({
-    bin: "/bin/sh",
+    bin: process.platform === "win32" ? "sh" : "/bin/sh",
     args: ["-c", script],
     env: process.env,
     ...(signedIn === undefined ? {} : { detectSuccess: async () => signedIn, pollIntervalMs, detectTimeoutMs: 5000 }),

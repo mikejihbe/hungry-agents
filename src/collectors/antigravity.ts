@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { findBinary } from "../harness/find-binary.js";
+import { commandFor, findBinary } from "../harness/find-binary.js";
 import type { AccountSpec } from "../types.js";
 import { clampFraction, missingReading, parseTimestamp, percentReading, ProbeFailure, runProbe } from "./probe.js";
 import type { CollectorRunResult } from "./types.js";
@@ -20,7 +20,7 @@ async function readAgyUsage(account: AccountSpec): Promise<AgyUsageJson> {
   const binary = account.collector_options.binary ?? findBinary("agy");
   if (!binary) throw new ProbeFailure("unreachable", "agy binary not found on PATH");
   try {
-    const { stdout } = await promisify(execFile)(binary, ["usage", "--json"], {
+    const { stdout } = await promisify(execFile)(...commandFor(binary, ["usage", "--json"]), {
       timeout: account.collector_options.timeout_ms ?? 12000,
       env: { ...process.env, ...account.env },
     });

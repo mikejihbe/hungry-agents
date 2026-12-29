@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { HookReceipt } from "../hooks/receipts.js";
 import type { HungryPaths } from "../paths.js";
 import { parseJsonLines } from "../jsonl.js";
-import { findBinary } from "../harness/find-binary.js";
+import { commandFor, findBinary } from "../harness/find-binary.js";
 import { HARNESS_BINARY_NAMES, type HarnessId } from "../types.js";
 import { checksAbout, type SmokeCheck } from "./types.js";
 
@@ -27,7 +27,7 @@ export function harnessVersion(harness: HarnessId): string {
   const name = HARNESS_BINARY_NAMES[harness];
   const bin = findBinary(name) ?? name;
   try {
-    return execFileSync(bin, ["--version"], { encoding: "utf8", timeout: 20_000 })
+    return execFileSync(...commandFor(bin, ["--version"]), { encoding: "utf8", timeout: 20_000 })
       .trim()
       .split("\n")[0] ?? "unknown";
   } catch {
