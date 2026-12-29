@@ -2,7 +2,7 @@ import { buildDefaultWindowSpec, parseDurationHours, parseFlexibleFraction } fro
 import { saveConfig } from "../../config/schema.js";
 import { parseTagList, UNTAGGED_PROJECT_POLICIES } from "../../project/scope.js";
 import type { AccountSpec, DefaultsConfig, ModelTierSpec, TierRole, WindowKind, WindowPacing } from "../../types.js";
-import { CAPABILITY_TIERS, PERMISSION_MODES } from "../../types.js";
+import { CAPABILITY_TIERS, FOLDER_TRUST_MODES, PERMISSION_MODES } from "../../types.js";
 import {
   type Command,
   command,
@@ -75,6 +75,7 @@ const POLICY: Record<string, PolicySetting> = {
   "auto-discover-windows": ["auto_discover_windows", parseBool],
   "allow-no-verify": ["allow_git_commit_no_verify", parseBool],
   permissions: ["permission_mode", (value, key) => parseChoice(value, PERMISSION_MODES, key)],
+  "folder-trust": ["folder_trust", (value, key) => parseChoice(value, FOLDER_TRUST_MODES, key)],
   "untagged-project-policy": ["untagged_project_policy", parsePolicy],
   "tagged-projects-require-tagged-accounts": ["tagged_projects_require_tagged_accounts", parseBool],
 };
@@ -105,6 +106,9 @@ export const ACCOUNT_COMMANDS: Record<string, Command> = {
       "permissions bypass (default): harnesses run tools without asking.",
       "permissions prompt: each harness keeps its own checks. To set one account,",
       '      add permission_mode = "prompt" to its entry in config.toml.',
+      "folder-trust trust (default): no \"trust this folder?\" dialog in a new folder.",
+      "folder-trust prompt: each harness asks. A folder's own hooks and MCP servers",
+      '      then wait for your yes. One account: folder_trust = "prompt".',
     ],
     examples: ["config set warn-at 80%", "config set permissions prompt", "config set untagged-project-policy allow_all"],
     positionals: true,

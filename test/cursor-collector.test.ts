@@ -50,6 +50,19 @@ describe("Cursor", () => {
     });
   });
 
+  it("reads a pool the response leaves out as unused", async () => {
+    const res = await collectCursorQuota(
+      signedIn(),
+      Date.now(),
+      answering({ billingCycleEnd: "1797437793000", planUsage: { totalPercentUsed: 1.5 } }),
+    );
+    assert.deepEqual(res.readings.map((r) => [r.window_id, r.utilization]), [
+      ["billing-cycle", 0.015],
+      ["billing-cycle-auto", 0],
+      ["billing-cycle-api", 0],
+    ]);
+  });
+
   it("fails with auth_err and makes no request when the explicit auth file has no token", async () => {
     const s = sandbox();
     const account = s.account("cursor:team", { collector_options: { auth_file: join(s.tmp, "missing.json") } });

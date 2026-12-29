@@ -94,7 +94,7 @@ function resolveCursorAccessToken(account: AccountSpec): string | null {
 interface DashboardUsageResponse {
   billingCycleStart?: string;
   billingCycleEnd?: string;
-  /** Percentages are 0..100. */
+  /** Percentages are 0..100. A pool at zero is left out of the JSON. */
   planUsage?: { totalPercentUsed?: number; autoPercentUsed?: number; apiPercentUsed?: number };
   spendLimitUsage?: unknown;
   displayMessage?: string;
@@ -132,28 +132,23 @@ export function collectCursorQuota(
     }
 
     const usage = (await res.json()) as DashboardUsageResponse;
-    const { totalPercentUsed, autoPercentUsed, apiPercentUsed } = usage.planUsage ?? {};
-    if (typeof totalPercentUsed !== "number" || !/^\d+$/.test(usage.billingCycleEnd ?? "")) {
-      throw new Error("Cursor usage response did not contain planUsage.totalPercentUsed and billingCycleEnd");
+    if (!usage.planUsage || !/^\d+$/.test(usage.billingCycleEnd ?? "")) {
+      throw new Error("Cursor usage response did not contain planUsage and billingCycleEnd");
     }
-    const pools: [string, number | undefined][] = [
+    // Skipping an omitted pool would keep its last reading forever.
+    const { totalPercentUsed = 0, autoPercentUsed = 0, apiPercentUsed = 0 } = usage.planUsage;
+    const pools: [string, number][] = [
       ["billing-cycle", totalPercentUsed],
       ["billing-cycle-auto", autoPercentUsed],
       ["billing-cycle-api", apiPercentUsed],
     ];
     return {
-      readings: pools.flatMap(([windowId, percentUsed]) =>
-        typeof percentUsed !== "number"
-          ? []
-          : [
-              {
-                window_id: windowId,
-                status: "ok" as const,
-                utilization: percentUsed / 100,
-                resets_at_ms: Number(usage.billingCycleEnd),
-              },
-            ],
-      ),
+      readings: pools.map(([windowId, percentUsed]) => ({
+        window_id: windowId,
+        status: "ok" as const,
+        utilization: percentUsed / 100,
+        resets_at_ms: Number(usage.billingCycleEnd),
+      })),
       debug_payload: {
         billing_cycle_start: usage.billingCycleStart ?? null,
         spend_limit: usage.spendLimitUsage ?? null,

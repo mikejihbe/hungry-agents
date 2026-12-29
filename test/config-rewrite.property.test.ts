@@ -11,7 +11,7 @@ import { OUR_AGY_HOOK_SETS, ensureAgyProfileIntegration } from "../src/launch/ag
 import { ensureOpenCodeProviderConfig, prepareSessionLaunchConfig } from "../src/launch/profile-setup.js";
 import { shareUserConfig } from "../src/launch/user-config.js";
 import { saveSharedMcp, type SharedMcpServers, syncAgyMcp, syncGrokMcp } from "../src/mcp/shared.js";
-import { type AccountSpec, CAPABILITY_TIERS, HARNESS_IDS, PERMISSION_MODES } from "../src/types.js";
+import { type AccountSpec, CAPABILITY_TIERS, FOLDER_TRUST_MODES, HARNESS_IDS, PERMISSION_MODES } from "../src/types.js";
 import { sandbox, tempDir, writeJson } from "./helpers.js";
 
 // Each run may take a sandbox, and each sandbox adds an exit listener.
@@ -67,6 +67,7 @@ test("a config survives being saved and loaded, and saving it again changes noth
           max_overage_usd: fc.option(fc.integer({ min: 0, max: 50_000 }).map((cents) => cents / 100)),
           max_concurrency: fc.integer({ min: 1, max: 50 }),
           permission_mode: fc.constantFrom(...PERMISSION_MODES),
+          folder_trust: fc.constantFrom(...FOLDER_TRUST_MODES),
           env: fc.dictionary(fc.string({ unit: "grapheme", maxLength: 8 }), value, { maxKeys: 3, noNullPrototype: true }),
           extra_args: fc.array(text, { maxLength: 3 }),
         },
@@ -86,6 +87,7 @@ test("a config survives being saved and loaded, and saving it again changes noth
       cache_ttl_sec: fc.integer({ min: 0, max: 9_999 }),
       auto_discover_windows: fc.boolean(),
       permission_mode: fc.constantFrom(...PERMISSION_MODES),
+      folder_trust: fc.constantFrom(...FOLDER_TRUST_MODES),
     },
     { requiredKeys: [], noNullPrototype: true },
   );

@@ -16,6 +16,7 @@ import {
   type HungryConfig,
   type ModelTierSpec,
   PERMISSION_MODES,
+  FOLDER_TRUST_MODES,
   type ProjectOriginSpec,
   type WindowSpec,
 } from "../types.js";
@@ -37,6 +38,7 @@ const DEFAULT_CONFIG_VALUES: DefaultsConfig = {
   auto_discover_windows: true,
   allow_git_commit_no_verify: false,
   permission_mode: "bypass",
+  folder_trust: "trust",
   untagged_project_policy: "untagged_accounts_only",
   tagged_projects_require_tagged_accounts: false,
 };
@@ -174,6 +176,7 @@ function parseDefaults(t: Table): DefaultsConfig {
     auto_discover_windows: t.flag("auto_discover_windows", d.auto_discover_windows),
     allow_git_commit_no_verify: t.flag("allow_git_commit_no_verify", d.allow_git_commit_no_verify),
     permission_mode: t.choice("permission_mode", PERMISSION_MODES, d.permission_mode),
+    folder_trust: t.choice("folder_trust", FOLDER_TRUST_MODES, d.folder_trust),
     untagged_project_policy: t.choice(
       "untagged_project_policy",
       UNTAGGED_PROJECT_POLICIES,
@@ -299,6 +302,7 @@ function parseAccount(t: Table, paths: HungryPaths): AccountSpec {
     extra_args: Array.isArray(extraArgs) ? extraArgs.map(String) : [],
     permission_mode:
       t.get("permission_mode") === undefined ? undefined : t.choice("permission_mode", PERMISSION_MODES),
+    folder_trust: t.get("folder_trust") === undefined ? undefined : t.choice("folder_trust", FOLDER_TRUST_MODES),
     windows,
     models,
   };
