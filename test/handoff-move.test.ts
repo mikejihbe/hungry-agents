@@ -6,6 +6,7 @@ import { type HookHarness, renderHookOutcome } from "../src/hooks/adapters.js";
 import { runManagedHookPipeline } from "../src/hooks/managed-pipeline.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import { hasReported, isRotationDue, pickRequestedMove } from "../src/session/rotation.js";
+import { SMOKE_DRAIN_ENV } from "../src/scheduler/rollover-engine.js";
 import type { LeaseRecord } from "../src/types.js";
 import { mail, type Sandbox, sandbox } from "./helpers.js";
 
@@ -93,6 +94,26 @@ for (const harness of Object.keys(KEEP_GOING) as HookHarness[]) {
     });
   });
 }
+
+// The smoke matrix drains a child to see its Stop hook ask for a handoff. A warning
+// any earlier has the child write one unasked, and then there is nothing to ask for.
+describe("the smoke matrix's forced drain", () => {
+  it("is first heard of when the turn ends", (t) => {
+    process.env[SMOKE_DRAIN_ENV] = "1";
+    t.after(() => delete process.env[SMOKE_DRAIN_ENV]);
+    const { paths, config } = s;
+    const fire = (event: string) => {
+      const input = { event, category: "other", cwd: s.tmp } as never;
+      return runManagedHookPipeline({ harness: "claude", leaseId: lease.lease_id, input, paths, config, store });
+    };
+    s.account("claude:a");
+
+    for (const event of ["SessionStart", "PreToolUse", "PostToolUse"]) {
+      assert.doesNotMatch(JSON.stringify(fire(event)), /is draining/, event);
+    }
+    assert.match(fire("Stop").continueWith!, /record a handoff/);
+  });
+});
 
 describe("a child given more work", () => {
   it("counts as unfinished again", () => {
