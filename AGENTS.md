@@ -97,6 +97,9 @@ feature intact. These are the habits that had let it grow.
   since `origin/main`. Raise the floor when coverage rises, staying 0.2 under what
   is measured because lock races move it a little; lowering it fails. Don't write
   a test only to raise the number.
+- **The checks run before code leaves.** `npm install` sets the clone's hooks
+  to `.githooks`, whose pre-push hook runs `npm run check`; GitHub Actions runs
+  it on every pull request.
 - **Parameters need two callers.** Add an option, callback or type parameter when
   two callers in `src` pass different values. The same goes for a new file or
   interface with one use.
