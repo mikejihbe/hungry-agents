@@ -5,6 +5,7 @@
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { parse, stringify } from "smol-toml";
 import type { HungryPaths } from "../paths.js";
 
 export interface SharedMcpServer {
@@ -112,20 +113,41 @@ const GROK_END = "# <<< hungry-agents mcp <<<";
 const tomlString = (v: string): string => JSON.stringify(v);
 const tomlKey = (k: string): string => (/^[A-Za-z0-9_-]+$/.test(k) ? k : tomlString(k));
 
-/** Grok's config without our block. */
-export function withoutGrokBlock(toml: string): string {
+/** The names we last wrote: Grok drops every comment when it saves, and the markers with them. */
+const grokRecord = (grokHome: string): string => join(grokHome, ".hungry-agents-mcp.json");
+
+/** Grok's config without the servers we wrote. */
+export function withoutGrokMcp(toml: string, grokHome: string): string {
   const start = toml.indexOf(GROK_BEGIN);
   const end = toml.indexOf(GROK_END);
-  return start === -1 || end === -1 ? toml : toml.slice(0, start) + toml.slice(end + GROK_END.length).replace(/^\n/, "");
+  const rest =
+    start === -1 || end === -1 ? toml : toml.slice(0, start) + toml.slice(end + GROK_END.length).replace(/^\n/, "");
+  let config: { mcp_servers?: Record<string, { env?: Record<string, unknown> }> };
+  try {
+    config = parse(rest);
+  } catch {
+    return rest;
+  }
+  const record = grokRecord(grokHome);
+  const written = new Set(existsSync(record) ? (JSON.parse(readFileSync(record, "utf8")) as string[]) : []);
+  // Only we set the sign-in folder, which finds entries stranded before there was a record.
+  const ours = Object.entries(config.mcp_servers ?? {}).filter(
+    ([name, s]) => written.has(name) || s.env?.["HUNGRY_AGENTS_MCP_AUTH_DIR"],
+  );
+  if (ours.length === 0) return rest;
+  for (const [name] of ours) delete config.mcp_servers![name];
+  if (Object.keys(config.mcp_servers!).length === 0) delete config.mcp_servers;
+  return stringify(config);
 }
 
-/** Rewrites our block in `$GROK_HOME/config.toml`; a server defined outside it wins. */
+/** Rewrites our servers in `$GROK_HOME/config.toml`; one the user defined wins. */
 export function syncGrokMcp(servers: SharedMcpServers, grokHome: string): void {
   const file = join(grokHome, "config.toml");
   const before = existsSync(file) ? readFileSync(file, "utf8") : "";
-  const own = withoutGrokBlock(before);
+  const own = withoutGrokMcp(before, grokHome);
 
   const tables: string[] = [];
+  const written: string[] = [];
   for (const [name, s] of Object.entries(servers)) {
     const key = tomlKey(name);
     // TOML rejects a table defined twice, so leave the user's definition alone.
@@ -145,11 +167,14 @@ export function syncGrokMcp(servers: SharedMcpServers, grokHome: string): void {
       for (const [k, v] of Object.entries(values)) lines.push(`${tomlKey(k)} = ${tomlString(v)}`);
     }
     tables.push(lines.join("\n"));
+    written.push(name);
   }
 
   const block = tables.length ? `${GROK_BEGIN}\n${tables.join("\n\n")}\n${GROK_END}\n` : "";
   const after = own && block && !own.endsWith("\n") ? `${own}\n${block}` : own + block;
   if (after !== before) writePrivate(file, after);
+  if (written.length) writePrivate(grokRecord(grokHome), JSON.stringify(written));
+  else rmSync(grokRecord(grokHome), { force: true });
 }
 
 /** The remote URL an entry reaches, whether directly or through our proxy. */

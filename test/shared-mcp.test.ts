@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { type McpAddArgs, parseMcpAdd } from "../src/mcp/add-args.js";
 import { mcpStatus, mcpWarnings } from "../src/mcp/inspect.js";
 import { checkMcpRendering } from "../src/smoke/mcp.js";
+import { parse } from "smol-toml";
 import { loadSharedMcp, saveSharedMcp, syncAgyMcp, syncGrokMcp } from "../src/mcp/shared.js";
 import { captureNativeAdd, nativeMcpAdd } from "../src/mcp/capture.js";
 import { PREAPPROVED_TOOLS } from "../src/mcp/preapproved.js";
@@ -77,6 +78,28 @@ test("removed servers leave grok and agy configs, hand-added ones stay", () => {
   syncAgyMcp(servers, mcpFile, managed);
   syncAgyMcp({}, mcpFile, managed);
   assert.deepEqual(JSON.parse(readFileSync(mcpFile, "utf8")).mcpServers, { web: { serverUrl: "mine" } });
+});
+
+test("grok saving its config drops our comments, and we still own what we wrote", () => {
+  const s = sandbox();
+  const grokHome = join(s.tmp, "grok");
+  const file = join(grokHome, "config.toml");
+  mkdirSync(grokHome, { recursive: true });
+  const uncomment = () => writeFileSync(file, readFileSync(file, "utf8").replace(/^#.*\n/gm, ""));
+  const read = () => readFileSync(file, "utf8");
+  // Left by a version that kept no record: the sign-in folder shows it is ours.
+  writeFileSync(file, '[mcp_servers.mine]\ncommand = "m"\n\n[mcp_servers.old]\ncommand = "p"\n\n[mcp_servers.old.env]\nHUNGRY_AGENTS_MCP_AUTH_DIR = "/a"\n');
+  syncGrokMcp(servers, grokHome);
+  assert.doesNotMatch(read(), /mcp_servers\.old/);
+  uncomment();
+
+  syncGrokMcp({ ...servers, web: { url: "https://moved.invalid" } }, grokHome);
+  assert.match(read(), /moved\.invalid/);
+  assert.equal(read().match(/\[mcp_servers\.web\]/g)!.length, 1);
+  uncomment();
+
+  syncGrokMcp({}, grokHome);
+  assert.deepEqual(Object.keys((parse(read()) as { mcp_servers: object }).mcp_servers), ["mine"]);
 });
 
 test("accepts a harness's own add syntax", () => {

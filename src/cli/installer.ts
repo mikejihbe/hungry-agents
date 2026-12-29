@@ -27,7 +27,7 @@ import {
   resolveDistBundlePaths,
   writeJsonFile,
 } from "../launch/harness-artifacts.js";
-import { agyManagedPath, sharedMcpPath, syncAgyMcp, syncGrokMcp, withoutGrokBlock } from "../mcp/shared.js";
+import { agyManagedPath, sharedMcpPath, syncAgyMcp, syncGrokMcp, withoutGrokMcp } from "../mcp/shared.js";
 import { type HungryPaths, oldShimsDir, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { AccountSpec } from "../types.js";
@@ -249,7 +249,7 @@ function removeHarnessEntries(change: Change, paths: HungryPaths, accounts: Acco
     removeIfPresent(change, join(grokHome, "hooks", "hungry-agents.json"));
     const config = join(grokHome, "config.toml");
     const text = existsSync(config) ? readFileSync(config, "utf8") : "";
-    if (withoutGrokBlock(text) !== text) change(`shared MCP servers in ${config}`, () => syncGrokMcp({}, grokHome));
+    if (withoutGrokMcp(text, grokHome) !== text) change(`shared MCP servers in ${config}`, () => syncGrokMcp({}, grokHome));
   }
   for (const account of accounts.filter((a) => a.cli === "opencode")) {
     const configDir = account.env["OPENCODE_CONFIG_DIR"] ?? profileDir(account);

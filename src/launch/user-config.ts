@@ -256,7 +256,7 @@ function mergeSettings(params: {
   });
 }
 
-/** `consent` is each account's own answer. `keep` drops our block before the merge. */
+/** `consent` is each account's own answer. `keep` drops our servers before the merge. */
 export function mergeGrokConfig(source: string, grokHome: string, keep: (toml: string) => string): void {
   if (!isSeparate(source, grokHome)) return;
   mergeSettings({

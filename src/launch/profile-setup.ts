@@ -14,7 +14,7 @@ import {
   type SharedMcpServers,
   syncAgyMcp,
   syncGrokMcp,
-  withoutGrokBlock,
+  withoutGrokMcp,
   writeClaudeMcpConfig,
 } from "../mcp/shared.js";
 import { agentsDbPath } from "../orchestration/db.js";
@@ -249,7 +249,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     const source = userConfigSource(launch, "GROK_HOME", ".grok");
     if (source) {
       shareUserConfig("grok", userHome(launch), source, grokHome);
-      mergeGrokConfig(source, grokHome, withoutGrokBlock);
+      mergeGrokConfig(source, grokHome, (toml) => withoutGrokMcp(toml, grokHome));
     }
     if (launch.sharedMcp) syncGrokMcp(launch.sharedMcp, grokHome);
     injectDefault(launch, "--leader-socket", join(launch.profileDir, "leader.sock"));
