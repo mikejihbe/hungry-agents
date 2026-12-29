@@ -1,7 +1,7 @@
 /** Properties of the lease store, checked against a model of it and against real concurrent writers. */
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { existsSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test as nodeTest } from "node:test";
 import { isMainThread, parentPort, Worker } from "node:worker_threads";
@@ -218,25 +218,38 @@ test("sessions running at once keep every write, and a reader never sees half a 
   );
 });
 
-test("two processes updating one lease both keep their write", { todo: "updateLease reads, then writes, with no lock" }, () => {
+test("two processes updating one lease both keep their write", () => {
   const emptyStore = stores();
   const store = emptyStore();
   const { lease_id } = newLease(store);
   const turn = () => store.recordOptimisticTurnOnLease({ lease_id, window_ids: ["5h"], delta_utilization: 0.01 });
-  // The hook of a parallel tool call records its turn between our read and our write.
+  // The hook of a parallel tool call records its turn between our read and our write, once.
+  let recorded = false;
   store.updateLease(lease_id, (lease) => {
-    turn();
+    if (!recorded) turn();
+    recorded = true;
     lease.move_requested = true;
   });
   const lease = store.getLease(lease_id)!;
   assert.deepEqual([lease.turns.length, lease.move_requested], [1, true]);
 });
 
-test("a handoff that one session took cannot be claimed by another", { todo: "claimLeaseHandoff overwrites the first claim" }, () => {
+test("a handoff that one session took cannot be claimed by another", () => {
   const emptyStore = stores();
   const store = emptyStore();
   const [from, first, second] = [newLease(store), newLease(store), newLease(store)].map((l) => l.lease_id);
   store.claimLeaseHandoff(from!, first!);
   store.claimLeaseHandoff(from!, second!);
   assert.equal(store.getLease(from!)!.handoff_claimed_by, first);
+});
+
+test("a lock left by a process that died does not stop updates", () => {
+  const emptyStore = stores();
+  const store = emptyStore();
+  const { lease_id } = newLease(store);
+  const lock = join(store.paths.leasesDir, `${lease_id}.json.lock`);
+  writeFileSync(lock, "");
+  utimesSync(lock, 0, 0);
+  store.updateLease(lease_id, (lease) => (lease.move_requested = true));
+  assert.deepEqual([store.getLease(lease_id)!.move_requested, existsSync(lock)], [true, false]);
 });

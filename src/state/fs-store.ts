@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
@@ -51,6 +54,38 @@ function safeReadJson<T>(filePath: string): T | null {
     return JSON.parse(readFileSync(filePath, "utf8")) as T;
   } catch {
     return null;
+  }
+}
+
+/** A lock is held for one read and one rename, so one this old was left by a process that died. */
+const LOCK_STALE_MS = 5_000;
+const sleeper = new Int32Array(new SharedArrayBuffer(4));
+
+/** Waits a moment for whoever holds `lock`, or clears it if they are gone. */
+function awaitLock(lock: string): void {
+  const takenAt = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
+  if (takenAt !== undefined && Date.now() - takenAt > LOCK_STALE_MS) rmSync(lock, { force: true });
+  else Atomics.wait(sleeper, 0, 0, 2);
+}
+
+/** Runs `action` while no other process is in here for the same file. */
+function underLock<T>(path: string, action: () => T): T {
+  const lock = `${path}.lock`;
+  for (;;) {
+    try {
+      closeSync(openSync(lock, "wx"));
+      break;
+    } catch (err) {
+      // Windows answers EPERM while the last holder's file is still being deleted.
+      const { code } = err as NodeJS.ErrnoException;
+      if (code !== "EEXIST" && code !== "EPERM") throw err;
+      awaitLock(lock);
+    }
+  }
+  try {
+    return action();
+  } finally {
+    rmSync(lock, { force: true });
   }
 }
 
@@ -120,9 +155,9 @@ export function newLease({ now_ms: now = Date.now(), ...input }: CreateLeaseInpu
 }
 
 /**
- * Lock-free filesystem state store:
+ * Filesystem state store:
  * - `quotas/<account-slug>.json` holds the latest probed reading per account.
- * - `leases/<lease-id>.json` is owned exclusively by a single agent session PID.
+ * - `leases/<lease-id>.json` is one agent session's, written by it and by its hooks.
  * - `handoffs/<lease-id>.md` holds per-lease handoff checkpoints without git dirtiness or single-file collisions.
  */
 export class FsStateStore {
@@ -318,15 +353,28 @@ export class FsStateStore {
     atomicWriteJson(this.leaseFilePath(record.lease_id), record);
   }
 
+  /**
+   * Applies `mutator` to the lease, again if another process wrote it meanwhile,
+   * so it must only change the lease it is given. The lock is not held while it
+   * runs, which lets it update a lease itself.
+   */
   updateLease(
     leaseId: string,
     mutator: (lease: LeaseRecord) => void,
   ): LeaseRecord | null {
-    const lease = this.getLease(leaseId);
-    if (!lease) return null;
-    mutator(lease);
-    this.saveLease(lease);
-    return lease;
+    const path = this.leaseFilePath(leaseId);
+    for (;;) {
+      const lease = this.getLease(leaseId);
+      if (!lease) return null;
+      const before = JSON.stringify(lease);
+      mutator(lease);
+      const saved = underLock(path, () => {
+        if (JSON.stringify(this.getLease(leaseId)) !== before) return false;
+        this.saveLease(lease);
+        return true;
+      });
+      if (saved) return lease;
+    }
   }
 
   recordOptimisticTurnOnLease(params: {
@@ -368,10 +416,11 @@ export class FsStateStore {
     let reaped = 0;
     for (const lease of this.listAllLeases()) {
       if (lease.state !== "EXITED" && lease.host === localHost && !livenessFn(lease.pid)) {
-        lease.state = "EXITED";
-        lease.ended_at_ms = nowMs;
-        lease.exit_code = -1;
-        this.saveLease(lease);
+        this.updateLease(lease.lease_id, (l) => {
+          l.state = "EXITED";
+          l.ended_at_ms = nowMs;
+          l.exit_code = -1;
+        });
         reaped += 1;
       } else if (
         lease.state === "EXITED" &&
@@ -436,7 +485,7 @@ export class FsStateStore {
 
   claimLeaseHandoff(fromLeaseId: string, claimedByLeaseId: string): LeaseRecord | null {
     return this.updateLease(fromLeaseId, (lease) => {
-      lease.handoff_claimed_by = claimedByLeaseId;
+      lease.handoff_claimed_by ??= claimedByLeaseId;
     });
   }
 }
