@@ -16,17 +16,20 @@ interface ClosedSession {
   detail: string;
 }
 
+function commandLine(pid: number): string {
+  const [file, args] =
+    process.platform === "win32"
+      ? ["powershell", ["-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`]]
+      : ["ps", ["-p", String(pid), "-o", "command="]];
+  return execFileSync(file as string, args as string[], { encoding: "utf8" }).trim();
+}
+
 /** True when `pid` is still one of our session processes, not a recycled id. */
 function isSessionProcess(lease: LeaseRecord): boolean {
   if (lease.host !== hostname()) return false;
   try {
     process.kill(lease.pid, 0);
-    if (process.platform === "win32") return true;
-    const command = execFileSync(
-      "ps",
-      ["-p", String(lease.pid), "-o", "command="],
-      { encoding: "utf8" },
-    );
+    const command = commandLine(lease.pid);
     return command.includes("session.mjs") || command.startsWith("ha:");
   } catch {
     return false;

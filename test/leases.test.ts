@@ -12,7 +12,9 @@ import { withAgentsStore } from "../src/orchestration/db.js";
 import { buildAgentsStatusReport } from "../src/orchestration/status.js";
 import { heldAccounts, isRotationDue, leaveAccount } from "../src/session/rotation.js";
 import type { LeaseRecord } from "../src/types.js";
-import { HOUR, mail, type Sandbox, sandbox, withEnv } from "./helpers.js";
+import { HOUR, mail, type Sandbox, sandbox, withEnv, fakeProgram, tempDir } from "./helpers.js";
+
+const fakeRex = fakeProgram(tempDir(), "rex", readFileSync(resolve("test/fixtures/fake-rex.mjs"), "utf8"));
 
 const MINUTE = 60_000;
 
@@ -131,13 +133,16 @@ test("closing a child spares its running children, a reused pid and the user's o
     });
   });
   const close = (force: boolean) =>
-    withEnv({ HUNGRY_AGENTS_REX_BIN: resolve("test/fixtures/fake-rex.mjs"), FAKE_REX_LOG: log }, () =>
+    withEnv({ HUNGRY_AGENTS_REX_BIN: fakeRex, FAKE_REX_LOG: log }, () =>
       closeChild(s.store, s.paths, { actor_lease_id: parent, child_lease_id: child, force }),
     );
   try {
     await assert.rejects(close(false), /1 running child session/);
     assert.equal((await close(true)).ok, true);
-    assert.deepEqual([(await sessionEnded)[1], stranger.signalCode], ["SIGTERM", null]);
+    const [, signal] = await sessionEnded;
+    // Windows ends a process without saying which signal asked.
+    if (process.platform !== "win32") assert.equal(signal, "SIGTERM");
+    assert.deepEqual([stranger.exitCode, stranger.signalCode], [null, null]);
     assert.equal(s.store.getLease(grandchild)?.state, "EXITED");
     assert.ok(!existsSync(log) || !readFileSync(log, "utf8").includes("block:users"));
   } finally {

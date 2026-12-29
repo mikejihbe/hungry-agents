@@ -28,7 +28,13 @@ export const HOUR = 3_600_000;
 export function tempDir(): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ha-test-")));
   // A background process a test started may still be writing here, so the removal retries.
-  process.on("exit", () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  process.on("exit", () => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch {
+      // Windows holds a folder while a child is still exiting. A leftover one fails nothing.
+    }
+  });
   return dir;
 }
 
@@ -57,11 +63,33 @@ export function mail(
   return { root_lease_id: "root", from_lease_id: from, to_lease_id: to, kind: "context", deliver: "hook", body, ...more };
 }
 
+/**
+ * An executable `name` in `dir` that runs `script`, which starts with `#!`.
+ * Windows has no shebang, so there it is a `.cmd` script beside it, as npm writes one.
+ */
+export function fakeProgram(dir: string, name: string, script: string): string {
+  mkdirSync(dir, { recursive: true });
+  if (process.platform !== "win32") {
+    writeFileSync(join(dir, name), script, { mode: 0o755 });
+    return join(dir, name);
+  }
+  const shell = script.startsWith("#!/bin/sh");
+  const file = `${name}.${shell ? "sh" : /^import /m.test(script) ? "mjs" : "js"}`;
+  writeFileSync(join(dir, file), script);
+  const shim = `@ECHO off\r\nSET dp0=%~dp0\r\nSET "_prog=${shell ? "sh" : "node"}"\r\n"%_prog%" "%dp0%\\${file}" %*\r\n`;
+  writeFileSync(join(dir, `${name}.cmd`), shim);
+  return join(dir, `${name}.cmd`);
+}
+
 export type Sandbox = ReturnType<typeof sandbox>;
 
 export function sandbox() {
   const tmp = tempDir();
   const dirs = {
+    // Windows finds the home directory and app data by these, not by HOME.
+    USERPROFILE: tmp,
+    APPDATA: join(tmp, "AppData", "Roaming"),
+    LOCALAPPDATA: join(tmp, "AppData", "Local"),
     HUNGRY_AGENTS_CONFIG_DIR: join(tmp, "config"),
     HUNGRY_AGENTS_DATA_DIR: join(tmp, "data"),
     HUNGRY_AGENTS_STATE_DIR: join(tmp, "state"),
@@ -102,11 +130,7 @@ export function sandbox() {
         env: { HUNGRY_AGENTS_LEASE_ID: leaseId },
       }),
     /** Puts an executable first on the PATH. */
-    fakeCli(name: string, script: string) {
-      mkdirSync(bin, { recursive: true });
-      writeFileSync(join(bin, name), script, { mode: 0o755 });
-      return join(bin, name);
-    },
+    fakeCli: (name: string, script: string) => fakeProgram(bin, name, script),
     /** Registers an account such as `claude:work` with its harness's defaults. */
     account(id: string, more: Partial<AccountSpec> = {}): AccountSpec {
       const [cli, name] = id.split(":") as [HarnessId, string];

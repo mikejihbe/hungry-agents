@@ -76,10 +76,11 @@ export function stopWakeDirective(input: {
   if (!root) return undefined;
   const agents = openAgentsStore(paths);
   try {
+    // Asked before the reports are read, as in `watchForChildMail`.
+    const waiting = awaitingChildren(store, agents, root, leaseId);
     const report = takeReport(agents, leaseId);
     if (report) return report;
-    if (input.alreadyContinued || watcherAlive(paths, leaseId)) return undefined;
-    if (!awaitingChildren(store, agents, root, leaseId)) return undefined;
+    if (input.alreadyContinued || watcherAlive(paths, leaseId) || !waiting) return undefined;
     return `[hungry-agents] Child sessions are still running and nothing will wake you. ${waitInstruction(leaseId)}`;
   } finally {
     agents.close();
@@ -123,11 +124,15 @@ export async function watchForChildMail(input: {
       const lease = store.getLease(leaseId);
       if (!lease || !isProcessAlive(lease.pid)) return undefined;
 
+      // Asked before the reports are read: one that lands in between would otherwise
+      // leave nobody to wait for and nothing to say.
+      const root = resolveRootLeaseId(store, leaseId);
+      const waiting = root && awaitingChildren(store, agents, root, leaseId);
+
       const report = takeReport(agents, leaseId);
       if (report) return report;
 
-      const root = resolveRootLeaseId(store, leaseId);
-      if (!root || !awaitingChildren(store, agents, root, leaseId)) return undefined;
+      if (!waiting) return undefined;
       await new Promise((r) => setTimeout(r, input.pollMs ?? 2000));
     }
   } finally {

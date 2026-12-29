@@ -43,7 +43,7 @@ import { prepareSessionLaunchConfig } from "./profile-setup.js";
 import { namedPrompt, nameArgs } from "../harness/session-name.js";
 import { leaseName } from "../orchestration/session-list.js";
 import { nameRexWindow } from "../orchestration/terminal-backends/rex.js";
-import { findBinary } from "../harness/find-binary.js";
+import { commandFor, findBinary } from "../harness/find-binary.js";
 
 const WATCH_MS = 1_000;
 /** How long a child that has already reported is left before we look again; each look opens the database. */
@@ -331,7 +331,7 @@ async function runSession(): Promise<void> {
         log(`Codex hooks are not trusted, so rollover is off (${err.message}). Trust them with /hooks.`),
       );
     }
-    const running = spawn(binary, finalArgv, { stdio: "inherit", env });
+    const running = spawn(...commandFor(binary, finalArgv), { stdio: "inherit", env });
     child = running;
     return new Promise((resolve, reject) => {
       let stopped = false;

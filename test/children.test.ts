@@ -1,11 +1,14 @@
 /** Children from start to finish through the built programs, with no terminal backend. */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, it, test } from "node:test";
 import { runSpawn, type SpawnResult } from "../src/orchestration/spawn.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import { HARNESS_BINARY_NAMES, type HarnessId } from "../src/types.js";
-import { sandbox, withEnv, until } from "./helpers.js";
+import { sandbox, withEnv, until, fakeProgram, tempDir } from "./helpers.js";
+
+const fakeRex = fakeProgram(tempDir(), "rex", readFileSync(resolve("test/fixtures/fake-rex.mjs"), "utf8"));
 
 const CLI = JSON.stringify(resolve("dist/cli.mjs"));
 
@@ -62,7 +65,7 @@ describe("a child session", () => {
 
   it("is refused before it starts when it could not run", async () => {
     const s = parentOf("claude");
-    const rex = { HUNGRY_AGENTS_REX_BIN: resolve("test/fixtures/fake-rex.mjs") };
+    const rex = { HUNGRY_AGENTS_REX_BIN: fakeRex };
     const refused: [Partial<Parameters<typeof runSpawn>[0]>, RegExp][] = [
       [{ parent_lease_id: undefined }, /requires HUNGRY_AGENTS_LEASE_ID/],
       [{ parent_lease_id: "nope" }, /Parent lease "nope" not found/],

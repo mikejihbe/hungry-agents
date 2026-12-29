@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { VERSION } from "../types.js";
+import { commandFor } from "./find-binary.js";
 
 type Call = <T>(method: string, params: unknown) => Promise<T>;
 
@@ -12,7 +13,7 @@ export async function withCodexAppServer<T>(
   timeoutMs: number,
   use: (call: Call) => Promise<T>,
 ): Promise<T> {
-  const child = spawn(binary, ["app-server"], { env, stdio: ["pipe", "pipe", "ignore"] });
+  const child = spawn(...commandFor(binary, ["app-server"]), { env, stdio: ["pipe", "pipe", "ignore"] });
   const waiting = new Map<number, { resolve: (value: never) => void; reject: (err: Error) => void }>();
   const failed = new Promise<never>((_, reject) => {
     const timer = setTimeout(() => reject(new Error(`codex app-server timed out after ${timeoutMs}ms`)), timeoutMs);

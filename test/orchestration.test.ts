@@ -14,7 +14,9 @@ import { buildAgentsStatusReport } from "../src/orchestration/status.js";
 import { clearSupervisorPid, isSupervisorAlive, writeSupervisorPid } from "../src/orchestration/supervisor.js";
 import { DEFAULT_TERMINAL_BACKEND_ID, listTerminalBackends } from "../src/orchestration/terminal-backends/registry.js";
 import { buildChildIntrospectionBundle } from "../src/smoke/child-introspect.js";
-import { mail, sandbox, withEnv, writeJson, writeJsonLines } from "./helpers.js";
+import { mail, sandbox, withEnv, writeJson, writeJsonLines, fakeProgram, tempDir } from "./helpers.js";
+
+const fakeRex = fakeProgram(tempDir(), "rex", readFileSync(resolve("test/fixtures/fake-rex.mjs"), "utf8"));
 
 const DAY = 24 * 3_600_000;
 
@@ -100,7 +102,7 @@ test("a resumed session rejoins its parent and takes a tree title", () => {
   const child = lease("claude:work", { parent_lease_id: parent });
   attachChildSession(store, paths, child, {
     ...env,
-    HUNGRY_AGENTS_REX_BIN: resolve("test/fixtures/fake-rex.mjs"),
+    HUNGRY_AGENTS_REX_BIN: fakeRex,
     FAKE_REX_LOG: log,
     REX_BLOCK: "block:mine",
     REX_SERVER: "fake",
