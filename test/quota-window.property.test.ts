@@ -215,6 +215,6 @@ test("a wall-clock reset is the next time that clock shows it", async () => {
   );
 });
 
-test("a reset less than a minute away is not put off to the next day", { todo: "nextClockTime skips a full extra minute" }, () => {
+test("a reset less than a minute away is not put off to the next day", () => {
   assert.equal(parseQuotaResetFromText("resets 9:31am (UTC)", NOW + 30_000), NOW + MINUTE);
 });
