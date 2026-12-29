@@ -37,7 +37,7 @@ test("the prompt we launch with is the one replaced when the session moves", asy
         [buildInteractiveArgs(id, prompt, id === "codex" ? [] : extra.flat()), false],
         [buildHeadlessArgs(id, prompt), true],
         // The caller's flags replace ours, so without a `-p` among them this is not headless.
-        // Flags that end just before the prompt are the todos below, and so are those after codex's.
+        // Flags that take no value, or carry it after `=`, have tests of their own below.
         [buildHeadlessArgs(id, prompt, id === "agy" ? ["-p"] : headlessExtra.flat()), id === "agy"],
       ] as const) {
         const task = readSessionTask(id, args);
@@ -188,30 +188,30 @@ test("a server added with a harness's own `mcp add` syntax is read back whole", 
   );
 });
 
-test("a flag after claude's bare `-p` is not taken for the prompt", { todo: "readSessionTask assumes `-p` takes a value on every harness" }, () => {
+test("a flag after claude's bare `-p` is not taken for the prompt", () => {
   const task = readSessionTask("claude", buildHeadlessArgs("claude", "a", ["-p", "--verbose"]));
   assert.equal(task.args[task.promptAt], "a");
 });
 
-test("a prompt after `--flag=value` is still the prompt", { todo: "readSessionTask takes it for the flag's value" }, () => {
+test("a prompt after `--flag=value` is still the prompt", () => {
   const task = readSessionTask("claude", buildHeadlessArgs("claude", "a", ["--append-system-prompt=b"]));
   assert.equal(task.args[task.promptAt], "a");
 });
 
-test("a prompt after a flag that takes no value is still the prompt", { todo: "readSessionTask cannot tell `--verbose a` from `--model a`" }, () => {
+test("a prompt after a flag that takes no value is still the prompt", () => {
   const task = readSessionTask("claude", buildHeadlessArgs("claude", "a", ["--verbose"]));
   assert.equal(task.args[task.promptAt], "a");
 });
 
-test("opencode's `-s <session>` is dropped like `--session`", { todo: "`-s` is missing from RESUME_VALUE_FLAGS" }, () => {
+test("opencode's `-s <session>` is dropped like `--session`", () => {
   assert.deepEqual(readSessionTask("opencode", ["run", "-s", "ses_1", "a"]).args, ["run", "a"]);
 });
 
-test("a codex prompt with flags after it is still the prompt", { todo: "codexTask only looks at the last argument, though we put the prompt first" }, () => {
+test("a codex prompt with flags after it is still the prompt", () => {
   const task = readSessionTask("codex", buildInteractiveArgs("codex", "a", ["--sandbox", "read-only"]));
   assert.equal(task.args[task.promptAt], "a");
 });
 
-test("codex's `-p <profile>` is told to the next harness whole", { todo: "droppedFlags takes `-p` for a prompt flag, and passes on the profile's name alone" }, () => {
+test("codex's `-p <profile>` is told to the next harness whole", () => {
   assert.deepEqual(droppedFlags(readSessionTask("codex", ["-p", "work", "a"]), "claude"), ["-p", "work"]);
 });

@@ -83,11 +83,12 @@ export interface SessionTask {
 const RESUME_FLAGS = new Set(["-c", "--continue"]);
 const RESUME_VALUE_FLAGS = new Set(["-r", "--resume", "--conversation", "--session"]);
 
-function withoutResumeFlags(args: string[]): string[] {
+function withoutResumeFlags(cli: HarnessId, args: string[]): string[] {
   const kept: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (RESUME_VALUE_FLAGS.has(arg)) {
+    // `-s` reopens a session on opencode only; elsewhere it means something else.
+    if (RESUME_VALUE_FLAGS.has(arg) || (cli === "opencode" && arg === "-s")) {
       if (args[i + 1] && !args[i + 1]!.startsWith("-")) i++;
     } else if (!RESUME_FLAGS.has(arg) && !/^--(resume|conversation|session)=/.test(arg)) {
       kept.push(arg);
@@ -101,14 +102,44 @@ const PROMPT_FIRST: readonly HarnessId[] = ["claude", "grok", "cursor"];
 
 const PROMPT_FLAGS = ["-p", "--print", "-i", "--prompt"];
 
+/**
+ * Flags that take no value, so the word after one can be the prompt. A flag
+ * missing here is taken to have one. Codex lists the others instead.
+ */
+const VALUELESS_FLAGS: Partial<Record<HarnessId, readonly string[]>> = {
+  claude: [
+    "-p", "--print", "--verbose", "--debug", "--bare", "--brief", "--chrome", "--no-chrome", "--ide",
+    "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--disable-slash-commands",
+    "--strict-mcp-config", "--fork-session", "--no-session-persistence", "--include-partial-messages",
+    "--include-hook-events", "--safe-mode", "--restricted",
+  ],
+  grok: [
+    "--always-approve", "--debug", "--disable-web-search", "--fork-session", "--minimal", "--no-memory",
+    "--no-plan", "--no-subagents", "--no-alt-screen", "--fullscreen", "--verbatim",
+  ],
+  agy: ["--dangerously-skip-permissions", "--sandbox", "--disable-slash-commands", "--new-project"],
+  opencode: ["--auto", "--standalone", "--print-logs"],
+  cursor: ["-p", "--print", "-f", "--force", "--yolo", "--auto-review", "--approve-mcps", "--trust", "--plan"],
+};
+
+const isWord = (arg: string | undefined): boolean => Boolean(arg) && !arg!.startsWith("-");
+
+/** Whether the flag before a word claims it as its value. */
+function takesNext(cli: HarnessId, flag: string | undefined): boolean {
+  return Boolean(flag?.startsWith("-")) && !flag!.includes("=") && !VALUELESS_FLAGS[cli]?.includes(flag!);
+}
+
 function findPrompt(cli: HarnessId, args: string[]): number {
   const flagAt = args.findIndex((a) => PROMPT_FLAGS.includes(a));
-  if (flagAt !== -1) return args[flagAt + 1] === undefined ? -1 : flagAt + 1;
-  const isWord = (at: number) => Boolean(args[at]) && !args[at]!.startsWith("-");
-  if (PROMPT_FIRST.includes(cli) && isWord(0)) return 0;
+  if (flagAt !== -1) {
+    if (args[flagAt + 1] === undefined) return -1;
+    // Claude's and cursor's `-p` take no value: a flag there is just the next flag.
+    if (isWord(args[flagAt + 1])) return flagAt + 1;
+  }
+  if (PROMPT_FIRST.includes(cli) && isWord(args[0])) return 0;
   const last = args.length - 1;
-  // A word after a flag is taken for its value, and opencode's first is a subcommand or folder.
-  if (cli === "agy" || last < 0 || args[last]!.startsWith("-") || args[last - 1]?.startsWith("-")) return -1;
+  // opencode's first word is a subcommand or folder.
+  if (cli === "agy" || !isWord(args[last]) || takesNext(cli, args[last - 1])) return -1;
   return cli === "opencode" && last === 0 ? -1 : last;
 }
 
@@ -128,15 +159,16 @@ function codexTask(args: string[]): SessionTask {
     kept.splice(at, named ? 2 : 1);
   }
   const reopened = kept.filter((a) => a !== "--last");
-  const last = reopened.length - 1;
-  const positional =
-    last >= 0 && !/^(-|exec$|e$)/.test(reopened[last]!) && !CODEX_VALUE_FLAGS.has(reopened[last - 1] ?? "");
-  return { cli: "codex", args: reopened, headless: reopened.includes("exec"), promptAt: positional ? last : -1 };
+  // The last bare word: we put the prompt first, and a caller usually puts it last.
+  const promptAt = reopened.findLastIndex(
+    (a, i) => !/^(-|exec$|e$)/.test(a) && !CODEX_VALUE_FLAGS.has(reopened[i - 1] ?? ""),
+  );
+  return { cli: "codex", args: reopened, headless: reopened.includes("exec"), promptAt };
 }
 
 export function readSessionTask(cli: HarnessId, args: string[]): SessionTask {
   if (cli === "codex") return codexTask(args);
-  const kept = withoutResumeFlags(args);
+  const kept = withoutResumeFlags(cli, args);
   const headless = cli === "opencode" ? kept[0] === "run" : kept.includes("-p") || kept.includes("--print");
   return { cli, args: kept, headless, promptAt: findPrompt(cli, kept) };
 }
@@ -161,8 +193,10 @@ export function rotatedArgs(
 /** Whether the argument is the prompt, or only says to run it. The next harness has its own way to. */
 function isPromptOrRun({ cli, args, promptAt }: SessionTask, at: number): boolean {
   const arg = args[at]!;
-  if (at === promptAt || PROMPT_FLAGS.includes(arg)) return true;
-  return cli === "opencode" ? at === 0 && arg === "run" : cli === "codex" && arg === "exec";
+  if (at === promptAt) return true;
+  // On codex `-p` names a profile and `-i` an image, which are the caller's to hear about.
+  if (cli === "codex") return arg === "exec";
+  return PROMPT_FLAGS.includes(arg) || (cli === "opencode" && at === 0 && arg === "run");
 }
 
 /**
