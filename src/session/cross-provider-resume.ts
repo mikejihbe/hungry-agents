@@ -6,7 +6,7 @@ import { expandTilde, type HungryPaths, toSafeFileSlug } from "../paths.js";
 import { codexHome, grokEnv, unsignedEnv } from "../harness/account-home.js";
 import { harnessArtifactPaths } from "../launch/harness-artifacts.js";
 import { isModelPattern, modelPatternRegExp } from "../config/models.js";
-import { findBinary } from "../harness/find-binary.js";
+import { commandFor, findBinary } from "../harness/find-binary.js";
 import {
   type AccountSpec,
   type CapabilityTier,
@@ -56,7 +56,7 @@ function runExport(
     Object.assign(env, account.env);
   }
   try {
-    const out = execFileSync(binary, args, {
+    const out = execFileSync(...commandFor(binary, args), {
       env,
       encoding: "utf8",
       maxBuffer: 8 * 1024 * 1024,

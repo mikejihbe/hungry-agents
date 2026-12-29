@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { grokEnv, unsignedEnv } from "../harness/account-home.js";
-import { findBinary } from "../harness/find-binary.js";
+import { commandFor, findBinary } from "../harness/find-binary.js";
 import type { AccountSpec } from "../types.js";
 import { clampFraction, parseTimestamp, percentReading, ProbeFailure, runProbe } from "./probe.js";
 import type { CollectorRunResult } from "./types.js";
@@ -87,7 +87,7 @@ function requestGrokBilling(account: AccountSpec, binary: string, socketArgs: st
   const timeoutMs = account.collector_options.timeout_ms ?? 7000;
   const manually = `via: hungry-agents set-quota ${account.id} <window> <pct>`;
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, ["agent", "stdio", ...socketArgs], {
+    const child = spawn(...commandFor(binary, ["agent", "stdio", ...socketArgs]), {
       env,
       stdio: ["pipe", "pipe", "pipe"],
     });

@@ -6,6 +6,7 @@ import type { AccountSpec } from "../types.js";
 import { ProbeFailure, runProbe } from "./probe.js";
 import { type HeaderBag, parseRetryAfterMs } from "../state/rate-limit.js";
 import type { CollectorRunResult } from "./types.js";
+import { commandFor } from "../harness/find-binary.js";
 
 /**
  * Cursor plan usage, read with the access token Cursor's CLI or IDE already
@@ -50,7 +51,7 @@ function authFileToken(path: string): string | null {
 
 function commandOutput(command: string, args: string[]): string | null {
   try {
-    const out = execFileSync(command, args, {
+    const out = execFileSync(...commandFor(command, args), {
       encoding: "utf8",
       timeout: 5000,
       stdio: ["ignore", "pipe", "ignore"],

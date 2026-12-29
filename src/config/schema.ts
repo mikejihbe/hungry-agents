@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { expandTilde, type HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
@@ -18,6 +18,7 @@ import {
   type ProjectOriginSpec,
   type WindowSpec,
 } from "../types.js";
+import { replaceFile } from "../state/file-lock.js";
 
 class ConfigValidationError extends Error {
   override name = "ConfigValidationError";
@@ -373,7 +374,7 @@ export function saveConfig(
     "# hungry-agents configuration (managed via CLI: `hungry-agents login`, `hungry-agents config`, `hungry-agents account`)";
   const tmpPath = `${paths.configFile}.${process.pid}.tmp`;
   writeFileSync(tmpPath, `${header}\n${stringifyToml({ model_patterns: true, ...withoutUndefined(validated) })}\n`, "utf8");
-  renameSync(tmpPath, paths.configFile);
+  replaceFile(tmpPath, paths.configFile);
 }
 
 export function writeEmptyConfigIfMissing(
