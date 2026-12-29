@@ -101,7 +101,7 @@ function nextClockTime(
   } catch {
     return null; // not a zone this system knows
   }
-  const start = Math.ceil((nowMs + 60_000) / 60_000) * 60_000;
+  const start = (Math.floor(nowMs / 60_000) + 1) * 60_000;
   for (let at = start; at <= start + 8 * 24 * 3_600_000; at += 60_000) {
     const shown = Object.fromEntries(clock.formatToParts(at).map((p) => [p.type, p.value]));
     const rightDay =
