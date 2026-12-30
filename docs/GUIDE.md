@@ -92,6 +92,8 @@ hungry-agents resume <lease-id>
 hungry-agents resume-session <id>    # reopen a session from any CLI on an account with quota
 ```
 
+A stopped session is resumed under its old lease id, so it keeps its place in the tree: its parent, its children and its unread messages still find it. The parent and any running children are told it is back, and the resumed session is told if its own parent isn't running. `resume` refuses a session that is still running; `resume-session` starts a separate copy of one. Lease records are deleted 7 days after a session ends, and the place in the tree goes with them.
+
 ## Delegate to child sessions
 
 Agents are instructed to start subtasks with `hungry-agents`. A child can run on another CLI, and reports to its parent when it finishes. You can also start one yourself from inside a session:

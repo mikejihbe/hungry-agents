@@ -19,6 +19,8 @@ import {
   pickRequestedMove,
   leaveAccount,
   moveLease,
+  announceResume,
+  reopenLease,
   notifyParent,
   readSessionTask,
   rotatedArgs,
@@ -103,21 +105,6 @@ async function placeSession(
   return { account: config.accounts.find((a) => a.id === chosen.account_id)!, modelSpec: chosen.model_spec };
 }
 
-/** Ends this session rather than have two of them work through one handoff. */
-function takeHandoff(store: FsStateStore, fromLeaseId: string, leaseId: string): void {
-  const holder = store.claimLeaseHandoff(fromLeaseId, leaseId)?.handoff_claimed_by;
-  if (!holder || holder === leaseId) return;
-  store.updateLease(leaseId, (l) => {
-    l.state = "EXITED";
-    l.ended_at_ms = Date.now();
-    l.exit_code = 1;
-  });
-  throw new Error(
-    `Session ${holder.slice(0, 8)} is already continuing that handoff. ` +
-      "See `hungry-agents agents status`, or pick another from `hungry-agents handoffs`.",
-  );
-}
-
 /** Records the session, and passes its id to whoever launched it. */
 function openLease(
   store: FsStateStore,
@@ -127,16 +114,22 @@ function openLease(
   sessionEnv: NodeJS.ProcessEnv,
 ): LeaseRecord {
   const resumedLeaseId = process.env["HUNGRY_AGENTS_RESUME_LEASE"];
-  const lease = store.createLease({
-    parent_lease_id: process.env["HUNGRY_AGENTS_PARENT_LEASE_ID"] ?? resumedLeaseId ?? null,
-    account_id: account.id,
-    cli: account.cli,
-    tier,
-    model_id: modelSpec.model ?? null,
-    pid: process.pid,
-    worktree_path: process.cwd(),
-    grace_remaining: graceCalls,
-  });
+  const run = { tier, pid: process.pid, worktree_path: process.cwd(), grace_remaining: graceCalls };
+  const asked = process.env["HUNGRY_AGENTS_PARENT_LEASE_ID"];
+  const lease = resumedLeaseId
+    ? reopenLease(
+        store,
+        resumedLeaseId,
+        { account_id: account.id, cli: account.cli, model_spec: modelSpec },
+        { ...run, parent_lease_id: asked },
+      )
+    : store.createLease({
+        ...run,
+        parent_lease_id: asked ?? null,
+        account_id: account.id,
+        cli: account.cli,
+        model_id: modelSpec.model ?? null,
+      });
   const rexBlock = process.env["REX_BLOCK"]?.trim();
   const sessionName = process.env["HUNGRY_AGENTS_SESSION_NAME"];
   delete sessionEnv["HUNGRY_AGENTS_SESSION_NAME"];
@@ -145,17 +138,14 @@ function openLease(
     if (sessionName) l.session_name = sessionName;
   });
 
-  // Only a resume takes over a handoff; a child must leave its parent's alone.
-  if (resumedLeaseId) {
-    takeHandoff(store, resumedLeaseId, lease.lease_id);
-    delete sessionEnv["HUNGRY_AGENTS_RESUME_LEASE"];
-  }
-  if (process.env[ATTACH_CHILD_ENV]) {
+  delete sessionEnv["HUNGRY_AGENTS_RESUME_LEASE"];
+  if (resumedLeaseId || process.env[ATTACH_CHILD_ENV]) {
     // One launch only: sessions started from inside this one must not re-attach.
     delete process.env[ATTACH_CHILD_ENV];
     delete sessionEnv[ATTACH_CHILD_ENV];
     try {
       attachChildSession(store, store.paths, lease);
+      if (resumedLeaseId) announceResume(store, lease);
     } catch (err) {
       log(`Could not attach to parent: ${err instanceof Error ? err.message : String(err)}`);
     }

@@ -35,7 +35,7 @@ Routing always happens at **new process launch**. In-process host subagents stay
 
 | Goal | Mechanism |
 |------|-----------|
-| Same task, new routed process | `dispatch` / `resume <lease-id>` + per-lease handoff (`checkpoint_handoff` MCP, `$HUNGRY_AGENTS_HANDOFF_FILE`) and git state |
+| Same task, new routed process | `dispatch`, or `resume <lease-id>` (same lease, same place in the tree) + per-lease handoff (`checkpoint_handoff` MCP, `$HUNGRY_AGENTS_HANDOFF_FILE`) and git state |
 | Delegated sub-work | `spawn` / `spawn_child`, `agents send` for context, child `agents post` for `status` / `result` |
 | Cross-workstream visibility | `agents status --all` |
 

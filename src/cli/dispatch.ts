@@ -52,10 +52,16 @@ function withHandoff(prompt: string, handoffFile: string | null): string {
   return `${prompt}\n\n---\n## Prior Quota-Rollover Handoff (\`${handoffFile}\`)\n\n${handoff}\n`;
 }
 
+/** True with no work to hand the CLI. An imported transcript counts as none, even when it reopens a lease. */
+function opensInteractively({ importContextFile, resumeLeaseId, extraArgs = [] }: DispatchOptions, prompt: string): boolean {
+  const handoffOnly = resumeLeaseId && !importContextFile;
+  return !prompt.trim() && !handoffOnly && extraArgs.length === 0;
+}
+
 /** The harness args that give the chosen CLI its work, or just open it when there is none. */
 function sessionArgs(cli: HarnessId, opts: DispatchOptions, prompt: string, store: FsStateStore): string[] {
   const { importContextFile, resumeLeaseId, extraArgs = [] } = opts;
-  if (!prompt.trim() && !resumeLeaseId && extraArgs.length === 0) {
+  if (opensInteractively(opts, prompt)) {
     const seed = opts.interactiveSeed ?? "Continue the task from the imported prior agent session.";
     return buildInteractiveArgs(cli, importContextFile ? buildImportSeedPrompt(seed, importContextFile) : "");
   }
@@ -67,9 +73,6 @@ function sessionArgs(cli: HarnessId, opts: DispatchOptions, prompt: string, stor
 function checkOptions(opts: DispatchOptions, store: FsStateStore): void {
   if (opts.importContextFile && !opts.cli && !opts.preferredCli) {
     throw new Error("dispatch with imported session context requires an explicit harness (--cli)");
-  }
-  if (opts.parentLeaseId && opts.resumeLeaseId) {
-    throw new Error("dispatch cannot combine resumeLeaseId with parentLeaseId");
   }
   if (opts.parentLeaseId && !store.getLease(opts.parentLeaseId)) {
     throw leaseNotFound(opts.parentLeaseId, "Parent lease");
@@ -108,7 +111,7 @@ function listAttempts(
 function readWork(config: HungryConfig, store: FsStateStore, opts: DispatchOptions) {
   const given = opts.specFile ? readFileSync(opts.specFile, "utf8") : (opts.prompt ?? "");
   const resumed = opts.resumeLeaseId ? store.getLease(opts.resumeLeaseId) : null;
-  if (!resumed) return { prompt: given, sessionName: opts.sessionName };
+  if (!resumed || opts.sessionName) return { prompt: given, sessionName: opts.sessionName };
   const { name } = exportSession(config, store.paths, resumed);
   return { prompt: given && namedPrompt(name, given), sessionName: name };
 }

@@ -77,10 +77,10 @@ export function buildSessionLaunchEnv(req: SessionLaunchRequest): NodeJS.Process
     HUNGRY_AGENTS_LEASE_OUT_FILE: req.leaseOutFile ?? newLeaseOutFilePath(),
   };
   if (req.resumeLeaseId) env["HUNGRY_AGENTS_RESUME_LEASE"] = req.resumeLeaseId;
-  if (req.parentLeaseId) {
-    env["HUNGRY_AGENTS_PARENT_LEASE_ID"] = req.parentLeaseId;
-    delete env["HUNGRY_AGENTS_RESUME_LEASE"];
-  }
+  else delete env["HUNGRY_AGENTS_RESUME_LEASE"];
+  // A resumed session keeps its own parent, not the one of the shell resuming it.
+  if (req.resumeLeaseId) delete env["HUNGRY_AGENTS_PARENT_LEASE_ID"];
+  if (req.parentLeaseId) env["HUNGRY_AGENTS_PARENT_LEASE_ID"] = req.parentLeaseId;
   if (req.attachAsChild) env["HUNGRY_AGENTS_ATTACH_CHILD"] = "1";
   if (req.importContextFile?.trim()) env["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"] = req.importContextFile.trim();
   if (req.maxRollovers !== undefined) env["HUNGRY_AGENTS_MAX_ROLLOVERS"] = String(req.maxRollovers);

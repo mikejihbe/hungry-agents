@@ -230,7 +230,8 @@ export interface LeaseRecord {
   exit_code: number | null;
   estimated_cached_tokens: number;
   handoff_path: string | null;
-  handoff_claimed_by: string | null;
+  /** Harness sessions this lease ran before it moved. */
+  earlier_session_ids?: string[];
   turns: OptimisticTurnEntry[];
   /** Last lease state announced to a harness that is told only on changes (agy). */
   notified_state?: LeaseState;

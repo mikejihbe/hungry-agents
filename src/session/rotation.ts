@@ -1,11 +1,15 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { hostname } from "node:os";
 import { buildHeadlessArgs, buildInteractiveArgs, HEADLESS } from "../harness/argv.js";
 import { preferredName } from "../harness/session-name.js";
+import { isRunning } from "../orchestration/close.js";
 import { withAgentsStore } from "../orchestration/db.js";
+import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import type { HungryPaths } from "../paths.js";
-import { FsStateStore } from "../state/fs-store.js";
+import { FsStateStore, isProcessAlive } from "../state/fs-store.js";
 import type {
     CandidateEvaluation,
+    CapabilityTier,
     HarnessId,
     HungryConfig,
     LeaseRecord,
@@ -326,7 +330,7 @@ export function leaveAccount(store: FsStateStore, leaseId: string): LeaseRecord 
 export function moveLease(
   store: FsStateStore,
   leaseId: string,
-  to: CandidateEvaluation,
+  to: Pick<CandidateEvaluation, "account_id" | "cli" | "model_spec">,
   graceCalls: number,
 ): LeaseRecord | null {
   return store.updateLease(leaseId, (l) => {
@@ -346,6 +350,89 @@ export function moveLease(
     delete l.move_requested;
     delete l.handoff_nudged;
     delete l.notified_state;
+    // Kept, so `resume-session <old id>` still finds this lease.
+    if (l.harness_session_id) l.earlier_session_ids = [...(l.earlier_session_ids ?? []), l.harness_session_id];
     delete l.harness_session_id;
   });
+}
+
+/** The process a resumed session runs in, and the parent it was asked to move under, if any. */
+interface ResumeRun {
+  tier: CapabilityTier;
+  pid: number;
+  worktree_path: string;
+  grace_remaining: number;
+  parent_lease_id?: string | undefined;
+}
+
+/**
+ * Reopens a stopped session under its own lease, as a move does, so it keeps its
+ * place in the tree. The check and the claim share the lock: of two resumes, one wins.
+ */
+export function reopenLease(
+  store: FsStateStore,
+  leaseId: string,
+  to: Parameters<typeof moveLease>[2],
+  { grace_remaining, parent_lease_id, ...run }: ResumeRun,
+): LeaseRecord {
+  const reopened = store.updateLease(leaseId, (l) => {
+    if (isRunning(l)) {
+      throw new Error(
+        `Session ${leaseId.slice(0, 8)} is still running, so there is nothing to resume. ` +
+          "To move it, run `hungry-agents handoff --move` inside it.",
+      );
+    }
+    Object.assign(l, run, { state: "ACTIVE", host: hostname(), ended_at_ms: null, exit_code: null });
+    if (parent_lease_id) l.parent_lease_id = parent_lease_id;
+    delete l.left_accounts;
+    delete l.window_name;
+    delete l.rex_block;
+  });
+  if (!reopened) throw new Error(`Lease "${leaseId}" no longer exists. See \`hungry-agents handoffs\`.`);
+  return moveLease(store, leaseId, to, grace_remaining)!;
+}
+
+const isUp = (lease: LeaseRecord): boolean => lease.state !== "EXITED" && isProcessAlive(lease.pid);
+
+/**
+ * Tells children still at work that their parent is back. A reported child is
+ * left alone, since mail from a parent reopens its task.
+ */
+function tellChildren(store: FsStateStore, parentId: string): void {
+  const waiting = store
+    .listAllLeases()
+    .filter((l) => l.parent_lease_id === parentId && isUp(l) && !hasReported(store.paths, l.lease_id));
+  withAgentsStore(store.paths, (agents) => {
+    for (const child of waiting) {
+      agents.insertMessage({
+        root_lease_id: resolveRootLeaseId(store, parentId) ?? parentId,
+        from_lease_id: parentId,
+        to_lease_id: child.lease_id,
+        kind: "status",
+        deliver: "hook",
+        body: `Your parent session ${parentId.slice(0, 8)} is running again and can reply. What you posted to it while it was stopped reaches it now.`,
+      });
+    }
+  });
+}
+
+/**
+ * Tells the sessions around a resumed one: its parent that it is back, its
+ * children the same, and the session itself where it stands.
+ */
+export function announceResume(store: FsStateStore, lease: LeaseRecord): void {
+  tellChildren(store, lease.lease_id);
+  const parentId = lease.parent_lease_id;
+  if (!parentId) return;
+  const parent = store.getLease(parentId);
+  const up = parent && isUp(parent);
+  store.updateLease(lease.lease_id, (l) => {
+    l.pending_notice = up
+      ? `[hungry-agents] You have been resumed as a child of session ${parentId.slice(0, 8)}. Report status and results with post_to_parent or \`hungry-agents agents post\`.`
+      : `[hungry-agents] You have been resumed, but your parent session ${parentId.slice(0, 8)} is not running. Do not wait for replies. ` +
+        (parent
+          ? "What you post to it is kept, and delivered if it is resumed."
+          : "Its record is gone, so nothing you post will be delivered; give your result to the user.");
+  });
+  notifyParent(store.paths, lease.lease_id, "Resumed after stopping, under the same lease id.");
 }
