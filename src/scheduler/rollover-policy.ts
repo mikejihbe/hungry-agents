@@ -169,7 +169,7 @@ export function decidePreToolUseVerdict(params: {
   if (nextState === "DRAINING") {
     return {
       ...allowed,
-      systemNotice: `[hungry-agents] Warning: ${accountId} reached drain watermark (${thresholds.summary}). Complete your current atomic edit, git add/commit or stash cleanly, call checkpoint_handoff (or write ${handoffTarget}), and end your turn: hungry-agents then moves this session to another account by itself. Do not just stop or ask the user to restart.`,
+      systemNotice: `[hungry-agents] Warning: ${accountId} reached drain watermark (${thresholds.summary}). Complete your current atomic edit, git add/commit or stash cleanly, call checkpoint_handoff (or write ${handoffTarget}), and end your turn: hungry-agents then moves this session to another account by itself. If the task is finished, just finish; it needs no handoff. Otherwise do not just stop or ask the user to restart.`,
     };
   }
   if (nextState !== "WRAPPING_UP" || input.category === "self_mcp") return allowed;
@@ -205,7 +205,7 @@ export function buildPostHookNotice(params: {
   const { accountId, handoffTarget, transition, summary } = params;
   switch (transition.nextState) {
     case "DRAINING":
-      return `[hungry-agents] Account ${accountId} is draining (${summary}). Wrap up current step, commit/stash, call checkpoint_handoff (or write ${handoffTarget}), and end your turn before 90%: hungry-agents then moves this session to another account by itself.`;
+      return `[hungry-agents] Account ${accountId} is draining (${summary}). Wrap up current step, commit/stash, call checkpoint_handoff (or write ${handoffTarget}), and end your turn before 90%: hungry-agents then moves this session to another account by itself. A finished task needs no handoff.`;
     case "WRAPPING_UP":
       return `[hungry-agents] Account ${accountId} reached its rollover limit (${summary}). Only git status/diff/add/commit/stash and checkpoint_handoff / ${handoffTarget} are permitted (${transition.graceRemaining} calls left). End your turn when done; hungry-agents then moves this session to another account.`;
     case "ROLLING_OVER":

@@ -4,11 +4,21 @@ import { closeSync, openSync, rmSync, statSync } from "node:fs";
 const LOCK_STALE_MS = 5_000;
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
 
+function isStale(lock: string): boolean {
+  const takenAt = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
+  return takenAt !== undefined && Date.now() - takenAt > LOCK_STALE_MS;
+}
+
 /** Waits a moment for whoever holds `lock`, or clears it if they are gone. */
 function awaitLock(lock: string): void {
-  const takenAt = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
-  if (takenAt !== undefined && Date.now() - takenAt > LOCK_STALE_MS) rmSync(lock, { force: true });
-  else Atomics.wait(sleeper, 0, 0, 2);
+  if (!isStale(lock)) {
+    Atomics.wait(sleeper, 0, 0, 2);
+    return;
+  }
+  // One waiter at a time, looking again, so none removes the lock another has just taken.
+  underLock(lock, () => {
+    if (isStale(lock)) rmSync(lock, { force: true });
+  });
 }
 
 /** Runs `action` while no other process is in here for the same file. */

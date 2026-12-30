@@ -214,7 +214,7 @@ export interface LeaseRecord {
   lease_id: string;
   parent_lease_id: string | null;
   account_id: string;
-  /** Dedupes transcript turns billed toward max_overage_usd. */
+  /** Transcript turns already counted toward max_overage_usd, billed or not. */
   billed_message_ids: string[];
   cli: HarnessId;
   tier: CapabilityTier;

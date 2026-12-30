@@ -274,7 +274,9 @@ async function* validateTarget(
   if (backend !== "hooks_only" || harness === "cursor") return;
   for (const scenario of HANDOFF_CASES) {
     const request = { prompt: buildHandoffSpawnPrompt(harness, scenario) };
-    const child = await spawnFor(target, { [CANARY_ENV]: canary, [SMOKE_DRAIN_ENV]: "1" }, request);
+    // It ends where it was drained: a move would outlive the check.
+    const env = { [CANARY_ENV]: canary, [SMOKE_DRAIN_ENV]: "1", HUNGRY_AGENTS_MAX_ROLLOVERS: "0" };
+    const child = await spawnFor(target, env, request);
     yield validateHandoff(childOf(child), scenario);
   }
 }

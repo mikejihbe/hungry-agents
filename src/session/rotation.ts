@@ -40,13 +40,15 @@ export function hasFreshHandoff(lease: LeaseRecord, handoffFile: string): boolea
   return existsSync(path) && statSync(path).mtimeMs >= lease.started_at_ms;
 }
 
+/** Whether the agent asked to move, or left a handoff on a draining account. */
+export function isHandedOff(lease: LeaseRecord, handoffFile: string): boolean {
+  return lease.move_requested === true || (lease.state === "DRAINING" && hasFreshHandoff(lease, handoffFile));
+}
+
 /** Whether a running harness should be stopped so the session can move. */
 export function isRotationDue(lease: LeaseRecord, nowMs: number, handoffFile: string): boolean {
   const spent = isQuotaSpent(lease.state);
-  const handedOff =
-    lease.move_requested === true ||
-    (lease.state === "DRAINING" && hasFreshHandoff(lease, handoffFile));
-  if (!spent && !handedOff) return false;
+  if (!spent && !isHandedOff(lease, handoffFile)) return false;
   const ended = lease.turn_ended_at_ms;
   if (ended) return nowMs - ended >= SETTLE_MS;
   return spent && nowMs - lease.heartbeat_at_ms >= IDLE_MS;

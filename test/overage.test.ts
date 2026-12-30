@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { attributeOverageTurn } from "../src/overage/attribution.js";
 import { isOverageSpendState } from "../src/overage/classify.js";
-import { recordOverageTurnUsd } from "../src/overage/ledger.js";
-import { readLatestUsageFromTranscriptSync } from "../src/overage/transcript.js";
+import { loadOverageLedger, recordOverageTurnUsd } from "../src/overage/ledger.js";
+import { readUsageFromTranscriptSync } from "../src/overage/transcript.js";
 import type { AccountQuotaView } from "../src/scheduler/account-quota-view.js";
 import type { WindowEvaluation } from "../src/types.js";
 import { sandbox, tempDir, writeJsonLines } from "./helpers.js";
@@ -63,6 +63,29 @@ describe("Paid overflow budgeting", () => {
     assert.equal(again.attributed_usd, first.attributed_usd);
   });
 
+  it("bills every turn written while paying, and none from before", () => {
+    const s = sandbox();
+    const account = s.account("claude:work", { max_overage_usd: 10 });
+    const { lease_id } = s.lease(account.id, { now_ms: NOW });
+    const rows = [{ ...turn("older-stint", { input_tokens: 100 }), timestamp: "2026-12-04T11:00:00Z" }];
+    const attribute = (paying: boolean, ...ids: string[]) => {
+      rows.push(...ids.map((id) => turn(id, { input_tokens: 100 })));
+      attributeOverageTurn({
+        paths: s.paths,
+        store: s.store,
+        account,
+        lease: s.store.getLease(lease_id)!,
+        quotaView: { inOverageSpendState: paying } as AccountQuotaView,
+        transcriptPath: writeJsonLines(join(s.tmp, "sess.jsonl"), rows),
+        nowMs: NOW,
+      });
+      return loadOverageLedger(s.paths, account.id, NOW).billed_message_ids;
+    };
+    assert.deepEqual(attribute(false, "included"), []);
+    // One message can span several rows.
+    assert.deepEqual(attribute(true, "denied", "denied", "last"), ["denied", "last"]);
+  });
+
   it("selects paid-overflow fallback only after included pools are exhausted", () => {
     const s = sandbox();
     s.account("claude:personal");
@@ -77,8 +100,8 @@ describe("Paid overflow budgeting", () => {
     assert.equal(routed.used_paid_overage_fallback, true);
   });
 
-  it("parses latest usage from jsonl transcript tail", () => {
-    const latest = readLatestUsageFromTranscriptSync(
+  it("parses each turn from a jsonl transcript tail", () => {
+    const [, latest] = readUsageFromTranscriptSync(
       writeJsonLines(join(tempDir(), "sess.jsonl"), [
         turn("a", { input_tokens: 100, output_tokens: 50 }),
         turn("b", { input_tokens: 200, output_tokens: 80, cache_read_input_tokens: 1000 }),

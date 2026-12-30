@@ -1,0 +1,114 @@
+---
+name: verify-quota-rollover
+description: >-
+  Formally verify Hungry Agents quota rollover, file-lock mutual exclusion, and paid-overflow
+  accounting (CeilingGate, RolloverContinuity, StateNoticeDelivery, LockMutualExclusion,
+  PaidOverageAccounting). Use when editing src/scheduler/rollover-*, src/scheduler/engine.ts,
+  src/hooks/managed-pipeline.ts, src/hooks/adapters.ts, src/hooks/opencode-plugin.ts,
+  src/handoff/fallback.ts, src/session/rotation.ts, src/launch/session-entry.ts,
+  src/state/file-lock.ts, src/state/fs-store.ts, or src/overage/*, or when debugging dropped
+  handoffs, premature session exits, lock races, lost quota/lease writes, or overage spend leaks.
+---
+
+# Verify Quota Rollover, File Locks & Paid Accounting
+
+Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overflow ledger accounting against live `src/` TypeScript code:
+
+1. **In-memory & temp `esbuild` compilation** of live `src/` (checks uncommitted edits directly without modifying `dist/`).
+2. **Breadth-first explicit-state model check (BFS)** across all reachable hook, handoff, child-report, supervisor-watch, and harness-exit orderings, reporting the shortest counterexample per broken rule.
+3. **Deterministic 2-worker `SharedArrayBuffer` syscall schedules** stepping two real OS worker threads across `node:fs` boundaries (`openSync`, `statSync`, `rmSync`, `readFileSync`, `writeFileSync`, `renameSync`) in `file-lock.ts`, `fs-store.ts`, `ledger.ts`, and `attribution.ts`.
+4. **`fast-check` input properties** over multi-window utilization vectors, paid-overflow dollar caps, monthly ledger resets, pricing math, grace budgets, and wrap-up shell filters.
+5. **End-to-end replay** against unmodified entrypoints (`session.mjs`, `hook.mjs`, `cli.mjs`, `opencode-plugin.mjs`) and real worker threads in an isolated `os.tmpdir()` sandbox.
+
+## Coverage & sync commit
+
+- **Sync commit:** `fe738fc527b870c95290b53b395fb3d9d7b6a418`
+
+| File | Covered functions / logic | Rule(s) |
+| --- | --- | --- |
+| `src/scheduler/rollover-policy.ts` | `computeWindowThresholds`, `computeOverageDollarThresholds`, `resolveLeaseStateTransition`, `decidePreToolUseVerdict`, `wrapUpShellObjection`, `buildPostHookNotice` | `CeilingGate`, `StateNoticeDelivery` |
+| `src/scheduler/rollover-engine.ts` | `evaluateHookEvent` (`judgeManagedEvent` optimistic burn, overage attribution trigger, state settlement, `turn_ended_at_ms`) | `CeilingGate`, `RolloverContinuity`, `StateNoticeDelivery`, `PaidOverageAccounting` |
+| `src/hooks/managed-pipeline.ts` | `runManagedHookPipeline`, `atStop`, `handoffNudge`, `onlyOnStateChange` | `RolloverContinuity`, `StateNoticeDelivery` |
+| `src/hooks/adapters.ts` | `renderHookOutcome` across `claude`, `agy`, `grok`, `opencode`, `codex` | `CeilingGate`, `StateNoticeDelivery` |
+| `src/hooks/opencode-plugin.ts` | `setup` (`execute.before`, `execute.after`, `context`, `experimental.idle`) | `StateNoticeDelivery` |
+| `src/handoff/fallback.ts` | `writeExplicitHandoff`, `ensureFallbackHandoffOnExit` | `RolloverContinuity` |
+| `src/session/rotation.ts` | `isQuotaSpent`, `hasFreshHandoff`, `isHandedOff`, `isRotationDue`, `hasReported`, `leaveAccount`, `moveLease`, `readSessionTask` | `CeilingGate`, `RolloverContinuity` |
+| `src/launch/session-entry.ts` | `hasMoreToDo`, `runHarness` watch interval (`SETTLE_MS` / `IDLE_MS`), `runSession` rollover loop | `RolloverContinuity` |
+| `src/state/file-lock.ts` | `underLock`, `awaitLock`, `replaceFile` (`LOCK_STALE_MS` reclamation) | `LockMutualExclusion` |
+| `src/state/fs-store.ts` | `atomicWriteJson`, `updateQuotaFile`, `recordAccountRateLimit`, `updateLease`, `recordOptimisticTurnOnLease`, `claimLeaseHandoff` | `LockMutualExclusion` |
+| `src/overage/account.ts` | `accountMaxOverageUsd` | `PaidOverageAccounting` |
+| `src/overage/classify.ts` | `isOverageSpendState` | `PaidOverageAccounting` |
+| `src/overage/transcript.ts` | `readUsageFromTranscriptSync` | `PaidOverageAccounting` |
+| `src/overage/ledger.ts` | `loadOverageLedger`, `recordOverageTurnUsd` | `PaidOverageAccounting` |
+| `src/overage/attribution.ts` | `attributeOverageTurn` | `PaidOverageAccounting` |
+| `src/scheduler/engine.ts` | `selectAccount` (`evaluatePaid` cap & fallback eligibility) | `PaidOverageAccounting` |
+
+Check whether your change or recent commits touched verified code:
+
+```bash
+git diff fe738fc527b870c95290b53b395fb3d9d7b6a418 -- \
+  src/scheduler/rollover-policy.ts \
+  src/scheduler/rollover-engine.ts \
+  src/scheduler/engine.ts \
+  src/hooks/managed-pipeline.ts \
+  src/hooks/adapters.ts \
+  src/hooks/opencode-plugin.ts \
+  src/handoff/fallback.ts \
+  src/session/rotation.ts \
+  src/launch/session-entry.ts \
+  src/state/file-lock.ts \
+  src/state/fs-store.ts \
+  src/overage/
+```
+
+## Run the check
+
+```bash
+node --disable-warning=ExperimentalWarning .agents/skills/verify-quota-rollover/scripts/verify-rollover.mjs
+```
+
+Useful flags:
+
+- `--rule <CeilingGate|RolloverContinuity|StateNoticeDelivery|LockMutualExclusion|PaidOverageAccounting>` — run one rule while iterating.
+- `--json` — emit structured counts, bounds, and counterexample steps.
+- `--runs <n> --seed <n>` — adjust `fast-check` sample count or seed (default `300` runs, seed `424242`).
+
+Exit codes: `0` when all checked rules hold, `1` when a rule fails with a counterexample, `2` on invalid flags or structural drift in `src/launch/session-entry.ts`. The script strips `HUNGRY_AGENTS_*` and `REX_*` from its own environment and writes only inside `os.tmpdir()`.
+
+## Verified rules
+
+All five pass at the sync commit.
+
+1. **`CeilingGate`**
+   - **Property:** Once a session reaches `WRAPPING_UP` or `ROLLING_OVER`, non-wrap-up tools are always denied, quota state never steps backward within an account stint, and after `wrap_up_grace_calls` wrap-up tools (or at `hard_abort_watermark`) every tool call is denied.
+   - **Harm:** An agent at or past its 90% rollover ceiling keeps running arbitrary commands and burns into paid overage or hard provider rate limits instead of wrapping up.
+2. **`RolloverContinuity`**
+   - **Property:** An unfinished session whose harness exits after `WRAPPING_UP`, `ROLLING_OVER`, `move_requested`, or a `DRAINING` handoff always rotates to another account (or exits `EXIT_QUOTA_ROLLOVER = 75` when none can run it), never exiting `0` as completed; a child with a current result and no move request never rotates.
+   - **Harm:** Unattended `hungry-agents dispatch` runs and headless child sessions silently exit `0` (`ok: true`) mid-task after obeying the 85% drain prompt to write a handoff and end their turn, abandoning unfinished work while reporting success.
+3. **`StateNoticeDelivery`**
+   - **Property:** A lease's `notified_state` marks a quota warning state (`DRAINING`, `WRAPPING_UP`, or `ROLLING_OVER`) only when a hook event actually delivers or queues that state's notice to the harness model.
+   - **Harm:** When a session crosses a quota threshold on an event whose harness drops notices, `notified_state` suppresses the warning on the next turn so the model never learns why its tools are restricted.
+4. **`LockMutualExclusion`**
+   - **Property:** At most one live writer executes inside `underLock(path, action)` at any moment—including when concurrent waiters reclaim an abandoned stale `.lock` file—and concurrent `updateLease`, `updateQuotaFile`, and `claimLeaseHandoff` calls never drop a committed write or let two active sessions claim one handoff.
+   - **Harm:** Two waiting hooks or sessions that reclaim the same stale `.lock` file unlink each other's freshly acquired lock and enter the critical section together, silently overwriting committed quota readings, 429 backoff counts, or lease updates.
+5. **`PaidOverageAccounting`**
+   - **Property:** Every completed transcript message while an account with `max_overage_usd` is in overage-spend state is billed once and never dropped—across multi-message turns and concurrent sessions on the same account—and once attributed spend reaches `max_overage_usd`, `selectAccount` stops routing paid fallback and `evaluateHookEvent` transitions the lease to `ROLLING_OVER`.
+   - **Harm:** Skipped non-final transcript messages or unlocked concurrent `recordOverageTurnUsd` writes permanently drop paid API spend from `overage/<account>.json`, letting unattended sessions spend money past `--max-overage`.
+
+## Scope, bounds, and exclusions
+
+- **Bounds checked:** All 5 required harnesses (`claude`, `agy`, `grok`, `opencode`, `codex`); `interactive` and `headless` modes; `root` and `child` roles (`none -> current -> stale` result lifecycle); `wrap_up_grace_calls = 2`; `2` account stints; `4` quota bands (`40%`, `86%`, `91%`, `95%`), optimistic `Stop` boundary crossing (`89.6% -> 90.1%`), and one mid-stint window reset back to `40%`; `2` concurrent OS worker threads across deterministic `node:fs` syscall schedules; `300` `fast-check` runs per continuous property.
+- **Not covered here:** `waitForAccount` sleep slicing in `src/scheduler/recovery.ts`, parent-child `agents.sqlite` mail-watcher races across cross-harness rotation (`src/hooks/mail-watch.ts`), Windows `EPERM` open-handle `replaceFile` retry loops beyond POSIX `renameSync`, and whether real installed CLI binaries load our hook configs (`npm run test:smoke:matrix`).
+
+## Judging a failure: real bug vs. modeling error
+
+1. **Read the `Replay:` verdict first.** Every rule replays its counterexample on unmodified compiled entrypoints or real OS worker threads (`CONFIRMED ON REAL PROCESS`, `CONFIRMED ON REAL PLUGIN`, `CONFIRMED ON REAL WORKER THREADS`, or `CONFIRMED ON REAL CODE`).
+2. **Walk the numbered steps against `src/`.** Each step names one real hook event, `FsStateStore` call, or `node:fs` syscall (`openSync`, `statSync`, `rmSync`, `readFileSync`, `writeFileSync`, `renameSync`). Open the covered file and verify every step is reachable in production.
+3. **Never weaken a rule to turn a real finding green.** Fix `scripts/verify-rollover.mjs` only when a step in the trace cannot happen in real execution; otherwise report or fix the product bug.
+
+## Updating the verification and sync commit
+
+1. **Code refactored with the same promise:** Keep `compileLiveRepo` imports and worker tasks in `.agents/skills/verify-quota-rollover/scripts/verify-rollover.mjs` pointing at the real functions in `src/`. If a new module under `src/state/` or `src/overage/` performs locked or ledger `node:fs` I/O, include its path in `gatedFsPlugin`'s `onResolve` filter.
+2. **Product promise changed on purpose:** Update `RULE_DOCS` and the corresponding assertion only when commit messages, docs, or tests explicitly change the contract.
+3. **Prove the check can still fail:** Temporarily introduce a one-line break in `src/` against each rule you touched, run `--rule <RuleName>` to confirm it turns `FAIL`, then revert the scratch break.
+4. **Advance the sync commit last:** Move `Sync commit:` forward and update baseline notes **only after** confirming `scripts/verify-rollover.mjs` describes every covered file at the new commit and `npx eslint .agents/skills/verify-quota-rollover/scripts/verify-rollover.mjs` passes.

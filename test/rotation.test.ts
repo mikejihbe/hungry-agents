@@ -114,6 +114,16 @@ describe("a session that runs out of quota", () => {
     assert.equal(t.store.getLease(leaseId)!.move_requested, undefined);
   });
 
+  it("carries on a headless run that ended its turn on a draining account", () => {
+    const t = workspace();
+    const drain = `${SPEND_QUOTA.replace("0.99", "0.92")}
+execFileSync(process.execPath, [${JSON.stringify(resolve("dist/cli.mjs"))}, "handoff", "--summary", "half done"]);`;
+    t.fakeCli("agy", agyScript(drain));
+    t.fakeCli("claude", "#!/bin/sh\nexit 9\n");
+    const res = t.run("session", ["--cli", "agy", "--", "-p", "fix the bug"]);
+    assert.equal(res.status, 9, res.stderr);
+  });
+
   it("tells a parent, and keeps the id its reports and close_child use", () => {
     const t = workspace();
     const parent = t.lease("claude:default").lease_id;

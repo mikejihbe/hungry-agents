@@ -7,7 +7,7 @@ import { parse } from "smol-toml";
 import { codexReadings } from "../src/collectors/codex.js";
 import { readHookReceipts } from "../src/hooks/receipts.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
-import { readLatestUsageFromTranscriptSync } from "../src/overage/transcript.js";
+import { readUsageFromTranscriptSync } from "../src/overage/transcript.js";
 import { codexRolloutToMarkdown } from "../src/session/cross-provider-resume.js";
 import { readSessionTask, rotatedArgs } from "../src/session/rotation.js";
 import { mail, sandbox, writeJson, writeJsonLines, fakeAppServer } from "./helpers.js";
@@ -199,9 +199,10 @@ describe("a codex rollout", () => {
   it("says what the last request used", () => {
     const s = sandbox();
     mkdirSync(s.tmp, { recursive: true });
-    const turn = readLatestUsageFromTranscriptSync(writeJsonLines(join(s.tmp, "rollout.jsonl"), rows));
+    const [turn] = readUsageFromTranscriptSync(writeJsonLines(join(s.tmp, "rollout.jsonl"), rows));
     assert.deepEqual(turn, {
       message_id: "t1",
+      at_ms: NaN,
       model: "gpt-6.2-sol",
       usage: { input: 90, output: 5, cache_write: 0, cache_read: 10 },
     });
