@@ -6,7 +6,8 @@
  * 1. Bundles live `src/` into `os.tmpdir()`, so uncommitted edits are checked.
  * 2. Runs the real `moveSession` (leaveAccount, heldAccounts, routeWorkForTier,
  *    the Claude collector, selectAccount, moveLease) on a fake clock against a
- *    fake provider on 127.0.0.1. Only `delay` in recovery.ts is replaced.
+ *    fake provider on 127.0.0.1. Only `delay` in recovery.ts is replaced, and
+ *    project/resolve.ts asks git each question once.
  * 3. Compares each wait with an independent model of which account a fresh look
  *    would accept, over fast-check worlds grouped into families by what frees
  *    the account.
@@ -14,21 +15,21 @@
  *    with only that process's clock, sleep and `fetch` guarded by a preload.
  */
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { availableParallelism, tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { availableParallelism } from "node:os";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import * as esbuild from "esbuild";
 import * as fc from "fast-check";
+import { ESBUILD_OPTIONS, makeScratchRoot, REPO_ROOT } from "./verify-rollover.mjs";
 
 // Nothing of a surrounding managed session, or of the user's sign-ins, may leak in.
 for (const key of Object.keys(process.env)) {
   if (/^(HUNGRY_AGENTS|REX|CLAUDE|ANTHROPIC)_|^(GROK_HOME|CODEX_HOME)$/.test(key)) delete process.env[key];
 }
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const SEC = 1_000;
 const MIN = 60 * SEC;
 const HOUR = 60 * MIN;
@@ -36,14 +37,14 @@ const DAY_MIN = 24 * 60;
 /** Fixed, and 10 hours before a month ends, so a paid budget can renew during a wait. */
 const T0 = Date.parse("2026-12-31T14:00:00Z");
 const HORIZON_MS = 30 * HOUR;
-/** How long a provider takes to answer. Without it a reading would be exactly 5m old at the next look, which no real one is. */
+/** How long a provider takes to answer. Without it a reading would be exactly 10m old at the next look, which no real one is. */
 const ANSWER_MS = 200;
 /** The hold a left account must stay out for. Stated here, not read from src. */
 const HOLD_MS = 15 * MIN;
 /** Shortest gap between two looks, unless a hold ends sooner. */
 const MIN_GAP_MS = 30 * SEC;
 /** Shortest gap between two questions to one provider. */
-const PROBE_GAP_MS = 5 * MIN;
+const PROBE_GAP_MS = 10 * MIN;
 const TIER = "medium";
 const WINDOWS = { "5h": 5 * HOUR, "7d": 168 * HOUR };
 
@@ -52,7 +53,7 @@ const PROPERTIES = {
     "A waiting session takes an account within the wake bound of that account becoming usable (not held, not busy, provider answering, and use below its limit and pace), and does not give up while one will become usable without anyone acting.",
   NeverPicksHeld: "A waiting session never takes an account it left less than 15 minutes ago.",
   NeverBusyLoops:
-    "Looks are at least 30s apart unless a hold ends between them, every sleep is 1ms to 30s, and one provider is asked at most every 5 minutes and never during its cooldown.",
+    "Looks are at least 30s apart unless a hold ends between them, every sleep is 1ms to 30s, and one provider is asked at most every 10 minutes and never during its cooldown.",
 };
 
 const HELP = `Usage: node --disable-warning=ExperimentalWarning .agents/skills/verify-quota-rollover/scripts/verify-waiting.mjs [options]
@@ -64,7 +65,7 @@ Options:
   --family <name>        Run one family of worlds (see FAMILIES in the script)
   --runs <n>             fast-check runs per family (default: 60)
   --seed <n>             fast-check seed (default: 424242)
-  --bound-minutes <n>    Wake bound (default: 6: the 5m retry, 30s padding and one 30s sleep)
+  --bound-minutes <n>    Wake bound (default: 11: the 10m retry, 30s padding and one 30s sleep)
   --no-replay            Skip replays on dist/session.mjs
   --json                 Print a JSON report
   --help, -h             Show this help
@@ -82,7 +83,7 @@ function parseCli() {
         family: { type: "string" },
         runs: { type: "string", default: "60" },
         seed: { type: "string", default: "424242" },
-        "bound-minutes": { type: "string", default: "6" },
+        "bound-minutes": { type: "string", default: "11" },
         "no-replay": { type: "boolean", default: false },
         json: { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
@@ -114,15 +115,6 @@ async function compile(scratch) {
   ) {
     throw new Error("src/launch/session-entry.ts or src/scheduler/recovery.ts changed shape; update verify-waiting.mjs");
   }
-  const shared = {
-    bundle: true,
-    platform: "node",
-    target: "node22",
-    format: "esm",
-    absWorkingDir: REPO_ROOT,
-    external: ["node:*", "node-pty"],
-    logLevel: "silent",
-  };
   const seams = {
     name: "waiting-seams",
     setup(build) {
@@ -159,7 +151,7 @@ async function compile(scratch) {
   const apiFile = join(scratch, "api.mjs");
   await Promise.all([
     esbuild.build({
-      ...shared,
+      ...ESBUILD_OPTIONS,
       outfile: apiFile,
       plugins: [seams],
       stdin: {
@@ -180,7 +172,7 @@ async function compile(scratch) {
       },
     }),
     esbuild.build({
-      ...shared,
+      ...ESBUILD_OPTIONS,
       entryPoints: {
         cli: join(REPO_ROOT, "src/cli/main.ts"),
         session: entry,
@@ -436,7 +428,7 @@ function checkLooks(world, looks, asked) {
     const times = asked.filter((a) => a.index === index).map((a) => a.atMs);
     const tooSoon = times.findIndex((at, i) => i > 0 && at - times[i - 1] < PROBE_GAP_MS);
     if (tooSoon !== -1) {
-      throw new Broken("NeverBusyLoops", `asked ${nameOf(index)}'s provider twice within 5m, at ${clockText(times[tooSoon])}`);
+      throw new Broken("NeverBusyLoops", `asked ${nameOf(index)}'s provider twice within 10m, at ${clockText(times[tooSoon])}`);
     }
   }
 }
@@ -966,8 +958,7 @@ async function main() {
     process.exit(2);
   }
   const startedAt = realNow();
-  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "ha-verify-waiting-")));
-  process.on("exit", () => rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const scratch = makeScratchRoot("ha-verify-waiting-");
   const bin = join(scratch, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -992,7 +983,8 @@ async function main() {
       const move = name === "NeverPicksHeld" ? requested.broken : null;
       return { name, property, ok: failed.length === 0 && edges.length === 0 && !move, failed, edges, move };
     });
-  const ok = report.every((r) => r.ok);
+  // A family that failed on any property stopped early, so it vouches for none of the others.
+  const ok = report.every((r) => r.ok) && families.every((f) => f.ok);
   const stats = {
     waits: runs,
     looks: looksTotal,
@@ -1029,7 +1021,8 @@ function print(report, families, stats) {
     console.log("");
   }
   for (const f of families) {
-    console.log(`${f.ok ? "pass" : "fail"}  ${f.family} (${f.runs} runs${f.ok ? `, ${JSON.stringify(f.outcomes)}` : ""})${f.safety ? `; ${f.safety}` : ""}`);
+    const said = f.ok ? `, ${JSON.stringify(f.outcomes)}` : `, ${f.property}: ${f.finding}`;
+    console.log(`${f.ok ? "pass" : "fail"}  ${f.family} (${f.runs} runs${said})${f.safety ? `; ${f.safety}` : ""}`);
   }
 }
 

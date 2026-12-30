@@ -111,7 +111,7 @@ describe("resume-session routing", () => {
     }
     assert.match(said, /agy:default: window/);
     assert.match(said, /claude:default: window/);
-    assert.match(said, /no quota available, \S+ regains quota in 1h0\dm at .*[AP]M \S+; checking every 5m/);
+    assert.match(said, /no quota available, \S+ regains quota in 1h0\dm at .*[AP]M \S+; checking every 10m/);
     assert.deepEqual(t.launches(), []);
   });
 });

@@ -362,6 +362,25 @@ export function loadConfig(paths: HungryPaths = resolveHungryPaths()): HungryCon
   return loadConfigFromTomlString(readFileSync(paths.configFile, "utf8"), paths);
 }
 
+/**
+ * Reads the config into `config` again, so that a long wait sees accounts added or
+ * changed since. A file that cannot be read is said once, and the last one stands.
+ */
+export function configRefresher(config: HungryConfig, paths: HungryPaths, log: (line: string) => void) {
+  let failing = false;
+  return (): HungryConfig => {
+    try {
+      if (!existsSync(paths.configFile)) throw new Error(`${paths.configFile} is missing`);
+      Object.assign(config, loadConfig(paths));
+      failing = false;
+    } catch (err) {
+      if (!failing) log(`Keeping the config read earlier: ${err instanceof Error ? err.message : String(err)}`);
+      failing = true;
+    }
+    return config;
+  };
+}
+
 /** TOML has no undefined, so drop those keys. NaN stays, for validation to refuse. */
 function withoutUndefined(value: unknown): Record<string, unknown> {
   const keepNaN = (_key: string, v: unknown) => (Number.isNaN(v) ? "NaN" : v);

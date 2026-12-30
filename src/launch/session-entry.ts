@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { loadConfig } from "../config/schema.js";
+import { configRefresher, loadConfig } from "../config/schema.js";
 import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { ATTACH_CHILD_ENV, attachChildSession } from "../orchestration/attach.js";
 import { resolveHungryPaths } from "../paths.js";
@@ -196,9 +196,8 @@ async function moveSession({ config, store, tier, task, lease, graceCalls }: Mov
   const left = leaveAccount(store, leaseId) ?? lease;
   log(`Handing off from "${left.account_id}"; moving this session to another account.`);
 
-  // Read again at each look: an account may be added or changed during a wait.
-  const route = () =>
-    routeWorkForTier(Object.assign(config, loadConfig(paths)), store, paths, { tier, emitScope: false });
+  const refresh = configRefresher(config, paths, log);
+  const route = () => routeWorkForTier(refresh(), store, paths, { tier, emitScope: false });
   const waitForQuota = () =>
     waitForAccount({
       config,
@@ -314,6 +313,7 @@ async function runSession(): Promise<void> {
       userArgv: [...userArgv, ...nameArgs(account.cli, store.getLease(leaseId)?.session_name, headless)],
       paths,
       baseEnv: sessionEnv,
+      config,
     });
     if (account.cli === "codex") {
       await trustCodexHooks(binary, env).catch((err: Error) =>

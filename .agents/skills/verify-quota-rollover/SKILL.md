@@ -103,9 +103,9 @@ All five pass at the sync commit.
 
 `scripts/verify-waiting.mjs` checks `waitForAccount` in `src/scheduler/recovery.ts` by running the real `moveSession` and `waitForAccount` on a fake clock against a fake provider on 127.0.0.1. It replays each wake failure on an unmodified `dist/session.mjs`. `npm run verify` runs it after the rollover check; run it alone when editing `recovery.ts` or how `session-entry.ts` and `dispatch.ts` route during a wait.
 
-- **`WakesWhenFree`:** a waiting session takes an account within 6 minutes of it becoming usable, and does not give up while one will become usable without anyone acting.
+- **`WakesWhenFree`:** a waiting session takes an account within 11 minutes of it becoming usable, and does not give up while one will become usable without anyone acting.
 - **`NeverPicksHeld`:** it never takes an account it left less than 15 minutes ago.
-- **`NeverBusyLoops`:** looks are at least 30s apart unless a hold ends between them, and one provider is asked at most every 5 minutes and never during its cooldown.
+- **`NeverBusyLoops`:** looks are at least 30s apart unless a hold ends between them, and one provider is asked at most every 10 minutes and never during its cooldown.
 
 Flags are `--rule`, `--family`, `--runs`, `--seed`, `--bound-minutes`, `--no-replay` and `--json` (`--help` explains them). `dispatch`'s own config reload is not covered.
 
