@@ -63,6 +63,16 @@ export function hasReported(paths: HungryPaths, leaseId: string): boolean {
   return withAgentsStore(paths, (agents) => agents.hasCurrentResult(leaseId));
 }
 
+/**
+ * Whether this session goes on from another account. Its harness is about to be
+ * stopped, and whatever that is told now is lost with it.
+ */
+export function isMoving(store: FsStateStore, lease: LeaseRecord): boolean {
+  if (lease.between_accounts) return true;
+  if (!isQuotaSpent(lease.state) && !isHandedOff(lease, store.handoffFilePath(lease.lease_id))) return false;
+  return lease.move_requested === true || !hasReported(store.paths, lease.lease_id);
+}
+
 export function notifyParent(paths: HungryPaths, leaseId: string, body: string): void {
   withAgentsStore(paths, (agents) => {
     const spawn = agents.getSpawnByChild(leaseId);

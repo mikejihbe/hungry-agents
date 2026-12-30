@@ -18,6 +18,8 @@ const DEFAULT_BUSY_TIMEOUT_MS = 5000;
 const UNREAD = `m.to_lease_id = ? AND NOT EXISTS (
   SELECT 1 FROM acks a WHERE a.message_id = m.id AND a.ack_type = 'hook_presented'
 )`;
+/** Messages that should not wait for the parent's next turn. */
+const WAKE_KINDS = ["result", "question"];
 
 /** Shared orchestration store for all workstreams (`root_lease_id` on every row). */
 export function agentsDbPath(paths: HungryPaths): string {
@@ -165,8 +167,32 @@ export class AgentsStore {
     return this.get<{ c: number }>(`SELECT COUNT(*) AS c FROM messages m WHERE ${UNREAD}`, toLeaseId)!.c;
   }
 
+  /** The next batch of unread mail, in the order it was sent. What wakes a parent goes ahead of older notes. */
   listPendingForHook(toLeaseId: string, limit = 20): MessageRow[] {
-    return this.all(`SELECT m.* FROM messages m WHERE ${UNREAD} ORDER BY m.created_at_ms ASC LIMIT ?`, toLeaseId, limit);
+    const wakes = `m.kind IN (${WAKE_KINDS.map((kind) => `'${kind}'`).join()})`;
+    return this.all(
+      `SELECT * FROM (SELECT m.* FROM messages m WHERE ${UNREAD} ORDER BY ${wakes} DESC, m.created_at_ms LIMIT ?)
+       ORDER BY created_at_ms`,
+      toLeaseId,
+      limit,
+    );
+  }
+
+  /** Marks the next batch as read and returns it, to one reader only. `toWake` leaves it when nothing there wakes a parent. */
+  takeUnread(toLeaseId: string, toWake = false): MessageRow[] {
+    // Most looks find nothing, and need not wait for whoever is writing.
+    if (this.countUnread(toLeaseId) === 0) return [];
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const unread = this.listPendingForHook(toLeaseId);
+      const taken = toWake && !unread.some((m) => WAKE_KINDS.includes(m.kind)) ? [] : unread;
+      this.markHookPresented(taken.map((m) => m.id));
+      this.db.exec("COMMIT");
+      return taken;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   markHookPresented(messageIds: string[]): void {
@@ -244,6 +270,11 @@ export class AgentsStore {
 
   listSpawnsForRoot(rootLeaseId: string): SpawnRow[] {
     return this.all(`SELECT * FROM spawns WHERE root_lease_id = ? ORDER BY created_at_ms ASC`, rootLeaseId);
+  }
+
+  /** By parent, not root: a session resumed inside another gets a new root, and its children's rows keep the old one. */
+  listSpawnsForParent(parentLeaseId: string): SpawnRow[] {
+    return this.all(`SELECT * FROM spawns WHERE parent_lease_id = ?`, parentLeaseId);
   }
 
   endSpawn(childLeaseId: string, endedAtMs: number): void {

@@ -94,7 +94,7 @@ async function compile() {
     export { openAgentsStore, withAgentsStore } from "./src/orchestration/db.ts";
     export { drainAgentsForHook } from "./src/orchestration/hook-drain.ts";
     export { resolveHungryPaths } from "./src/paths.ts";
-    export { announceResume, isQuotaSpent, isRotationDue, leaveAccount, moveLease, reopenLease } from "./src/session/rotation.ts";
+    export { announceResume, isRotationDue, leaveAccount, moveLease, reopenLease } from "./src/session/rotation.ts";
     export { FsStateStore } from "./src/state/fs-store.ts";
   `;
   await Promise.all([
@@ -197,7 +197,7 @@ class InProcess {
       const input = parse(JSON.stringify(payload), event);
       const verdict = api.runManagedHookPipeline({ leaseId, input, paths, store, harness, config });
       // `holdTurnOpen` in hook-entry.ts: codex's Stop goes on to watch unless this says otherwise.
-      const holds = harness === "codex" && event === "Stop" && !verdict.continueWith && !api.isQuotaSpent(verdict.leaseState);
+      const holds = harness === "codex" && event === "Stop" && !verdict.continueWith;
       return { ...api.renderHookOutcome(harness, input, verdict), holds };
     });
   }
@@ -239,6 +239,7 @@ class RealProcesses {
   get now() {
     return Date.now();
   }
+  on = async (_, use) => use();
   async pass(ms) {
     if (ms >= SETTLED_MS) await delay(ms);
   }
@@ -313,11 +314,18 @@ class World {
     const w = new World();
     const s = sandbox(Driver.root);
     Object.assign(w, { s, harness, driver: new Driver(s) });
-    w.other = s.lease("claude");
-    w.parent = s.lease(harness);
-    w.child = s.lease("claude", w.parent);
-    w.sibling = s.lease("claude", w.parent);
-    for (const child of [w.child, w.sibling]) spawnRow(s, w.parent, child);
+    // Leases carry the time they started, so they are made and moved on the driver's clock.
+    await w.driver.on(null, () => {
+      w.other = s.lease("claude");
+      w.parent = s.lease(harness);
+      w.child = s.lease("claude", w.parent);
+      w.sibling = s.lease("claude", w.parent);
+    });
+    for (const child of [w.child, w.sibling]) {
+      spawnRow(s, w.parent, child);
+      // Their hooks have run, as they have by the time a child calls a tool to report.
+      s.store.updateLease(child, (l) => void (l.harness_session_id = child));
+    }
     await w.openHarness();
     return w;
   }
@@ -378,9 +386,11 @@ class World {
     for (const r of this.results) r.readIn = r.readIn.filter((read) => read.acted || read.stint !== this.stint);
     this.stint++;
     this.harness = HARNESSES[(HARNESSES.indexOf(this.harness) + 1) % HARNESSES.length];
-    api.leaveAccount(this.s.store, this.parent);
     const account = this.s.config.accounts.find((a) => a.cli === this.harness);
-    api.moveLease(this.s.store, this.parent, { account_id: account.id, cli: account.cli, model_spec: account.models.medium }, 4);
+    await this.driver.on(null, () => {
+      api.leaveAccount(this.s.store, this.parent);
+      api.moveLease(this.s.store, this.parent, { account_id: account.id, cli: account.cli, model_spec: account.models.medium }, 4);
+    });
     await this.openHarness();
   }
 
@@ -448,9 +458,11 @@ class World {
     const account = config.accounts.find((a) => a.cli === this.harness);
     const to = { account_id: account.id, cli: account.cli, model_spec: account.models.medium };
     const run = { tier: "medium", pid: process.pid, worktree_path: tmp, grace_remaining: 4, parent_lease_id: under };
-    const lease = api.reopenLease(store, this.parent, to, run);
-    api.attachChildSession(store, paths, lease, {});
-    api.announceResume(store, lease);
+    await this.driver.on(null, () => {
+      const lease = api.reopenLease(store, this.parent, to, run);
+      api.attachChildSession(store, paths, lease, {});
+      api.announceResume(store, lease);
+    });
     this.up = true;
     this.stint++;
     await this.openHarness();
@@ -679,7 +691,7 @@ class Pair {
     const child = s.lease("claude", parent);
     spawnRow(s, parent, child);
     if (mail) api.runAgentsPost(s.store, s.paths, { from_lease_id: child, body: "RESULT", kind: "result", outcome: "succeeded" });
-    const claim = join(s.paths.orchestrationDir, "watchers", `${parent}.pid`);
+    const claim = join(s.paths.orchestrationDir, "watchers", `${parent}-${s.store.getLease(parent).started_at_ms}.pid`);
     if (stale) {
       mkdirSync(dirname(claim), { recursive: true });
       writeFileSync(claim, String(DEAD_PID));
@@ -696,6 +708,8 @@ class Pair {
     while ([0, 1].some((id) => this.settled(id) !== 2)) [0, 1].forEach((id) => this.run(id, MOST_STEPS));
     const outcomes = await Promise.all(answers);
     const unread = api.withAgentsStore(s.paths, (db) => db.countUnread(parent));
+    const broken = raceVerdict({ jobs, mail }, outcomes, unread)
+      ?? (stale && readFileSync(claim, "utf8") === String(DEAD_PID) ? "neither watcher took over the dead one's claim" : null);
     rmSync(s.paths.leasesDir, { recursive: true, force: true });
     await Promise.all([0, 1].map((id) => {
       const answer = this.answer(id);
@@ -703,7 +717,7 @@ class Pair {
       return answer;
     }));
     rmSync(s.tmp, { recursive: true, force: true });
-    return { took, broken: raceVerdict({ jobs, mail }, outcomes, unread) };
+    return { took, broken };
   }
 }
 

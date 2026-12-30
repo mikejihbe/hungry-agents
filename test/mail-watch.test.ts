@@ -104,12 +104,84 @@ test("a child that already reported is not awaited until the parent writes to it
 // The watcher's half of this is in mail-race.test.ts.
 test("a Stop hook delivers a report that lands while it looks for running children", (t) => {
   const s = setup();
-  const listSpawns = s.agents.listSpawnsForRoot.bind(s.agents);
+  const listSpawns = s.agents.listSpawnsForParent.bind(s.agents);
   let posted = false;
-  t.mock.method(AgentsStore.prototype, "listSpawnsForRoot", (root: string) => {
+  t.mock.method(AgentsStore.prototype, "listSpawnsForParent", (parent: string) => {
     if (!posted) posted = !!s.post("result", "PR is up");
-    return listSpawns(root);
+    return listSpawns(parent);
   });
   assert.match(stop("agy", s, {}).reason ?? "", /PR is up/);
+  s.agents.close();
+});
+
+test("a child that reports in the middle of its turn is awaited until the turn ends", async () => {
+  const s = setup();
+  s.store.updateLease(s.child, (l) => void (l.harness_session_id = "child-session"));
+  s.post("result", "first half");
+  assert.match((await s.watch()) ?? "", /first half/);
+  const watching = s.watch();
+  setTimeout(() => s.post("result", "second half"), 50);
+  assert.match((await watching) ?? "", /second half/);
+  s.store.updateLease(s.child, (l) => void (l.turn_ended_at_ms = Date.now()));
+  assert.equal(await s.watch(), undefined);
+  s.agents.close();
+});
+
+test("a Stop hook that hands over one report still asks to wait for the other children", () => {
+  const s = setup();
+  s.store.updateLease(s.child, (l) => void (l.harness_session_id = "child-session"));
+  s.post("result", "first half");
+  assert.match(stop("grok", s, { stopHookActive: true }).reason ?? "", /first half[\s\S]*agents wait --lease/);
+  s.agents.close();
+});
+
+test("a parent resumed inside another session still waits for its children", async () => {
+  const s = setup();
+  const other = s.lease().lease_id;
+  s.store.updateLease(s.parent, (l) => void (l.parent_lease_id = other));
+  const watching = s.watch();
+  setTimeout(() => s.post("result", "PR is up"), 50);
+  assert.match((await watching) ?? "", /PR is up/);
+  s.agents.close();
+});
+
+test("a watcher ends without the mail when the session moves, and does not hold back the next one", async () => {
+  for (const move of [{ move_requested: true }, { between_accounts: true }, { started_at_ms: Date.now() + 5_000 }]) {
+    const s = setup();
+    const left = s.watch();
+    s.store.updateLease(s.parent, (l) => void Object.assign(l, move));
+    s.post("result", "PR is up");
+    assert.equal(await left, undefined, JSON.stringify(move));
+    assert.equal(s.agents.countUnread(s.parent), 1);
+    s.store.updateLease(s.parent, (l) => void Object.assign(l, { move_requested: false, between_accounts: false }));
+    assert.match((await s.watch()) ?? "", /PR is up/);
+    s.agents.close();
+  }
+});
+
+test("a result is not held up by the notes sent before it", async () => {
+  const s = setup();
+  for (let i = 0; i < 30; i++) s.agents.insertMessage(mail(s.child, s.parent, `note ${i}.`, { kind: "status", created_at_ms: i }));
+  s.post("result", "PR is up");
+  assert.match((await s.watch()) ?? "", /note 0\.[\s\S]*note 18\.[\s\S]*PR is up/);
+  assert.equal(s.agents.countUnread(s.parent), 11);
+  assert.equal(await s.watch(), undefined, "notes alone wake nobody");
+  assert.equal(s.agents.countUnread(s.parent), 11);
+  s.agents.close();
+});
+
+test("mail stays unread when marking it fails", (t) => {
+  const s = setup();
+  s.post("status", "halfway");
+  s.post("result", "PR is up");
+  const insertAck = s.agents.insertAck.bind(s.agents);
+  let acks = 0;
+  const failing = t.mock.method(s.agents, "insertAck", (...args: Parameters<typeof insertAck>) => {
+    if (++acks === 2) throw new Error("disk full");
+    insertAck(...args);
+  });
+  assert.throws(() => s.agents.takeUnread(s.parent), /disk full/);
+  failing.mock.restore();
+  assert.equal(s.agents.takeUnread(s.parent).length, 2);
   s.agents.close();
 });

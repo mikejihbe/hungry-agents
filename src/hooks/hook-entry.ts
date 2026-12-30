@@ -6,7 +6,6 @@ import { resolveHungryPaths } from "../paths.js";
 import { probeInBackgroundIfStale } from "../scheduler/probe-refresh.js";
 import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import type { HookVerdict } from "../scheduler/rollover-types.js";
-import { isQuotaSpent } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   applyHookIo,
@@ -44,8 +43,7 @@ async function watchMail(leaseId: string): Promise<never> {
 
 /** Nothing can wake an idle codex, so its turn stays open until a child reports. */
 async function holdTurnOpen(verdict: HookVerdict, session: Parameters<typeof watchForChildMail>[0]): Promise<void> {
-  if (verdict.continueWith || isQuotaSpent(verdict.leaseState)) return;
-  verdict.continueWith = await watchForChildMail(session);
+  verdict.continueWith ??= await watchForChildMail(session);
 }
 
 async function main(): Promise<void> {
