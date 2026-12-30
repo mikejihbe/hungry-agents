@@ -7,6 +7,10 @@ import type { LeaseRecord } from "../types.js";
 /** Marks a handoff we wrote because the agent left none. */
 export const FALLBACK_HANDOFF_TITLE = "Automatic Rollover Handoff (Zero-Token Fallback)";
 
+/** What to tell an agent whose task may already be finished. */
+export const IF_FINISHED =
+  "If the task is finished, hand nothing off: a child posts its result to its parent, and any other session runs `hungry-agents handoff --done` (or checkpoint_handoff with done=true). Then end your turn.";
+
 function gitOutput(cwd: string, ...args: string[]): string | null {
   try {
     const stdio: ["ignore", "pipe", "ignore"] = ["ignore", "pipe", "ignore"];
@@ -69,8 +73,24 @@ export function writeExplicitHandoff(params: {
     l.handoff_path = handoffPath;
     l.heartbeat_at_ms = nowMs;
     if (move) l.move_requested = true;
+    delete l.finished;
   });
   return { handoffPath, next: afterHandoff(lease, move) };
+}
+
+/** Records that nothing is left to do, and returns what the agent should do next. */
+export function markFinished(store: FsStateStore, lease: LeaseRecord): string {
+  if (lease.parent_lease_id) {
+    throw new Error(
+      'A child finishes by posting its result: hungry-agents agents post --kind result --outcome succeeded --body "…" (or MCP post_to_parent)',
+    );
+  }
+  store.updateLease(lease.lease_id, (l) => {
+    l.finished = true;
+    l.handoff_path = null;
+    delete l.move_requested;
+  });
+  return "Saved. End your turn now. This session will end, not move, if its account runs out of quota. A new request reopens the task.";
 }
 
 /** What the agent should do once its handoff is saved. */
@@ -94,7 +114,7 @@ export function ensureFallbackHandoffOnExit(
   lease: LeaseRecord,
   nowMs: number = Date.now(),
 ): string | null {
-  if (!["DRAINING", "WRAPPING_UP", "ROLLING_OVER"].includes(lease.state)) return null;
+  if (lease.finished || !["DRAINING", "WRAPPING_UP", "ROLLING_OVER"].includes(lease.state)) return null;
   let handoffPath = store.handoffFilePath(lease.lease_id);
   if (!existsSync(handoffPath) || statSync(handoffPath).mtimeMs < lease.started_at_ms) {
     const lastCommit = gitOutput(lease.worktree_path, "log", "-1", "--oneline") ?? "none";

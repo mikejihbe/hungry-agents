@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { beforeEach, describe, it } from "node:test";
-import { writeExplicitHandoff } from "../src/handoff/fallback.js";
+import { markFinished, writeExplicitHandoff } from "../src/handoff/fallback.js";
 import { type HookHarness, renderHookOutcome } from "../src/hooks/adapters.js";
 import { runManagedHookPipeline } from "../src/hooks/managed-pipeline.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
@@ -88,17 +88,40 @@ for (const harness of Object.keys(KEEP_GOING) as HookHarness[]) {
       assert.doesNotMatch(stop().verdict.continueWith ?? "", /record a handoff/);
     });
 
-    it("tells a finished session it needs no handoff, and leaves none", () => {
+    it("tells it what to do instead if its task is finished", () => {
       set({ state: "DRAINING" });
-      assert.match(stop().verdict.continueWith!, /finished, just end your turn; you need no handoff/);
+      const nudge = stop().verdict.continueWith!;
+      assert.match(nudge, /child posts its result/);
+      assert.match(nudge, /handoff --done/);
     });
 
-    it("tells an unfinished child it may report instead", () => {
-      set({ state: "DRAINING", parent_lease_id: "parent" });
-      assert.match(stop().verdict.continueWith!, /post the result to your parent/);
+    it("leaves a session that said it is finished alone, until it is given more to do", () => {
+      set({ state: "DRAINING" });
+      markFinished(store, store.getLease(lease.lease_id)!);
+      assert.equal(stop().verdict.continueWith, undefined);
+      assert.equal(store.getLease(lease.lease_id)!.finished, true);
+      const input = { event: harness === "agy" ? "PreInvocation" : "PreToolUse", category: "other", cwd: s.tmp } as never;
+      runManagedHookPipeline({ harness, leaseId: lease.lease_id, input, paths: s.paths, config: s.config, store });
+      assert.equal(store.getLease(lease.lease_id)!.finished, undefined);
     });
   });
 }
+
+describe("saying the task is finished", () => {
+  it("takes back a handoff or a move, and either takes it back", () => {
+    set({ state: "DRAINING", turn_ended_at_ms: Date.now() });
+    writeExplicitHandoff({ store, lease, summaryMarkdown: "x", move: true });
+    markFinished(store, lease);
+    assert.equal(due(), false);
+    assert.equal(store.listUnclaimedHandoffs().length, 0);
+    writeExplicitHandoff({ store, lease, summaryMarkdown: "x" });
+    assert.equal(due(), true);
+  });
+
+  it("is refused from a child, which has to report", () => {
+    assert.throws(() => markFinished(store, { ...lease, parent_lease_id: "parent" }), /posting its result/);
+  });
+});
 
 describe("an opencode Stop, whose notice is dropped", () => {
   it("leaves the quota warning to be said at the next model call", () => {

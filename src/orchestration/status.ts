@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { HungryPaths } from "../paths.js";
-import { type FsStateStore, isProcessAlive } from "../state/fs-store.js";
+import type { FsStateStore } from "../state/fs-store.js";
+import { isProcessAlive } from "../state/processes.js";
 import type { LeaseRecord } from "../types.js";
 import { type AgentsStore, agentsDbPath, tailLogPath } from "./db.js";
 import { listDescendantLeases, resolveRootLeaseId } from "./root-lease.js";

@@ -1,11 +1,12 @@
 import type { HookHarness } from "./adapters.js";
 import { loadConfig } from "../config/schema.js";
+import { IF_FINISHED } from "../handoff/fallback.js";
 import { drainAgentsForHook } from "../orchestration/hook-drain.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { evaluateHookEvent } from "../scheduler/rollover-engine.js";
 import type { HookVerdict, NormalizedHookInput } from "../scheduler/rollover-types.js";
 import { importContextHookNotice } from "../session/import-context.js";
-import { hasFreshHandoff, hasReported, isQuotaSpent } from "../session/rotation.js";
+import { hasFreshHandoff, isFinished, isQuotaSpent } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { HungryConfig } from "../types.js";
 import { canaryNote } from "./canary.js";
@@ -32,14 +33,11 @@ function handoffNudge(store: FsStateStore, leaseId: string, paths: HungryPaths):
   const lease = store.getLease(leaseId);
   if (!lease || lease.state !== "DRAINING" || lease.handoff_nudged) return null;
   if (hasFreshHandoff(lease, store.handoffFilePath(leaseId))) return null;
-  if (hasReported(paths, leaseId)) return null;
+  if (isFinished(paths, lease)) return null;
   store.updateLease(leaseId, (l) => {
     l.handoff_nudged = true;
   });
-  const child = lease.parent_lease_id
-    ? "If your assigned task is finished, post the result to your parent instead (post_to_parent); you need no handoff. Otherwise: "
-    : "If your task is finished, just end your turn; you need no handoff. Otherwise: ";
-  return `[hungry-agents] ${lease.account_id} is close to its quota limit. ${child}Before you stop, record a handoff with checkpoint_handoff (or \`hungry-agents handoff --summary "…"\`), covering what is done and what is left, then end your turn. The session moves to another account by itself.`;
+  return `[hungry-agents] ${lease.account_id} is close to its quota limit. ${IF_FINISHED} Otherwise, before you stop, record a handoff with checkpoint_handoff (or \`hungry-agents handoff --summary "…"\`), covering what is done and what is left, then end your turn. The session moves to another account by itself.`;
 }
 
 /**

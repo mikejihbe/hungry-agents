@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { hostname } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import type { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
+import { type LiveProcess, liveProcess } from "../state/processes.js";
 import type { LeaseRecord } from "../types.js";
 import { AgentsStore, openAgentsStore } from "./db.js";
 import { listDescendantLeases } from "./root-lease.js";
@@ -16,28 +16,57 @@ interface ClosedSession {
   detail: string;
 }
 
-function commandLine(pid: number): string {
-  const [file, args] =
-    process.platform === "win32"
-      ? ["powershell", ["-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`]]
-      : ["ps", ["-p", String(pid), "-o", "command="]];
-  return execFileSync(file as string, args as string[], { encoding: "utf8" }).trim();
-}
+const POLL_MS = 100;
+/** How long a session gets to end. It kills a harness that ignores it after 5 seconds. */
+const CLOSE_MS = 8_000;
+const KILL_AFTER_MS = 5_000;
 
-/** True when `pid` is still one of our session processes, not a recycled id. */
-function isSessionProcess(lease: LeaseRecord): boolean {
-  if (lease.host !== hostname()) return false;
+/** Windows has no signal that a session could pass on to its harness, so there both go at once. */
+function signal(pid: number, name: NodeJS.Signals): void {
   try {
-    process.kill(lease.pid, 0);
-    const command = commandLine(lease.pid);
-    return command.includes("session.mjs") || command.startsWith("ha:");
+    if (process.platform === "win32") execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+    else process.kill(pid, name);
   } catch {
-    return false;
+    // It ended between the check and the signal.
   }
 }
 
-export function isRunning(lease: LeaseRecord): boolean {
-  return lease.state !== "EXITED" && isSessionProcess(lease);
+/** Asks a session to end, or its harness when only that is left, which `force` kills. */
+function askToEnd(lease: LeaseRecord, live: LiveProcess, force: boolean): void {
+  const orphaned = live.pid !== lease.pid;
+  // A session kills its own harness, and one that has recorded EXITED is about to end by itself.
+  if (!live.sure || (!orphaned && (force || lease.state === "EXITED"))) return;
+  signal(live.pid, force ? "SIGKILL" : "SIGTERM");
+}
+
+/** Ends a session's processes, and returns the one that is left, if any. */
+async function endProcesses(lease: LeaseRecord, windowClosed: boolean): Promise<LiveProcess | null> {
+  let live = liveProcess(lease);
+  if (live) askToEnd(lease, live, false);
+  // Nothing is ending a process we did not signal, unless its window just closed.
+  if (live && !live.sure && !windowClosed) return live;
+  for (let waited = 0; live && waited < CLOSE_MS; waited += POLL_MS) {
+    if (waited >= KILL_AFTER_MS) askToEnd(lease, live, true);
+    await delay(POLL_MS);
+    live = liveProcess(lease);
+  }
+  return live;
+}
+
+/** Records that the session ended. False when it has been resumed since `lease` was read. */
+function recordEnd(store: FsStateStore, lease: LeaseRecord): boolean {
+  const now = store.updateLease(lease.lease_id, (l) => {
+    if (l.state === "EXITED" || l.pid !== lease.pid) return;
+    l.state = "EXITED";
+    l.ended_at_ms = Date.now();
+  });
+  return !now || now.pid === lease.pid;
+}
+
+function whyNotStopped(lease: LeaseRecord, left: LiveProcess | null): string {
+  if (!left) return "resumed meanwhile; close it again to end the new run";
+  if (left.sure) return `pid ${left.pid} still running`;
+  return `cannot tell whether pid ${left.pid} on ${lease.host} is still this session, so it was left alone`;
 }
 
 async function closeOne(
@@ -58,28 +87,10 @@ async function closeOne(
     );
   }
 
-  // A session records EXITED just before its process ends: wait either way, signal only one still at work.
-  if (isRunning(lease)) {
-    try {
-      process.kill(lease.pid, "SIGTERM");
-    } catch {
-      // exited between the check and the signal
-    }
-  }
-  for (let i = 0; i < 50 && isSessionProcess(lease); i++) {
-    await delay(100);
-  }
-
-  const stopped = !isSessionProcess(lease);
-  if (stopped) {
-    store.updateLease(lease.lease_id, (l) => {
-      if (l.state === "EXITED") return;
-      l.state = "EXITED";
-      l.ended_at_ms = Date.now();
-    });
-    agents.endSpawn(lease.lease_id, Date.now());
-  }
-  notes.push(stopped ? "session stopped" : `pid ${lease.pid} still running`);
+  const left = await endProcesses(lease, windowClosed);
+  const stopped = !left && recordEnd(store, lease);
+  if (stopped) agents.endSpawn(lease.lease_id, Date.now());
+  notes.push(stopped ? "session stopped" : whyNotStopped(lease, left));
   return {
     child_lease_id: lease.lease_id,
     stopped,
@@ -122,7 +133,7 @@ export async function closeChild(
           "Child has not posted a result yet; pass force to close it anyway",
         );
       }
-      const live = below.filter(isRunning).length;
+      const live = below.filter(liveProcess).length;
       if (live > 0) {
         throw new Error(
           `Child still has ${live} running child session(s); close them first or pass force`,

@@ -32,11 +32,11 @@ import {
 const RULES = {
   FinishedSessionExits: {
     property:
-      "Once a session's work is finished, its process exits: a child that has reported and a root that ended its turn with no handoff and no request to move are never moved to another account or left waiting for one, and closing a finished child ends it.",
+      "Once a session's work is finished, its process exits: a child that has reported and a root that said it is done are never moved to another account or left waiting for one, and closing a finished child ends it.",
     harm: "A finished session holds its terminal and its caller for hours waiting for quota, then starts another agent on work that is already done.",
   },
   CloseReportsStop: {
-    property: "`close` reports `stopped: true` exactly when no process of that session, neither session.mjs nor its harness, is still running.",
+    property: "`close` reports `stopped: true` exactly when no process of that session, neither session.mjs nor its harness, is still running. It may say it cannot tell only when `ps` is unusable and one of the session's pids is in use.",
     harm: "A parent is told its child stopped while the agent keeps editing the same tree, or is told a child that ended long ago cannot be stopped.",
   },
   CloseSparesOthers: {
@@ -44,7 +44,7 @@ const RULES = {
     harm: "Closing a dead child kills another session in the middle of its work.",
   },
   OneProcessPerSession: {
-    property: "A session is never run by two processes at once: a resume is refused while any process of that session is still running.",
+    property: "A session is never run by two processes at once: a resume is refused while any process of that session is still running, and otherwise only when `ps` is unusable and one of the session's pids is in use. Its lease never says EXITED while it runs.",
     harm: "Two agents carry on the same task in the same tree under one lease, overwriting each other's files and answering the same parent.",
   },
 };
@@ -65,7 +65,7 @@ Exit codes: 0 every rule holds, 1 a rule fails, 2 bad option or src/ has drifted
 
 // ---------------------------------------------------------------- bundling
 
-/** Swaps what close.ts and friends ask the operating system for the modelled answers. */
+/** Swaps what close.ts, processes.ts and friends ask the operating system for the modelled answers. */
 const modelledOsPlugin = {
   name: "modelled-processes",
   setup(build) {
@@ -75,16 +75,20 @@ const modelledOsPlugin = {
       build.onLoad({ filter: /./, namespace: "modelled" }, (args) => (args.path === path ? { loader: "js", contents } : null));
     };
     const close = /src[/\\]orchestration[/\\]close\.ts$/;
-    shim(/^node:child_process$/, close, "export const execFileSync = (file, args) => globalThis.__haPs(args);");
+    const asksSystem = /src[/\\](orchestration[/\\]close|state[/\\]processes)\.ts$/;
+    shim(/^node:child_process$/, asksSystem, "export const execFileSync = (file, args) => globalThis.__haExec(file, args);");
     shim(/^node:timers\/promises$/, close, "export const setTimeout = async () => globalThis.__haTick();");
     shim(
       /^node:os$/,
-      /src[/\\](orchestration[/\\]close|session[/\\]rotation|state[/\\]fs-store)\.ts$/,
+      /src[/\\](orchestration[/\\]close|session[/\\]rotation|state[/\\](fs-store|processes))\.ts$/,
       'export * from "node:os"; export const hostname = () => globalThis.__haHostname();',
     );
   },
 };
-const MODELLED = { plugins: [modelledOsPlugin], define: { "process.kill": "globalThis.__haKill" } };
+// The model answers as macOS does on every system: Linux reads /proc instead, which only the replays there cover.
+const MODELLED = { plugins: [modelledOsPlugin], define: { "process.kill": "globalThis.__haKill", "process.platform": '"darwin"' } };
+/** What `ioreg` prints. The machine stays the same whatever its host name. */
+const MACHINE = '"IOPlatformUUID" = "THIS-MACHINE"';
 
 const exposeHasMoreToDo = {
   name: "expose-has-more-to-do",
@@ -120,15 +124,17 @@ const WORKER_SOURCE = `
 
   // Modelled pids are 900000 + a slot of ctrl that says whether the process is alive.
   const slot = (pid) => pid - 900000;
-  const isUp = (pid) => slot(pid) > 9 && slot(pid) < 16 && Atomics.load(ctrl, slot(pid)) === 1;
+  // The parent lease has this process's own pid.
+  const isUp = (pid) => pid === process.pid || (slot(pid) > 9 && slot(pid) < 16 && Atomics.load(ctrl, slot(pid)) === 1);
   globalThis.__haKill = (pid, signal) => {
     if (!isUp(pid)) throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
     if (signal !== 0) Atomics.store(ctrl, slot(pid), 0);
     return true;
   };
-  globalThis.__haPs = (args) => {
+  globalThis.__haExec = (file, args) => {
+    if (file.endsWith("ioreg")) return ${JSON.stringify(MACHINE)};
     if (!isUp(Number(args[1]))) throw new Error("no such process");
-    return "node session.mjs";
+    return args.at(-1) === "lstart=" ? "Ss start of " + args[1] : "node session.mjs";
   };
   globalThis.__haTick = () => {};
   globalThis.__haHostname = () => ${JSON.stringify(hostname())};
@@ -137,6 +143,8 @@ const WORKER_SOURCE = `
     const store = new FsStateStore(resolveHungryPaths(dirs, process.platform, home));
     if (op === "reap") return store.reapDeadLeases();
     if (op === "close") return closeChild(store, store.paths, { child_lease_id: leaseId, actor_lease_id: parentId, force: true });
+    // The session.mjs that resumes is itself running.
+    if (slot(pid) > 9 && slot(pid) < 16) Atomics.store(ctrl, slot(pid), 1);
     return reopenLease(
       store,
       leaseId,
@@ -194,38 +202,64 @@ function installWorld() {
     const proc = world.procs[pid];
     if (!proc) throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
     if (signal !== 0) world.signalled.push(pid);
+    if (signal === "SIGKILL") endHarness(world.runs.find((r) => r.harnessPid === pid && r.harness));
     return true;
   };
-  globalThis.__haPs = (args) => {
+  globalThis.__haExec = (file, args) => {
+    if (file.endsWith("ioreg")) return MACHINE;
     const proc = world.procs[Number(args[1])];
     if (!world.ps) throw Object.assign(new Error("spawnSync ps ENOENT"), { code: "ENOENT" });
     if (!proc) throw new Error("no such process");
-    return proc.command;
+    return args.at(-1) === "lstart=" ? `Ss ${proc.started}` : proc.command;
   };
   globalThis.__haHostname = () => world.host;
   // session.mjs passes SIGTERM on, and once its harness is gone records the end and exits.
   globalThis.__haTick = () => {
     for (const pid of world.signalled) {
-      const run = world.runs.find((r) => r.pid === pid && r.session);
-      if (run && world.harnessObeys) endRun(run);
+      const run = world.runs.find((r) => (r.pid === pid && r.session) || (r.harnessPid === pid && r.harness));
+      if (run && world.harnessObeys) endHarness(run);
     }
   };
 }
 
+function endHarness(run) {
+  if (!run) return;
+  run.harness = false;
+  delete world.procs[run.harnessPid];
+  if (run.session) endRun(run);
+}
+
 function endRun(run) {
-  world.store.updateLease(world.leaseId, (l) => Object.assign(l, { state: "EXITED", ended_at_ms: Date.now() }));
+  world.store.updateLease(world.leaseId, (l) => {
+    Object.assign(l, { state: "EXITED", ended_at_ms: Date.now() });
+    delete l.harness;
+  });
+  killRun(run);
+}
+
+function killRun(run) {
   Object.assign(run, { session: false, harness: false });
   delete world.procs[run.pid];
+  delete world.procs[run.harnessPid];
 }
 
 const latest = () => world.runs.at(-1);
 
+const newProcess = (command) => ({ command, started: `start ${world.started++}` });
+
 function startRun() {
-  const pid = 2001 + world.runs.length;
-  world.runs.push({ pid, session: true, harness: true });
-  world.procs[pid] = { command: "ha:claude" };
-  return pid;
+  const run = { pid: 2001 + world.runs.length, harnessPid: 3001 + world.runs.length, session: true, harness: true };
+  world.runs.push(run);
+  world.procs[run.pid] = newProcess("ha:claude");
+  world.procs[run.harnessPid] = newProcess("claude");
+  return run;
 }
+
+/** What session-entry.ts records once its harness is running. */
+const harnessOf = ({ harnessPid: pid }) => ({ pid, started: world.procs[pid].started });
+
+/** With no `ps`, a pid in use looks the same whether the session has it or a later process does. */
+const cannotTell = () => !world.ps && [latest().pid, latest().harnessPid].some((pid) => world.procs[pid]);
 
 /** What can happen to a session. `fault` marks what a healthy machine does not do every day. */
 const ACTIONS = {
@@ -233,10 +267,7 @@ const ACTIONS = {
   "session.mjs and its harness die without recording it (power loss, kill -9)": {
     fault: "crash",
     when: () => latest().session,
-    run() {
-      Object.assign(latest(), { session: false, harness: false });
-      delete world.procs[latest().pid];
-    },
+    run: () => killRun(latest()),
   },
   "session.mjs alone is killed (kill -9, out of memory); its harness runs on": {
     fault: "session.mjs killed",
@@ -246,15 +277,24 @@ const ACTIONS = {
       delete world.procs[latest().pid];
     },
   },
+  "the harness that ran on ends by itself": {
+    when: () => !latest().session && latest().harness,
+    run: () => endHarness(latest()),
+  },
+  "the system gives the dead harness's pid to another session": {
+    fault: "harness pid reused",
+    when: () => !latest().harness && !world.procs[latest().harnessPid],
+    run: () => void (world.procs[latest().harnessPid] = newProcess("ha:claude")),
+  },
   "the system gives the dead session's pid to another session": {
     fault: "pid reused by a session",
     when: () => !latest().session && !world.procs[latest().pid],
-    run: () => void (world.procs[latest().pid] = { command: "ha:claude" }),
+    run: () => void (world.procs[latest().pid] = newProcess("ha:claude")),
   },
   "the system gives the dead session's pid to an unrelated process": {
     fault: "pid reused by a stranger",
     when: () => !latest().session && !world.procs[latest().pid],
-    run: () => void (world.procs[latest().pid] = { command: "node editor.mjs" }),
+    run: () => void (world.procs[latest().pid] = newProcess("node editor.mjs")),
   },
   "the machine's host name changes": {
     fault: "host renamed",
@@ -265,7 +305,10 @@ const ACTIONS = {
   "resume: reopenLease() from a new session.mjs": {
     when: () => world.runs.length < 3,
     run(api) {
-      const pid = startRun();
+      const undecided = cannotTell();
+      const before = world.runs.filter(isAlive);
+      const run = startRun();
+      const { pid } = run;
       try {
         api.reopenLease(
           world.store,
@@ -273,10 +316,12 @@ const ACTIONS = {
           { account_id: "claude:b", cli: "claude", model_spec: {} },
           { tier: "medium", pid, worktree_path: "/", grace_remaining: 2 },
         );
+        world.store.updateLease(world.leaseId, (l) => void (l.harness = harnessOf(run)));
       } catch (err) {
         if (!/is still running/.test(err.message)) throw err;
+        killRun(run);
         world.runs.pop();
-        delete world.procs[pid];
+        if (before.length === 0 && !undecided) return { OneProcessPerSession: `The resume was refused with nothing of that session running: ${err.message}` };
       }
       const live = world.runs.filter(isAlive);
       if (live.length > 1) return { OneProcessPerSession: `${live.length} live processes run this session (pids ${live.map((r) => r.pid).join(", ")}).` };
@@ -286,7 +331,7 @@ const ACTIONS = {
     when: () => true,
     async run(api) {
       world.signalled = [];
-      const own = world.runs.filter((r) => r.session).map((r) => r.pid);
+      const own = world.runs.flatMap((r) => [...(r.session ? [r.pid] : []), ...(r.harness ? [r.harnessPid] : [])]);
       const { closed } = await api.closeChild(world.store, world.store.paths, {
         child_lease_id: world.leaseId,
         actor_lease_id: world.parentId,
@@ -296,11 +341,12 @@ const ACTIONS = {
       const live = world.runs.filter(isAlive);
       const strangers = world.signalled.filter((pid) => !own.includes(pid));
       const broken = {};
-      if (stopped !== (live.length === 0)) {
+      const declined = !stopped && cannotTell() && /cannot tell/.test(detail);
+      if (stopped !== (live.length === 0) && !declined) {
         const what = live.map((r) => (r.session ? `session.mjs ${r.pid} and its harness` : `the harness of session.mjs ${r.pid}`)).join(", ");
         broken.CloseReportsStop = `closeChild said stopped=${stopped} ("${detail}") while ${what || "nothing of that session"} was running.`;
       }
-      if (strangers.length > 0) broken.CloseSparesOthers = `closeChild sent SIGTERM to pid ${strangers[0]}, which belongs to another session.`;
+      if (strangers.length > 0) broken.CloseSparesOthers = `closeChild signalled pid ${strangers[0]}, which belongs to another session.`;
       if (live.some((r) => r.session && world.signalled.includes(r.pid))) {
         broken.FinishedSessionExits = `A reported child is still running after close (${detail}): nothing escalates past the one SIGTERM.`;
       }
@@ -335,10 +381,10 @@ async function searchLifecycles(api, scratch) {
     return { world: structuredClone(plain), lease: store.getLease(leaseId), steps, faults };
   };
   let frontier = MACHINES.map(({ faults, ...machine }) => {
-    world = { ...machine, host: "old-name", runs: [], signalled: [], store, leaseId, parentId };
-    world.procs = { [PARENT_PID]: { command: "ha:claude" } };
-    startRun();
-    store.saveLease(first);
+    world = { ...machine, host: "old-name", runs: [], signalled: [], started: 0, store, leaseId, parentId };
+    world.procs = { [PARENT_PID]: newProcess("ha:claude") };
+    const run = startRun();
+    store.saveLease({ ...first, pid_started: world.procs[run.pid].started, harness: harnessOf(run) });
     return save(["A child session is running" + (faults.length ? ` (${faults[0]})` : "")], faults);
   });
 
@@ -360,7 +406,7 @@ async function searchLifecycles(api, scratch) {
           if (!explained) findings.push({ rule, detail, faults, steps: after.steps, settledByReplay });
         }
         const { lease: l } = after;
-        const key = JSON.stringify([after.world.runs, after.world.procs, after.world.host, after.world.ps, after.world.harnessObeys, l.state, l.pid, l.host]);
+        const key = JSON.stringify([after.world.runs, after.world.procs, after.world.host, after.world.ps, after.world.harnessObeys, l.state, l.pid, l.host, l.pid_started, l.harness]);
         if (Object.keys(broken).length > 0 || seen.has(key)) continue;
         seen.add(key);
         next.push(after);
@@ -411,7 +457,6 @@ async function runSchedule({ api, scheduler, install, ops, pids, real }, { order
   const task = (op, i) => ({ op, dirs, home, leaseId: install.stopped.lease_id, parentId: install.parentId, pid: pids.runs[i] });
   const trace = [];
   const done = scheduler.start(...ops.map(task));
-  if (!real) for (const pid of [FIRST, SECOND, PROBE]) Atomics.store(scheduler.ctrl, pid - 900000, 1);
   const reached = takeTurns(scheduler, order[0], k, trace);
   const switched = takeTurns(scheduler, order[1], j, trace);
   runOut(scheduler, order, trace);
@@ -424,9 +469,10 @@ async function runSchedule({ api, scheduler, install, ops, pids, real }, { order
   const lease = store.getLease(install.stopped.lease_id);
   let broken = null;
   if (running.length > 1) broken = `Both resumes won (pids ${running.join(", ")}).`;
+  else if (running.length === 1 && lease.state === "EXITED") broken = `The lease says EXITED while pid ${running[0]} runs the session.`;
   else if (running.length === 1) {
     if (!real) {
-      world = { host: hostname(), ps: true, signalled: [], procs: { [running[0]]: { command: "node session.mjs" } } };
+      world = { host: hostname(), ps: true, signalled: [], procs: { [running[0]]: { command: "node session.mjs", started: `start of ${running[0]}` } } };
     }
     try {
       // The session is running, so one more resume has to be refused.
@@ -550,7 +596,7 @@ function checkExitDecisions(api, scratch) {
                 agents.insertMessage({ root_lease_id: parentId, from_lease_id: id, to_lease_id: parentId, kind: "result", deliver: "hook", body: "done" }),
               );
             }
-            const ended = store.updateLease(id, (l) => Object.assign(l, { state, turn_ended_at_ms: now }));
+            const ended = store.updateLease(id, (l) => Object.assign(l, { state, turn_ended_at_ms: now, ...(role === "root" ? { finished: true } : {}) }));
             // The watch leaves a headless run whose turn has ended to exit by itself.
             const canBeStopped = mode === "interactive" && role === "root" && api.isRotationDue(ended, now + 10_000, handoffFile);
             for (const stopped of canBeStopped ? [false, true] : [false]) {
@@ -575,7 +621,7 @@ function checkExitDecisions(api, scratch) {
       faults: [`finished ${role} out of quota`],
       steps: [
         "A session's account reaches its ceiling",
-        role === "root" ? "The agent finishes the task and ends its turn, with no handoff" : "The agent finishes the task and posts its result",
+        role === "root" ? "The agent finishes the task, says so with `hungry-agents handoff --done`, and ends its turn" : "The agent finishes the task and posts its result",
         "The harness exits 0, or the rollover watch stops it",
         "hasMoreToDo() is true, so moveSession() looks for another account",
       ],
@@ -622,6 +668,8 @@ if (${Boolean(finishes)}) {
   const run = (bin, args) => execFileSync(process.execPath, [${JSON.stringify(dist)} + "/" + bin, ...args], { input: "{}", stdio: ["pipe", "ignore", "ignore"] });
   run("hook.mjs", ["--harness", ${JSON.stringify(cli)}, "--event", "PostToolUse"]);
   if (${Boolean(reports)}) run("cli.mjs", ["agents", "post", "--kind", "result", "--outcome", "succeeded", "--body", "done"]);
+  // Code from before --done refuses it, and must then be caught moving on.
+  else try { run("cli.mjs", ["handoff", "--done"]); } catch {}
   run("hook.mjs", ["--harness", ${JSON.stringify(cli)}, "--event", "Stop"]);
   note("finished");
 }
@@ -742,7 +790,10 @@ async function replayResume(real, scratch, fault) {
 async function replayReusedPid(real, scratch, recorded) {
   const r = makeReplay(real, scratch);
   try {
-    const [gone, other] = [await r.startChild(), await r.startChild()];
+    const gone = await r.startChild();
+    // `ps` gives start times to the second, and no system gives out a pid again that soon.
+    await delay(1_100);
+    const other = await r.startChild();
     await stop(gone.session);
     process.kill(gone.harnessPid, "SIGKILL");
     r.store.updateLease(gone.leaseId, (l) => Object.assign(l, { pid: other.session.pid, state: recorded }));
@@ -766,7 +817,7 @@ async function replayStubbornHarness(real, scratch) {
     const said = [await r.close(child.leaseId), await r.close(child.leaseId)].map((c) => c.stopped);
     const terms = r.events("SIGTERM").length;
     const alive = !ended(child.session) && pidIsUp(child.harnessPid);
-    return { confirmed: alive, summary: `two closes said stopped=${said.join(", ")}; the harness got ${terms} SIGTERM and no SIGKILL; session.mjs is ${alive ? "still running" : "gone"}` };
+    return { confirmed: alive, summary: `two closes said stopped=${said.join(", ")}; the harness ignored ${terms} SIGTERM; session.mjs is ${alive ? "still running" : "gone"}` };
   } finally {
     await r.cleanUp();
   }
@@ -790,7 +841,6 @@ async function replayFinishedRoot(real, scratch, { cli, mode, staysOpen = false,
   }
 }
 
-/** Also run when the rule holds, as the contrast: a reported child in the same state does exit. */
 async function replayReportedChild(real, scratch) {
   const r = makeReplay(real, scratch, { finishes: true, reports: true, used: [0.91] });
   try {
@@ -817,10 +867,20 @@ function replaysFor(apis, scratch, { rule, faults, ops, schedule }) {
   if (fault === "finished root out of quota") return FINISHED_ROOTS.map((c) => () => replayFinishedRoot(real, scratch, c));
   if (fault === "finished child out of quota") return [() => replayReportedChild(real, scratch)];
   if (fault === "harness ignores SIGTERM") return [() => replayStubbornHarness(real, scratch)];
-  if (faults.includes("pid reused by a session")) return [() => replayReusedPid(real, scratch, rule === "CloseReportsStop" ? "EXITED" : "ACTIVE")];
+  if (faults.includes("pid reused by a session") && rule !== "OneProcessPerSession") return [() => replayReusedPid(real, scratch, rule === "CloseReportsStop" ? "EXITED" : "ACTIVE")];
   if (FAULTS[fault]) return [() => (rule === "OneProcessPerSession" ? replayResume : replayClose)(real, scratch, fault)];
   return [];
 }
+
+/** Also replayed when the model finds nothing wrong with them, to show that real code agrees. */
+const CONTRASTS = [
+  { rule: "FinishedSessionExits", faults: ["finished root out of quota"] },
+  { rule: "FinishedSessionExits", faults: ["finished child out of quota"] },
+  { rule: "FinishedSessionExits", faults: ["harness ignores SIGTERM"] },
+  { rule: "CloseReportsStop", faults: ["pid reused by a session"] },
+  { rule: "CloseSparesOthers", faults: ["pid reused by a session"] },
+  ...Object.keys(FAULTS).flatMap((fault) => ["CloseReportsStop", "OneProcessPerSession"].map((rule) => ({ rule, faults: [fault] }))),
+];
 
 /** Runs `jobs` a few at a time, so that replays do not slow each other into timeouts. */
 async function runJobs(jobs, width = 6) {
@@ -874,11 +934,14 @@ async function main() {
   const schedules = await searchSchedules(apis.model, scratch);
   const findings = [...decisions.findings, ...lifecycles.findings, ...schedules.findings].filter(wanted).map((f) => ({ ...f, replays: [] }));
   const jobs = findings.flatMap((f) => replaysFor(apis, scratch, f).map((replay) => async () => f.replays.push(await replay())));
-  if (wanted({ rule: "FinishedSessionExits" }) && !findings.some((f) => f.faults[0] === "finished child out of quota")) {
-    jobs.push(async () => {
-      const { confirmed, summary } = await replayReportedChild(apis.real, scratch);
-      if (confirmed) throw new Error(`The model says a reported child exits, and real code disagrees: ${summary}`);
-    });
+  for (const contrast of CONTRASTS.filter(wanted)) {
+    if (findings.some((f) => f.rule === contrast.rule && contrast.faults.every((fault) => f.faults.includes(fault)))) continue;
+    for (const replay of replaysFor(apis, scratch, contrast)) {
+      jobs.push(async () => {
+        const outcome = await replay();
+        if (outcome.confirmed) findings.push({ ...contrast, detail: "The model finds nothing wrong here, and real code breaks the rule.", steps: [], replays: [outcome] });
+      });
+    }
   }
   await runJobs(jobs);
 

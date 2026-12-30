@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { writeExplicitHandoff } from "../src/handoff/fallback.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
-import { mail, sandbox, writeJsonLines } from "./helpers.js";
+import { mail, runBy, sandbox, writeJsonLines } from "./helpers.js";
 
 const SESSION = "b0361f4e-53b4-4222-bce4-d5a18fc4323c";
 
@@ -114,14 +114,15 @@ test("a session that is still running is not resumed a second time", { timeout: 
   const script = join(t.tmp, "session.mjs");
   writeFileSync(script, "setInterval(() => {}, 1000);\n");
   const running = spawn(process.execPath, [script], { stdio: "ignore" });
+  const owner = runBy(running);
   try {
     t.store.updateLease(t.child, (l) => {
       l.state = "ACTIVE";
-      l.pid = running.pid!;
+      Object.assign(l, owner);
     });
     const res = t.cli("resume", t.child);
     assert.equal(res.status, 1);
-    assert.match(res.stderr, /is still running/);
+    assert.match(res.stderr, /is still running, so there is nothing to resume/);
     assert.equal(existsSync(t.record), false);
     assert.equal(t.store.getLease(t.child)!.pid, running.pid);
   } finally {

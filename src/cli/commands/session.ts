@@ -2,8 +2,7 @@ import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { namedPrompt, preferredName } from "../../harness/session-name.js";
 import { leaseForSession, resolveResumeParent } from "../../orchestration/attach.js";
-import { isRunning } from "../../orchestration/close.js";
-import { writeExplicitHandoff } from "../../handoff/fallback.js";
+import { markFinished, writeExplicitHandoff } from "../../handoff/fallback.js";
 import type { HungryPaths } from "../../paths.js";
 import { selectAccount } from "../../scheduler/engine.js";
 import { ensureFreshProbesForRouting } from "../../scheduler/probe-refresh.js";
@@ -21,6 +20,7 @@ import {
 } from "../../session/routed-launcher.js";
 import { prepareSessionLaunchConfig } from "../../launch/profile-setup.js";
 import { findBinary } from "../../harness/find-binary.js";
+import { liveProcess } from "../../state/processes.js";
 import { FsStateStore, newLease } from "../../state/fs-store.js";
 import {
   type CapabilityTier,
@@ -166,7 +166,7 @@ function continueSession(
 ): DispatchOptions {
   const previous = leaseForSession(store, located.sessionId);
   // A stopped session is reopened in place; a running one is left alone and copied.
-  const reopen = previous && !isRunning(previous) ? previous.lease_id : undefined;
+  const reopen = previous && !liveProcess(previous) ? previous.lease_id : undefined;
   const targetCli = cli ?? located.sourceCli;
   const sameCli = targetCli === located.sourceCli;
   const sessionName = preferredName(located.sourceCli, located.title, previous?.session_name) ?? undefined;
@@ -312,25 +312,30 @@ export const SESSION_COMMANDS: Record<string, Command> = {
 
   handoff: command({
     summary: "Hand this session off to another account",
-    usage: ["handoff --summary <markdown> [--move]"],
+    usage: ["handoff --summary <markdown> [--move]", "handoff --done"],
     options: {
       summary: option("<markdown>", "What is done, what is left and the exact next step"),
       move: flag("Start a new session when this turn ends, on another account if one is free"),
+      done: flag("The task is finished: end the session when its quota runs out, rather than move it"),
     },
     notes: ["Run inside a managed session. A session near its limit moves without --move."],
     examples: [
       'handoff --summary "Tests pass; next: open the PR"',
       'handoff --move --summary "Want a fresh account for the migration"',
+      "handoff --done",
     ],
     run({ store, values }) {
       const summaryMarkdown = values.summary?.trim();
-      if (!summaryMarkdown) throw new Error('Say what is left to do: hungry-agents handoff --summary "…"');
+      if (!summaryMarkdown && !values.done) {
+        throw new Error('Say what is left to do: hungry-agents handoff --summary "…", or --done if nothing is');
+      }
       const lease = store.getLease(process.env["HUNGRY_AGENTS_LEASE_ID"] ?? "");
       if (!lease) {
         throw new Error(
           "Not inside a managed session. Start one with `hungry-agents open`, or see `hungry-agents handoffs`.",
         );
       }
+      if (!summaryMarkdown || values.done) return say(markFinished(store, lease));
       const { handoffPath, next } = writeExplicitHandoff({ store, lease, summaryMarkdown, move: values.move });
       say(`${handoffPath}\n${next}`);
     },

@@ -4,7 +4,8 @@ import type { HungryPaths } from "../paths.js";
 import { AgentsStore, openAgentsStore } from "../orchestration/db.js";
 import { agentsContextBlock } from "../orchestration/hook-drain.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
-import { FsStateStore, isProcessAlive } from "../state/fs-store.js";
+import { FsStateStore } from "../state/fs-store.js";
+import { isProcessAlive } from "../state/processes.js";
 
 /** Messages that should not wait for the parent's next turn. */
 const WAKE_KINDS = new Set(["result", "question"]);

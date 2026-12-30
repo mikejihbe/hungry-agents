@@ -220,7 +220,13 @@ export interface LeaseRecord {
   tier: CapabilityTier;
   model_id: string | null;
   pid: number;
+  /** When `pid` started, from `startOf`. Missing if the system would not say. */
+  pid_started?: string | undefined;
   host: string;
+  /** Names the machine when its host name changes. */
+  machine?: string;
+  /** The CLI running now, which outlives the session's own process if that is killed. */
+  harness?: { pid: number; started: string | undefined };
   worktree_path: string;
   state: LeaseState;
   grace_remaining: number;
@@ -247,6 +253,8 @@ export interface LeaseRecord {
   turn_ended_at_ms?: number;
   /** The agent asked to move, whatever the quota meter says. */
   move_requested?: boolean;
+  /** The agent said its task is done, and has been given nothing since: it ends rather than moves. */
+  finished?: boolean;
   /** Already told once, on stopping while draining, to hand off. */
   handoff_nudged?: boolean;
   /** Set while the session is moving or waiting for quota, holding no account. */

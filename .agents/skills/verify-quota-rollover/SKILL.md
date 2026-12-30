@@ -105,21 +105,21 @@ All five pass at the sync commit.
 node --disable-warning=ExperimentalWarning .agents/skills/verify-quota-rollover/scripts/verify-exit.mjs
 ```
 
-It takes `--rule <name>` and `--json`, uses the same exit codes, and runs in under a minute. Run it after changing `src/orchestration/close.ts`, `src/launch/session-entry.ts`, `src/session/rotation.ts`, or `reapDeadLeases` and `updateLease` in `src/state/fs-store.ts`.
+It takes `--rule <name>` and `--json`, uses the same exit codes, and runs in under a minute. Run it after changing `src/orchestration/close.ts`, `src/launch/session-entry.ts`, `src/session/rotation.ts`, `src/state/processes.ts`, or `reapDeadLeases` and `updateLease` in `src/state/fs-store.ts`.
 
 | Rule | Property |
 | --- | --- |
-| `FinishedSessionExits` | A child that has reported, and a root that ended its turn with no handoff and no request to move, are never moved or left waiting for quota. Closing a finished child ends it. |
-| `CloseReportsStop` | `close` reports `stopped: true` exactly when neither `session.mjs` nor its harness is still running. |
+| `FinishedSessionExits` | A child that has reported, and a root that said it is done (`hungry-agents handoff --done`), are never moved or left waiting for quota. Closing a finished child ends it. |
+| `CloseReportsStop` | `close` reports `stopped: true` exactly when neither `session.mjs` nor its harness is still running. It may say it cannot tell only when `ps` is unusable and one of the session's pids is in use. |
 | `CloseSparesOthers` | `close` never signals a process that was later given the session's pid. |
-| `OneProcessPerSession` | A resume is refused while any process of that session is still running. |
+| `OneProcessPerSession` | A resume is refused while any process of that session is still running, and otherwise only when `ps` is unusable and one of the session's pids is in use. Its lease never says `EXITED` while it runs. |
 
-**All four fail at the sync commit**, each with findings confirmed on real code (issue #87). They are open bugs, so a red run is expected until they are fixed. Each finding names the faults it needs, in brackets: compare those with the last run to see what a change added or fixed.
+All four pass since issue #87 was fixed. Each finding names the faults it needs, in brackets. The cases in `CONTRASTS` are replayed on real code even when the model finds nothing, and fail their rule if real code breaks it.
 
-`FinishedSessionExits` and `RolloverContinuity` cannot both hold for a root today. A root that finished and one that ran out of quota before writing a handoff leave the same lease, so `hasMoreToDo` has nothing to tell them apart by. Once there is a "done" signal, have the finished root in `checkExitDecisions` and `fakeHarness` give it.
+A root that finished and one that ran out of quota before writing a handoff leave the same lease, except for the `finished` mark that `handoff --done` sets. A root that finishes without saying so still moves, as `RolloverContinuity` requires.
 
 - **Bounds:** event sequences to depth 5, with up to 3 processes per session; one lease and two workers with up to 2 preemptions, for resume against resume, `reapDeadLeases` and `closeChild`; every harness, mode, role and lease state for the exit decision.
-- **Modelled, not run:** in the lifecycle search, the process table, `ps`, signals and the host name; `session.mjs` itself, taken to pass on one SIGTERM and exit with its harness. Replays use the real ones, except that a reused pid and an old host name are written into the lease. Replays need a POSIX system.
+- **Modelled, not run:** in the lifecycle search, the process table, `ps`, signals and the host name; `session.mjs` itself, taken to pass on one SIGTERM and exit with its harness. The model answers as macOS does, so `/proc` on Linux is covered only by replays run there. Replays use the real ones, except that a reused pid and an old host name are written into the lease. Replays need a POSIX system.
 - **Not covered:** a pid reused between the check and the signal inside `closeOne`, children started while a forced close is under way, hooks that write a lease after it is closed, Rex windows, and Windows.
 
 ## Scope, bounds, and exclusions

@@ -69,7 +69,11 @@ function judgeManagedEvent(managed: ManagedEvent): HookVerdict {
       l.grace_remaining = verdict.graceRemaining;
       l.heartbeat_at_ms = nowMs;
       if (turnEnded) l.turn_ended_at_ms = nowMs;
-      else delete l.turn_ended_at_ms;
+      else {
+        // Work after a finished turn is a new request.
+        if (l.turn_ended_at_ms) delete l.finished;
+        delete l.turn_ended_at_ms;
+      }
     });
     return verdict;
   };

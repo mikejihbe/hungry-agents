@@ -1,5 +1,5 @@
 import { loadConfig } from "../config/schema.js";
-import { writeExplicitHandoff } from "../handoff/fallback.js";
+import { markFinished, writeExplicitHandoff } from "../handoff/fallback.js";
 import { runAgentsPost, runAgentsSend, runAgentsStatus } from "../orchestration/agents-cli.js";
 import { closeChild } from "../orchestration/close.js";
 import { runSpawn } from "../orchestration/spawn.js";
@@ -88,21 +88,26 @@ const TOOLS: Tool[] = [
   ),
   tool(
     "checkpoint_handoff",
-    "Hand this session off: save a summary of completed work, open diffs and next steps. Once your turn ends, a session near its quota limit moves to another account on its own. Call this rather than telling the user you have to stop. When the user asks to rotate, move or switch to a new session or account, call it with move=true and end your turn.",
+    "Hand this session off: save a summary of completed work, open diffs and next steps. Once your turn ends, a session near its quota limit moves to another account on its own. Call this rather than telling the user you have to stop. When the user asks to rotate, move or switch to a new session or account, call it with move=true and end your turn. When the task is finished, call it with done=true instead of a summary.",
     {
       summary_markdown: {
         type: "string",
         description:
-          "Concise markdown summary covering goal, completed changes, test status, and exact next step for the incoming agent.",
+          "Required unless done. Concise markdown summary covering goal, completed changes, test status, and exact next step for the incoming agent.",
       },
       move: {
         ...yesNo,
         description: "Start a new session when this turn ends, even if this account is not near its limit.",
       },
+      done: {
+        ...yesNo,
+        description: "The task is finished, so the session ends when its quota runs out rather than moving.",
+      },
     },
-    ["summary_markdown"],
+    [],
     ({ args, config, store }) => {
-      const summaryMarkdown = requireText(args, "summary_markdown");
+      const done = args["done"] === true;
+      const summaryMarkdown = done ? "" : requireText(args, "summary_markdown");
       const leaseId = process.env["HUNGRY_AGENTS_LEASE_ID"];
       const lease = leaseId
         ? store.getLease(leaseId)
@@ -115,6 +120,7 @@ const TOOLS: Tool[] = [
             grace_remaining: 0,
           });
       if (!lease) throw new Error(`Lease "${leaseId}" not found`);
+      if (done) return { ok: true, lease_id: lease.lease_id, next: markFinished(store, lease) };
       const { handoffPath, next } = writeExplicitHandoff({ store, lease, summaryMarkdown, move: args["move"] === true });
       return { ok: true, lease_id: lease.lease_id, handoff_path: handoffPath, next };
     },
