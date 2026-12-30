@@ -13,22 +13,20 @@ import { HOUR, sandbox } from "./helpers.js";
 
 type Paths = FsStateStore["paths"];
 
-/** What one session does to its own lease, and to the handoff it takes over. */
-type SessionStep = { do: "turn"; tokens: number } | { do: "claim" | "leave" | "release" | "throttle" };
+/** What one session does to its own lease. */
+type SessionStep = { do: "turn"; tokens: number } | { do: "leave" | "release" | "throttle" };
 interface Session {
   paths: Paths;
   leaseId: string;
-  handoffFrom: string;
   steps: SessionStep[];
 }
 
-function runSession({ paths, leaseId, handoffFrom, steps }: Session): void {
+function runSession({ paths, leaseId, steps }: Session): void {
   const store = new FsStateStore(paths);
   for (const step of steps) {
     if (step.do === "turn") {
       store.recordOptimisticTurnOnLease({ lease_id: leaseId, window_ids: ["5h"], delta_utilization: 0.01, est_tokens: step.tokens });
-    } else if (step.do === "claim") store.claimLeaseHandoff(handoffFrom, leaseId);
-    else if (step.do === "leave") leaveAccount(store, leaseId);
+    } else if (step.do === "leave") leaveAccount(store, leaseId);
     else if (step.do === "throttle") store.recordAccountRateLimit("claude:a");
     else store.updateLease(leaseId, (l) => (l.state = "EXITED"));
   }
@@ -75,11 +73,10 @@ const step = fc.oneof(
   fc.record({ do: fc.constant("leave" as const), which }),
   fc.record({ do: fc.constant("turn" as const), which, tokens: fc.nat({ max: 9_000 }) }),
   fc.record({ do: fc.constant("handoff" as const), which }),
-  fc.record({ do: fc.constant("claim" as const), which, by: which }),
   fc.record({ do: fc.constant("reap" as const), alive: fc.subarray([1, 2, 3, 4]), daysLater: fc.integer({ min: 0, max: 9 }) }),
 );
 
-test("any sequence of claims and releases leaves the store as a plain map would be", async () => {
+test("any sequence of lease changes leaves the store as a plain map would be", async () => {
   const emptyStore = stores();
   await fc.assert(
     fc.property(fc.array(step, { maxLength: 25 }), (steps) => {
@@ -120,11 +117,6 @@ test("any sequence of claims and releases leaves the store as a plain map would 
             lease.handoff_path = store.handoffFilePath(id);
             writeFileSync(lease.handoff_path, "left to do");
             store.updateLease(id, (l) => (l.handoff_path = store.handoffFilePath(id)));
-          } else {
-            // A second claim has its own test below.
-            if (lease.handoff_claimed_by !== null) continue;
-            lease.handoff_claimed_by = pick(op.by)!.lease_id;
-            store.claimLeaseHandoff(id, lease.handoff_claimed_by);
           }
         }
 
@@ -135,7 +127,7 @@ test("any sequence of claims and releases leaves the store as a plain map would 
           const holding = all.filter((l) => l.account_id === account && l.state !== "EXITED" && !l.between_accounts);
           assert.deepEqual(ids(store.getActiveLeases(account)), ids(holding));
         }
-        const waiting = all.filter((l) => l.handoff_path && !l.handoff_claimed_by);
+        const waiting = all.filter((l) => l.handoff_path);
         assert.deepEqual(ids(store.listUnclaimedHandoffs()), ids(waiting));
       }
     }),
@@ -143,7 +135,6 @@ test("any sequence of claims and releases leaves the store as a plain map would 
       numRuns: 60,
       examples: [
         [[{ do: "create", account: "claude:a", pid: 1 }, { do: "leave", which: 0 }]],
-        [[{ do: "create", account: "claude:a", pid: 1 }, { do: "claim", which: 0, by: 0 }]],
         [[{ do: "create", account: "claude:a", pid: 1 }, { do: "release", which: 0 }, { do: "reap", alive: [], daysLater: 7 }]],
       ],
     },
@@ -171,7 +162,7 @@ test("sessions running at once keep every write, and a reader never sees half a 
   after(() => Promise.all(workers.map((w) => w.terminate())));
   const sessionStep: fc.Arbitrary<SessionStep> = fc.oneof(
     { weight: 4, arbitrary: fc.record({ do: fc.constant("turn" as const), tokens: fc.integer({ min: 1, max: 9_000 }) }) },
-    fc.record({ do: fc.constantFrom("claim" as const, "leave" as const, "release" as const, "throttle" as const) }),
+    fc.record({ do: fc.constantFrom("leave" as const, "release" as const, "throttle" as const) }),
   );
   await fc.assert(
     fc.asyncProperty(
@@ -181,7 +172,6 @@ test("sessions running at once keep every write, and a reader never sees half a 
         const sessions = scripts.map((steps): Session => ({
           paths: store.paths,
           leaseId: newLease(store).lease_id,
-          handoffFrom: newLease(store).lease_id,
           steps,
         }));
         let running = workers.length;
@@ -200,12 +190,12 @@ test("sessions running at once keep every write, and a reader never sees half a 
           await new Promise(setImmediate);
         }
         assert.deepEqual(await ended, workers.map(() => null));
-        assert.deepEqual([...seen], [2 * workers.length]);
+        assert.deepEqual([...seen], [workers.length]);
 
         const throttled = scripts.flat().filter((step) => step.do === "throttle").length;
         assert.equal(store.getAccountQuotaFile("claude:a")?.rate_limit?.consecutive_429s ?? 0, throttled);
 
-        for (const { leaseId, handoffFrom, steps } of sessions) {
+        for (const { leaseId, steps } of sessions) {
           const lease = store.getLease(leaseId)!;
           const did = (name: SessionStep["do"]) => steps.some((step) => step.do === name);
           assert.deepEqual(
@@ -214,7 +204,6 @@ test("sessions running at once keep every write, and a reader never sees half a 
           );
           assert.equal(lease.state === "EXITED", did("release"));
           assert.equal(lease.between_accounts === true, did("leave"));
-          assert.equal(store.getLease(handoffFrom)!.handoff_claimed_by, did("claim") ? leaseId : null);
         }
       },
     ),
@@ -245,15 +234,6 @@ test("two processes updating one lease both keep their write", () => {
   assert.deepEqual([lease.turns.length, lease.move_requested], [1, true]);
 });
 
-test("a handoff that one session took cannot be claimed by another", () => {
-  const emptyStore = stores();
-  const store = emptyStore();
-  const [from, first, second] = [newLease(store), newLease(store), newLease(store)].map((l) => l.lease_id);
-  store.claimLeaseHandoff(from!, first!);
-  store.claimLeaseHandoff(from!, second!);
-  assert.equal(store.getLease(from!)!.handoff_claimed_by, first);
-});
-
 test("a lock left by a process that died does not stop updates", () => {
   const emptyStore = stores();
   const store = emptyStore();
@@ -263,14 +243,4 @@ test("a lock left by a process that died does not stop updates", () => {
   utimesSync(lock, 0, 0);
   store.updateLease(lease_id, (lease) => (lease.move_requested = true));
   assert.deepEqual([store.getLease(lease_id)!.move_requested, existsSync(lock)], [true, false]);
-});
-
-test("a handoff whose session has ended can be taken up again", () => {
-  const emptyStore = stores();
-  const store = emptyStore();
-  const [from, first, second] = [newLease(store), newLease(store), newLease(store)].map((l) => l.lease_id);
-  store.claimLeaseHandoff(from!, first!);
-  store.updateLease(first!, (l) => (l.state = "EXITED"));
-  store.claimLeaseHandoff(from!, second!);
-  assert.equal(store.getLease(from!)!.handoff_claimed_by, second);
 });

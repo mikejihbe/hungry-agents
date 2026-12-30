@@ -27,8 +27,6 @@ describe("Three-Stage Rollover, Per-Lease Handoff Isolation, & Cross-Harness Hoo
     assert.ok(!existsSync(join(repo, ".hungry-agents")));
 
     assert.equal(store.listUnclaimedHandoffs(repo).length, 2);
-    store.claimLeaseHandoff(a.lease_id, "successor-lease-1");
-    assert.deepEqual(store.listUnclaimedHandoffs(repo).map((h) => h.lease_id), [b.lease_id]);
   });
 
   it("allows only saving work in a wrap-up shell", () => {

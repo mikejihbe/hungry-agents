@@ -36,7 +36,7 @@ function isSessionProcess(lease: LeaseRecord): boolean {
   }
 }
 
-function isRunning(lease: LeaseRecord): boolean {
+export function isRunning(lease: LeaseRecord): boolean {
   return lease.state !== "EXITED" && isSessionProcess(lease);
 }
 

@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { namedPrompt, preferredName } from "../../harness/session-name.js";
-import { resolveResumeParent } from "../../orchestration/attach.js";
+import { leaseForSession, resolveResumeParent } from "../../orchestration/attach.js";
+import { isRunning } from "../../orchestration/close.js";
 import { writeExplicitHandoff } from "../../handoff/fallback.js";
 import type { HungryPaths } from "../../paths.js";
 import { selectAccount } from "../../scheduler/engine.js";
@@ -163,10 +164,12 @@ function continueSession(
   importContextFile: string,
   attachTo: string | null,
 ): DispatchOptions {
+  const previous = leaseForSession(store, located.sessionId);
+  // A stopped session is reopened in place; a running one is left alone and copied.
+  const reopen = previous && !isRunning(previous) ? previous.lease_id : undefined;
   const targetCli = cli ?? located.sourceCli;
   const sameCli = targetCli === located.sourceCli;
-  const carried = store.listAllLeases().find((l) => l.harness_session_id === located.sessionId)?.session_name;
-  const sessionName = preferredName(located.sourceCli, located.title, carried) ?? undefined;
+  const sessionName = preferredName(located.sourceCli, located.title, previous?.session_name) ?? undefined;
   // Keep the session's own model unless a tier was asked for.
   const model = !values.tier && sameCli ? located.model : undefined;
   return {
@@ -176,6 +179,7 @@ function continueSession(
     importContextFile,
     modelOverride: model ? { cli: targetCli, model, effort: located.effort } : undefined,
     preferredAccountId: sameCli ? (located.accountId ?? undefined) : undefined,
+    resumeLeaseId: reopen,
     parentLeaseId: attachTo ?? undefined,
     attachAsChild: Boolean(attachTo),
     sessionName,
@@ -232,6 +236,8 @@ async function resumeSession(invocation: ResumeInvocation): Promise<void> {
     return;
   }
 
+  // So that a parent killed outright is not mistaken for a running one.
+  store.reapDeadLeases();
   const attachTo = resolveResumeParent(store, located.sessionId, parentLeaseId);
   if (attachTo) progress(`Attaching as a child of ${attachTo.slice(0, 8)}…`);
   if (located.worktreePath && existsSync(located.worktreePath)) {

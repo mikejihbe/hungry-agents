@@ -99,7 +99,6 @@ describe("a session that runs out of quota", () => {
     const t = workspace();
     for (const [opts, why] of [
       [{ importContextFile: "x.md" }, /requires an explicit harness/],
-      [{ parentLeaseId: "a", resumeLeaseId: "b" }, /cannot combine/],
       [{ parentLeaseId: "nope" }, /Parent lease/],
     ] as const) {
       await assert.rejects(runDispatch(opts, t.paths), why);

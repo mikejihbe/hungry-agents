@@ -228,9 +228,12 @@ export class AgentsStore {
           :terminal_backend, :backend_handle_json, :tail_log_path, :created_at_ms
         )
         ON CONFLICT(child_lease_id) DO UPDATE SET
+          root_lease_id = excluded.root_lease_id,
+          parent_lease_id = excluded.parent_lease_id,
           terminal_backend = excluded.terminal_backend,
-          backend_handle_json = COALESCE(excluded.backend_handle_json, spawns.backend_handle_json),
-          tail_log_path = COALESCE(excluded.tail_log_path, spawns.tail_log_path)`,
+          backend_handle_json = excluded.backend_handle_json,
+          tail_log_path = COALESCE(excluded.tail_log_path, spawns.tail_log_path),
+          ended_at_ms = NULL`,
       )
       .run({ backend_handle_json: null, tail_log_path: null, created_at_ms: Date.now(), ...input });
   }

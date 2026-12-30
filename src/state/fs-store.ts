@@ -99,7 +99,6 @@ export function newLease({ now_ms: now = Date.now(), ...input }: CreateLeaseInpu
     exit_code: null,
     estimated_cached_tokens: 0,
     handoff_path: null,
-    handoff_claimed_by: null,
     billed_message_ids: [],
     turns: [],
     ...input,
@@ -441,21 +440,9 @@ export class FsStateStore {
       .filter(
         (l) =>
           l.handoff_path !== null &&
-          l.handoff_claimed_by === null &&
           existsSync(l.handoff_path) &&
           (worktreePath === undefined || l.worktree_path === worktreePath),
       )
       .sort((a, b) => (b.ended_at_ms ?? b.heartbeat_at_ms) - (a.ended_at_ms ?? a.heartbeat_at_ms));
-  }
-
-  /**
-   * Takes the handoff unless a session still running has it. The returned lease
-   * names whoever holds it now.
-   */
-  claimLeaseHandoff(fromLeaseId: string, claimedByLeaseId: string): LeaseRecord | null {
-    return this.updateLease(fromLeaseId, (lease) => {
-      const holder = lease.handoff_claimed_by && this.getLease(lease.handoff_claimed_by);
-      if (!holder || holder.state === "EXITED") lease.handoff_claimed_by = claimedByLeaseId;
-    });
   }
 }

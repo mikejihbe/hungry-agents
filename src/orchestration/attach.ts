@@ -3,7 +3,7 @@ import type { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { LeaseRecord } from "../types.js";
 import { withAgentsStore } from "./db.js";
-import { resolveRootLeaseId } from "./root-lease.js";
+import { lineage, resolveRootLeaseId } from "./root-lease.js";
 import { childWindowLabel, collectRexAnchorWindows } from "./spawn.js";
 import {
   isInsideRexTerminal,
@@ -12,6 +12,14 @@ import {
 import { placeRexWindow } from "./terminal-backends/rex.js";
 
 export const ATTACH_CHILD_ENV = "HUNGRY_AGENTS_ATTACH_CHILD";
+
+/** The latest lease that ran this harness session, now or before it moved. */
+export function leaseForSession(store: FsStateStore, sessionId: string): LeaseRecord | undefined {
+  return store
+    .listAllLeases()
+    .filter((l) => l.harness_session_id === sessionId || l.earlier_session_ids?.includes(sessionId))
+    .sort((a, b) => b.started_at_ms - a.started_at_ms)[0];
+}
 
 /**
  * Picks the parent a resumed session should hang under: the one asked for, the
@@ -24,15 +32,14 @@ export function resolveResumeParent(
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
   if (requested) return requested;
-  const previous = store
-    .listAllLeases()
-    .filter((l) => l.harness_session_id === sessionId && l.parent_lease_id)
-    .sort((a, b) => b.started_at_ms - a.started_at_ms)[0];
-  for (const id of [previous?.parent_lease_id, env["HUNGRY_AGENTS_LEASE_ID"]]) {
-    const lease = id ? store.getLease(id) : null;
-    if (lease && lease.state !== "EXITED") return lease.lease_id;
-  }
-  return null;
+  const previous = leaseForSession(store, sessionId);
+  const fits = (id: string) => {
+    const chain = lineage(store, id);
+    // A session cannot go under itself or its own children.
+    return chain[0] && chain[0].state !== "EXITED" && !chain.some((l) => l.lease_id === previous?.lease_id);
+  };
+  const ids = [previous?.parent_lease_id, env["HUNGRY_AGENTS_LEASE_ID"]];
+  return ids.find((id) => id && fits(id)) ?? null;
 }
 
 /**
@@ -55,7 +62,8 @@ export function attachChildSession(
       ? listRexSessionBlocks(env).find((b) => b.block_id === block)?.window_id
       : undefined;
   withAgentsStore(paths, (agents) => {
-    const seq = agents.nextSpawnSeq(root);
+    // A reopened child keeps its number, and its old window is gone.
+    const seq = agents.getSpawnByChild(lease.lease_id)?.spawn_seq ?? agents.nextSpawnSeq(root);
     if (windowId) {
       placeRexWindow(env, {
         windowId,

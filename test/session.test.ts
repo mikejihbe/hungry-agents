@@ -73,19 +73,6 @@ test("a resumed session takes over the handoff, and a child leaves its parent's 
   assert.equal(waiting(), 0);
 });
 
-test("a second session is turned away from a handoff another is working on", () => {
-  const s = setup();
-  const parent = s.lease("claude:work");
-  writeExplicitHandoff({ store: s.store, lease: parent, summaryMarkdown: "half done" });
-  const first = s.lease("claude:work");
-  s.store.claimLeaseHandoff(parent.lease_id, first.lease_id);
-  const { status, stderr } = s.session(["-p", "hi"], { HUNGRY_AGENTS_RESUME_LEASE: parent.lease_id });
-  assert.equal(status, 1);
-  assert.match(stderr, /is already continuing that handoff/);
-  assert.deepEqual(s.ran(), []);
-  assert.equal(s.store.getActiveLeases().length, 2);
-});
-
 test("a headless run that is out of quota still finishes its last turn", { timeout: 30_000 }, () => {
   // Longer than the pause after which an idle session would be stopped.
   const s = setup(`if (account === "claude:work") {
