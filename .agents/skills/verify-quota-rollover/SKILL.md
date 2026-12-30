@@ -23,7 +23,7 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 
 ## Coverage & sync commit
 
-- **Sync commit:** `bc5cfdf64ecfa845de69a70c40ad1084d81017b4`
+- **Sync commit:** `16a9869eee69826461ce178288e2065a7ef284a4`
 
 | File | Covered functions / logic | Rule(s) |
 | --- | --- | --- |
