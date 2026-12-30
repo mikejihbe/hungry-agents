@@ -736,7 +736,7 @@ async function checkRetryFits() {
       detail: `${name}: both writers returned, one change is gone (${lost.length} of ${tries} retry points)`,
       trace: [
         "+0 ms: writer 1 takes the lock, reads the file, and its rename is refused",
-        `+${lost[0].atMs} ms, try #${lost[0].at + 1}: the lock is over 5000 ms old, so writer 2 removes it and takes its own`,
+        `+${lost[0].atMs} ms, try #${lost[0].at + 1}: the lock counts as left behind, so writer 2 removes it and takes its own`,
         "the reader lets go: writer 2 renames its version into place and returns",
         "writer 1's next try succeeds and puts its older copy, plus its own change, on top",
       ],
@@ -753,12 +753,27 @@ async function checkRetryFits() {
     hookSetup(box);
     const world = new World({ faults: [{ site: "renameSync file", code: "EPERM", from: 0, count: Infinity }] });
     world.run(() => runHook(box, harness, "PreToolUse"));
-    if (world.elapsed < timeoutMs) continue;
+    if (world.elapsed >= timeoutMs) {
+      violations.push({
+        detail: `${harness} PreToolUse: the hook gives up after ${world.elapsed} ms, but is killed at ${timeoutMs} ms, so it neither writes nor denies the tool`,
+        trace: world.trace,
+        assumption: "hookKill",
+        replay: harness === "claude" ? await replayKilledHook(timeoutMs) : undefined,
+      });
+    }
+
+    // The process that held the lock was killed just now, so the hook has to wait until it counts as left behind.
+    checked++;
+    const locked = sandbox();
+    hookSetup(locked);
+    const waiting = new World();
+    writeFileSync(`${leaseFile(locked.paths)}.lock`, "");
+    waiting.run(() => runHook(locked, harness, "PreToolUse"));
+    if (waiting.elapsed < timeoutMs) continue;
     violations.push({
-      detail: `${harness} PreToolUse: the hook gives up after ${world.elapsed} ms, but is killed at ${timeoutMs} ms, so it neither writes nor denies the tool`,
-      trace: world.trace,
+      detail: `${harness} PreToolUse: behind a lock that a dead process has just left, the hook answers after ${waiting.elapsed} ms, but is killed at ${timeoutMs} ms`,
+      trace: ["a process is killed while it holds the lease's lock", "the hook waits for the lock to be old enough to clear"],
       assumption: "hookKill",
-      replay: harness === "claude" ? await replayKilledHook(timeoutMs) : undefined,
     });
   }
   return { checked, violations };
@@ -1247,12 +1262,13 @@ async function checkOAuthLockDenied() {
   const dir = join(box.paths.stateDir, "mcp-auth");
   const auth = new api.SharedOAuth("https://mcp.example.test", dir);
   auth.saveTokens({ access_token: "a", refresh_token: "r", token_type: "bearer", expires_in: 1 });
-  const refuse = [{ op: "mkdirSync", path: "\\.lock$", code: "EPERM" }];
+  // Whether the lock is a folder or a file.
+  const refuse = ["mkdirSync", "openSync"].map((op) => ({ op, path: "\\.lock$", code: "EPERM" }));
   const out = await runWriter("refresh", { env: box.env, refuse, timeout: 5_000 });
   if (!out.killed) return [];
   return [{
-    detail: "SharedOAuth.refreshIfExpiring waits for ever when its lock folder cannot be made: its bare `catch` takes every error for a held lock",
-    trace: ["mkdirSync(lock) is refused with EPERM", "statSync(lock) finds nothing, which is swallowed as \"released while we looked\"", "100 ms later it starts again, with no limit"],
+    detail: "SharedOAuth.refreshIfExpiring waits for ever when its lock cannot be made: it takes every error for a held lock",
+    trace: ["making the lock is refused with EPERM", "there is no lock whose age could end the wait", "it starts again, with no limit"],
     assumption: "denied",
     replay: replayed(true, `real process, still waiting when killed after ${out.ms} ms`),
   }];

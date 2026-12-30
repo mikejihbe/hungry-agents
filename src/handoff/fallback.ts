@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { writeFileAtomic } from "../files.js";
 import type { FsStateStore } from "../state/fs-store.js";
 import type { LeaseRecord } from "../types.js";
 
@@ -38,8 +38,7 @@ function writeHandoff(
     ...doc.blocks.map(([heading, output]) => `## ${heading}\n\n\`\`\`text\n${output}\n\`\`\``),
   ].join("\n\n");
   const file = store.handoffFilePath(lease.lease_id);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${text}\n`, "utf8");
+  writeFileAtomic(file, `${text}\n`);
   return file;
 }
 

@@ -1,4 +1,5 @@
 import { writeFileAtomic } from "../files.js";
+import { underLock } from "../state/file-lock.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
@@ -368,14 +369,24 @@ function withoutUndefined(value: unknown): Record<string, unknown> {
   return JSON.parse(JSON.stringify(value, keepNaN)) as Record<string, unknown>;
 }
 
-export function saveConfig(
-  config: HungryConfig,
-  paths: HungryPaths = resolveHungryPaths(),
-): void {
+function writeConfig(config: HungryConfig, paths: HungryPaths): void {
   const validated = validateConfigObject(withoutUndefined(config), paths);
   const header =
     "# hungry-agents configuration (managed via CLI: `hungry-agents login`, `hungry-agents config`, `hungry-agents account`)";
   writeFileAtomic(paths.configFile, `${header}\n${stringifyToml({ model_patterns: true, ...withoutUndefined(validated) })}\n`);
+}
+
+export function saveConfig(config: HungryConfig, paths: HungryPaths = resolveHungryPaths()): void {
+  underLock(paths.configFile, () => writeConfig(config, paths));
+}
+
+/** Changes the config as it is on disk now, for a caller that read it a while ago. */
+export function updateConfig(paths: HungryPaths, change: (config: HungryConfig) => void): void {
+  underLock(paths.configFile, () => {
+    const config = loadConfig(paths);
+    change(config);
+    writeConfig(config, paths);
+  });
 }
 
 export function writeEmptyConfigIfMissing(

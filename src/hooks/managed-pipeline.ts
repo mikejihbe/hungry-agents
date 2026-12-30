@@ -7,7 +7,7 @@ import type { HookVerdict, NormalizedHookInput } from "../scheduler/rollover-typ
 import { importContextHookNotice } from "../session/import-context.js";
 import { hasFreshHandoff, hasReported, isQuotaSpent } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
-import type { HungryConfig } from "../types.js";
+import type { HungryConfig, LeaseState } from "../types.js";
 import { canaryNote } from "./canary.js";
 import { stopWakeDirective } from "./mail-watch.js";
 import { buildHungryAgentsSessionPreamble } from "./session-preamble.js";
@@ -78,15 +78,17 @@ function atStop(params: ManagedHookPipelineInput, verdict: HookVerdict, store: F
   }
 }
 
-/** The notice left for this session, which is given once. */
-function takePendingNotice(store: FsStateStore, leaseId: string): string | undefined {
-  const pending = store.getLease(leaseId)?.pending_notice;
-  if (pending) {
+/** Notes what this event tells the session. If that fails, it hears it again, which beats never. */
+function markTold(store: FsStateStore, leaseId: string, pending?: string, state?: LeaseState): void {
+  if (!pending && !state) return;
+  try {
     store.updateLease(leaseId, (l) => {
-      delete l.pending_notice;
+      if (l.pending_notice === pending) delete l.pending_notice;
+      if (state) l.notified_state = state;
     });
+  } catch {
+    // told again on the next event
   }
-  return pending;
 }
 
 function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
@@ -113,19 +115,10 @@ function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
 
   // These hooks run around every model call, so say a quota notice once per state.
   const repeats = (harness === "agy" || harness === "opencode") && !opens;
-  const quota = repeats ? onlyOnStateChange(store, leaseId, verdict) : verdict;
+  const { pending_notice, notified_state } = store.getLease(leaseId) ?? {};
+  const quotaNotice = repeats && notified_state === verdict.leaseState ? undefined : verdict.systemNotice;
   const opening = opens ? [buildHungryAgentsSessionPreamble(leaseId, config, store), importContextHookNotice()] : [];
-  const pending = takePendingNotice(store, leaseId);
   const mail = drainAgentsForHook({ leaseId, event, store, paths });
-  return { ...quota, systemNotice: joinNotes(...opening, quota.systemNotice, pending, mail) };
-}
-
-function onlyOnStateChange(store: FsStateStore, leaseId: string, verdict: HookVerdict): HookVerdict {
-  const lease = store.getLease(leaseId);
-  if (!verdict.systemNotice || !lease) return verdict;
-  if (lease.notified_state === verdict.leaseState) return { ...verdict, systemNotice: undefined };
-  store.updateLease(leaseId, (l) => {
-    l.notified_state = verdict.leaseState;
-  });
-  return verdict;
+  markTold(store, leaseId, pending_notice, repeats && quotaNotice ? verdict.leaseState : undefined);
+  return { ...verdict, systemNotice: joinNotes(...opening, quotaNotice, pending_notice, mail) };
 }

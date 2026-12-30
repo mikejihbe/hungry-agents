@@ -83,6 +83,8 @@ function judgeManagedEvent(managed: ManagedEvent): HookVerdict {
 
   const exhausted = detectHarnessQuotaExhaustion({ account, activeWindowIds: windowIds, input, nowMs });
   if (exhausted) {
+    // The lease first: no event may follow this one, and the lease is what moves the session.
+    const verdict = settle(withNotice({ nextState: "ROLLING_OVER", graceRemaining: 0 }, 1, exhausted.summary));
     if (exhausted.windowIds.length > 0) {
       store.recordHarnessQuotaExhaustion({
         account_id: account.id,
@@ -93,7 +95,7 @@ function judgeManagedEvent(managed: ManagedEvent): HookVerdict {
         now_ms: nowMs,
       });
     }
-    return settle(withNotice({ nextState: "ROLLING_OVER", graceRemaining: 0 }, 1, exhausted.summary));
+    return verdict;
   }
 
   if ((input.event === "PostToolUse" || input.event === "Stop") && modelSpec) {

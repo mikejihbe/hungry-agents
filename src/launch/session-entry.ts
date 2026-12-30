@@ -58,6 +58,16 @@ const log = (line: string): void => {
   process.stderr.write(`[hungry-agents] ${line}\n`);
 };
 
+/** A throw in a timer would end this process and leave its harness running, so it looks again next time. */
+const every = (ms: number, look: () => void): NodeJS.Timeout =>
+  setInterval(() => {
+    try {
+      look();
+    } catch {
+      // refused for now
+    }
+  }, ms);
+
 /** Puts a terminal back after we stop a full-screen harness under it. */
 function restoreTerminal(): void {
   if (!process.stdin.isTTY) return;
@@ -329,7 +339,7 @@ async function runSession(): Promise<void> {
       let stopped = false;
       let killTimer: NodeJS.Timeout | undefined;
       let recheckAt = 0;
-      const watch = setInterval(() => {
+      const watch = every(WATCH_MS, () => {
         const current = store.getLease(leaseId);
         if (stopped || !current || !isRotationDue(current, Date.now(), handoffPath)) return;
         // A headless run ends by itself when its turn does; only unstick it.
@@ -344,8 +354,8 @@ async function runSession(): Promise<void> {
         stopped = true;
         running.kill("SIGTERM");
         killTimer = setTimeout(() => running.kill("SIGKILL"), KILL_AFTER_MS);
-      }, WATCH_MS);
-      const naming = setInterval(() => syncWindowName(store, leaseId), NAME_MS);
+      });
+      const naming = every(NAME_MS, () => syncWindowName(store, leaseId));
       const done = (): void => {
         clearInterval(naming);
         clearInterval(watch);

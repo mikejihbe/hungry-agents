@@ -751,7 +751,7 @@ async function verifyFileLocks(api, workerOut, scratchDir) {
       if (failure) return { schedulesChecked, failure };
     }
 
-    // Schedule 4: Two waiters arrive at an abandoned stale `.lock` (> LOCK_STALE_MS = 5s old).
+    // Schedule 4: Two waiters arrive at an abandoned stale `.lock` (older than LOCK_STALE_MS).
     // Tests both direct `underLock` mutual exclusion AND `FsStateStore.recordAccountRateLimit` write preservation!
     {
       schedulesChecked++;
@@ -763,7 +763,7 @@ async function verifyFileLocks(api, workerOut, scratchDir) {
       utimesSync(staleLock, 0, 0);
 
       const trace = [
-        `Crashed prior process left stale lock ${basename(staleLock)} (mtime > 5000ms LOCK_STALE_MS)`,
+        `Crashed prior process left stale lock ${basename(staleLock)} (older than LOCK_STALE_MS)`,
         "Start Worker 1 and Worker 2 calling underLock(quotas/claude_a.json, action)",
       ];
       const done = scheduler.start(
@@ -827,7 +827,7 @@ async function verifyFileLocks(api, workerOut, scratchDir) {
             rule: "LockMutualExclusion",
             detail:
               `Two writers entered underLock("${basename(target)}") simultaneously (${maxConcurrent} concurrent holders) ` +
-              `during stale-lock reclamation in awaitLock (src/state/file-lock.ts:8-11), causing concurrent ` +
+              `during stale-lock reclamation in clearStale (src/state/file-lock.ts), causing concurrent ` +
               `FsStateStore.recordAccountRateLimit calls to record consecutive_429s=${finalCount} instead of 2.`,
             trace,
             replay:

@@ -1,10 +1,11 @@
 import { claudeConfigDir } from "../harness/account-home.js";
 import { execFileSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { writeFileAtomic } from "../files.js";
 import { expandTilde } from "../paths.js";
+import { underSlowLock } from "../state/file-lock.js";
 import type { AccountSpec } from "../types.js";
 import { computeClaudeKeychainServiceName, readClaudeCredentialStore } from "./claude-credential-store.js";
 
@@ -19,8 +20,8 @@ const CLAUDE_CODE_OAUTH_SCOPE =
 const TOKEN_URL_PRIMARY = "https://platform.claude.com/v1/oauth/token";
 const TOKEN_URL_LEGACY = "https://console.anthropic.com/v1/oauth/token";
 
-const LOCK_RETRIES = 25;
-const LOCK_WAIT_MS = 200;
+/** A refresh is two requests at most, each with a timeout. A caller goes on with the old token sooner. */
+const REFRESH_LOCK = { staleMs: 60_000, waitMs: 5_000 };
 
 interface ClaudeCredentialsBlob {
   claudeAiOauth?: {
@@ -105,7 +106,7 @@ export function persistClaudeCredentialsBlob(
   const json = JSON.stringify(blob);
   if (store === "file") {
     mkdirSync(configDir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(configDir, ".credentials.json"), `${json}\n`, { mode: 0o600 });
+    writeFileAtomic(join(configDir, ".credentials.json"), `${json}\n`, { mode: 0o600 });
     return;
   }
   execFileSync("security", [
@@ -120,33 +121,12 @@ export function persistClaudeCredentialsBlob(
   ]);
 }
 
-/** Two processes spending one refresh token would get the sign-in revoked. */
-async function withRefreshLock(configDir: string, refresh: () => Promise<void>): Promise<void> {
-  mkdirSync(configDir, { recursive: true, mode: 0o700 });
-  const lockPath = join(configDir, ".credentials.refresh.lock");
-  for (let attempt = 0; attempt < LOCK_RETRIES; attempt++) {
-    let fd: number;
-    try {
-      fd = openSync(lockPath, "wx");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      await delay(LOCK_WAIT_MS);
-      continue;
-    }
-    try {
-      return await refresh();
-    } finally {
-      closeSync(fd);
-      rmSync(lockPath, { force: true });
-    }
-  }
-  throw new Error("Timed out waiting for Claude OAuth refresh lock");
-}
-
 /** Refreshes a stored access token that is near expiry, or always with `force`. */
 export async function ensureClaudeOAuthFresh(account: AccountSpec, opts: { force?: boolean } = {}): Promise<void> {
   const configDir = resolveClaudeConfigDir(account);
-  await withRefreshLock(configDir, async () => {
+  mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  // Two processes spending one refresh token would get the sign-in revoked.
+  await underSlowLock(join(configDir, ".credentials.refresh.lock"), REFRESH_LOCK, async () => {
     // Read under the lock: another process may have just refreshed it.
     const stored = readClaudeCredentialStore(configDir);
     if (!stored?.refreshable || (!opts.force && !oauthNeedsRefresh(stored.expiresAtMs))) return;
