@@ -1,10 +1,11 @@
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { configRefresher, loadConfig } from "../config/schema.js";
 import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { ATTACH_CHILD_ENV, attachChildSession } from "../orchestration/attach.js";
 import { resolveHungryPaths } from "../paths.js";
 import { describeCandidates, waitForAccount } from "../scheduler/recovery.js";
+import { isQuotaSpent } from "../scheduler/rollover-policy.js";
 import { refreshModelLists } from "../collectors/models.js";
 import { withCurrentModel } from "../config/models.js";
 import { routeWorkForTier } from "../session/routed-launcher.js";
@@ -15,7 +16,6 @@ import {
   hasWorkLeft,
   isHandedOff,
   heldAccounts,
-  isQuotaSpent,
   isRotationDue,
   pickRequestedMove,
   leaveAccount,
@@ -31,6 +31,7 @@ import {
   withDroppedFlags,
 } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
+import { KILL_AFTER_MS, startOf } from "../state/processes.js";
 import {
   type AccountSpec,
   CAPABILITY_TIERS,
@@ -52,12 +53,18 @@ import { commandFor, findBinary } from "../harness/find-binary.js";
 const WATCH_MS = 1_000;
 /** How long a child that has already reported is left before we look again; each look opens the database. */
 const REPORTED_RECHECK_MS = 10_000;
-const KILL_AFTER_MS = 5_000;
 const NAME_MS = 3_000;
 
 const log = (line: string): void => {
   process.stderr.write(`[hungry-agents] ${line}\n`);
 };
+
+/** Asks a harness to end, and kills it if it has not. */
+function stopHarness(harness: ChildProcess, signal: NodeJS.Signals): void {
+  harness.kill(signal);
+  // Ctrl-C may only interrupt a turn. Once the harness has exited, killing it does nothing.
+  if (signal !== "SIGINT") setTimeout(() => harness.kill("SIGKILL"), KILL_AFTER_MS).unref();
+}
 
 const logged = new Set<string>();
 
@@ -146,6 +153,7 @@ function openLease(
       )
     : store.createLease({
         ...run,
+        pid_started: startOf(process.pid),
         parent_lease_id: asked ?? null,
         account_id: account.id,
         cli: account.cli,
@@ -313,7 +321,7 @@ async function runSession(): Promise<void> {
     process.exit(exitCode);
   };
 
-  let child: ReturnType<typeof spawn> | null = null;
+  let child: ChildProcess | null = null;
   let stoppedBySignal = false;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     if (signal === "SIGHUP" && process.platform === "win32") continue;
@@ -321,11 +329,11 @@ async function runSession(): Promise<void> {
       stoppedBySignal = true;
       // Between accounts there is no harness to pass it to.
       if (!child) finish(130, EXIT_QUOTA_ROLLOVER);
-      else if (!child.killed) child.kill(signal);
+      else stopHarness(child, signal);
     });
   }
 
-  /** Runs one harness until it exits, stopping it once the session should move. */
+  /** Runs one harness until it exits, stopping it once the session should move, or end with its task finished. */
   const runHarness = async (
     binary: string,
     userArgv: string[],
@@ -354,9 +362,15 @@ async function runSession(): Promise<void> {
     }
     const running = spawn(...commandFor(binary, finalArgv), { stdio: "inherit", env });
     child = running;
+    const { pid } = running;
+    if (pid) {
+      const harness = { pid, started: startOf(pid) };
+      attempt(() => store.updateLease(leaseId, (l) => {
+        l.harness = harness;
+      }));
+    }
     return new Promise((resolve, reject) => {
       let stopped = false;
-      let killTimer: NodeJS.Timeout | undefined;
       let recheckAt = 0;
       const look = (): void => {
         const current = readLease();
@@ -371,16 +385,17 @@ async function runSession(): Promise<void> {
           }
         }
         stopped = true;
-        running.kill("SIGTERM");
-        killTimer = setTimeout(() => running.kill("SIGKILL"), KILL_AFTER_MS);
+        stopHarness(running, "SIGTERM");
       };
       const watch = setInterval(() => attempt(look), WATCH_MS);
       const naming = setInterval(() => attempt(() => syncWindowName(store, leaseId)), NAME_MS);
       const done = (): void => {
         clearInterval(naming);
         clearInterval(watch);
-        clearTimeout(killTimer);
         child = null;
+        attempt(() => store.updateLease(leaseId, (l) => {
+          delete l.harness;
+        }));
       };
       running.on("error", (err) => {
         done();
@@ -406,7 +421,10 @@ async function runSession(): Promise<void> {
     const latest = attempt(readLease) ?? lastRead;
     const move = !stoppedBySignal && hasMoreToDo(latest, stopped, task, store);
     attempt(() => ensureFallbackHandoffOnExit(store, latest));
-    if (!move) return finish(code ?? 0);
+    if (!move) {
+      if (stopped && !stoppedBySignal) log(`Out of quota and the task is finished, so this session has ended. To carry on: hungry-agents resume-session ${latest.harness_session_id ?? "<session-id>"}`);
+      return finish(code ?? 0);
+    }
     if (moves >= maxMoves) return finish(EXIT_QUOTA_ROLLOVER);
 
     const next = await moveSession({ config, store, tier, task, lease: latest, graceCalls }).catch(logOnce);

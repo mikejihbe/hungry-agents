@@ -1,3 +1,4 @@
+import { IF_FINISHED } from "../handoff/fallback.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { HungryConfig } from "../types.js";
 import { waitInstruction } from "./mail-watch.js";
@@ -21,7 +22,8 @@ export function buildHungryAgentsSessionPreamble(
   return [
     "[hungry-agents] Quota-managed session active.",
     `Lease ${leaseId} · account ${accountLabel} · tier ${lease.tier} · ${terminalHint}`,
-    "Running low on quota is not a reason to stop and wait: record a handoff (MCP `checkpoint_handoff`, or `hungry-agents handoff --summary \"…\"`) and end your turn, and the session moves to another account. If the user asks to rotate, move or switch to a new session or account, do this with `move` (`--move`) and end your turn; you can do it at any time. A finished task needs no handoff: just end your turn, and a child posts its result first.",
+    "Running low on quota is not a reason to stop and wait: record a handoff (MCP `checkpoint_handoff`, or `hungry-agents handoff --summary \"…\"`) and end your turn, and the session moves to another account. If the user asks to rotate, move or switch to a new session or account, do this with `move` (`--move`) and end your turn; you can do it at any time. " +
+      IF_FINISHED,
     "Delegate subtasks via MCP `spawn_child` or `hungry-agents spawn --tier <low|medium|high|max> --prompt \"…\" --detach`.",
     "After you accept a child's result, close it with MCP `close_child` or `hungry-agents agents close --child <lease>`.",
     "Do not use the host in-process subagent/Task tools for quota-routed children.",

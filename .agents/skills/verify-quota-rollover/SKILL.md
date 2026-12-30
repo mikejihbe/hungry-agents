@@ -3,12 +3,12 @@ name: verify-quota-rollover
 description: >-
   Formally verify Hungry Agents quota rollover, file-lock mutual exclusion, paid-overflow
   accounting, and mail delivery with parent wake-up (CeilingGate, RolloverContinuity, StateNoticeDelivery, LockMutualExclusion,
-  PaidOverageAccounting, ResultDeliveredOnce, NoSleepOnUnread, ConcurrentReaders, MailBacklog), and file replacement as Windows does it. Use when editing src/scheduler/rollover-*, src/scheduler/engine.ts,
+  PaidOverageAccounting, ResultDeliveredOnce, NoSleepOnUnread, ConcurrentReaders, MailBacklog), and file replacement as Windows does it, and how sessions exit, close and resume (verify-exit.mjs). Use when editing src/scheduler/rollover-*, src/scheduler/engine.ts,
   src/hooks/managed-pipeline.ts, src/hooks/adapters.ts, src/hooks/opencode-plugin.ts,
-  src/handoff/fallback.ts, src/session/rotation.ts, src/launch/session-entry.ts, src/orchestration/close.ts,
+  src/handoff/fallback.ts, src/session/rotation.ts, src/launch/session-entry.ts, src/orchestration/close.ts, src/state/processes.ts,
   src/files.ts, src/state/file-lock.ts, src/state/fs-store.ts, src/overage/*, src/hooks/mail-watch.ts, src/hooks/hook-entry.ts,
   src/hooks/normalize.ts, src/orchestration/hook-drain.ts or src/orchestration/db.ts, or when debugging
-  lost or repeated child results, parents that never wake, dropped handoffs, premature session exits, lock races, lost quota/lease writes, or overage spend leaks.
+  lost or repeated child results, parents that never wake, dropped handoffs, premature session exits, sessions that never exit or run twice, lock races, lost quota/lease writes, or overage spend leaks.
 ---
 
 # Verify Quota Rollover, File Locks & Paid Accounting
@@ -23,11 +23,11 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 
 ## Coverage & sync commit
 
-- **Sync commit:** `538360798bc88dc57669f7f5a6ffbf35dc8f73d6`
+- **Sync commit:** `a883848328bce6c0a362ee96a97d6b67047eadbd`
 
 | File | Covered functions / logic | Rule(s) |
 | --- | --- | --- |
-| `src/scheduler/rollover-policy.ts` | `computeWindowThresholds`, `computeOverageDollarThresholds`, `resolveLeaseStateTransition`, `decidePreToolUseVerdict`, `wrapUpShellObjection`, `buildPostHookNotice` | `CeilingGate`, `StateNoticeDelivery` |
+| `src/scheduler/rollover-policy.ts` | `computeWindowThresholds`, `computeOverageDollarThresholds`, `isQuotaSpent`, `resolveLeaseStateTransition`, `decidePreToolUseVerdict`, `wrapUpShellObjection`, `buildPostHookNotice` | `CeilingGate`, `StateNoticeDelivery` |
 | `src/scheduler/rollover-engine.ts` | `evaluateHookEvent` (`judgeManagedEvent` optimistic burn, overage attribution trigger, state settlement, `turn_ended_at_ms`) | `CeilingGate`, `RolloverContinuity`, `StateNoticeDelivery`, `PaidOverageAccounting` |
 | `src/hooks/managed-pipeline.ts` | `runManagedHookPipeline`, `atStop`, `handoffNudge`, `onlyOnStateChange`, `takeNews` | `RolloverContinuity`, `StateNoticeDelivery`, `ResultDeliveredOnce` |
 | `src/hooks/mail-watch.ts` | `watchForChildMail`, `stopWakeDirective`, `awaitedChildren`, `isDone`, `claimWatch` | `ResultDeliveredOnce`, `NoSleepOnUnread`, `ConcurrentReaders`, `MailBacklog` |
@@ -38,9 +38,10 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 | `src/hooks/adapters.ts` | `renderHookOutcome` across `claude`, `agy`, `grok`, `opencode`, `codex` | `CeilingGate`, `StateNoticeDelivery` |
 | `src/hooks/opencode-plugin.ts` | `setup` (`execute.before`, `execute.after`, `context`, `experimental.idle`) | `StateNoticeDelivery` |
 | `src/handoff/fallback.ts` | `writeExplicitHandoff`, `ensureFallbackHandoffOnExit` | `RolloverContinuity` |
-| `src/session/rotation.ts` | `isQuotaSpent`, `hasFreshHandoff`, `isHandedOff`, `isRotationDue`, `hasReported`, `hasWorkLeft`, `isMoving`, `leaveAccount`, `moveLease`, `reopenLease`, `readSessionTask` | `CeilingGate`, `RolloverContinuity`, `LockMutualExclusion`, `ResultDeliveredOnce`, `NoSleepOnUnread` |
+| `src/session/rotation.ts` | `hasFreshHandoff`, `isHandedOff`, `isRotationDue`, `hasReported`, `hasWorkLeft`, `isMoving`, `leaveAccount`, `moveLease`, `reopenLease`, `readSessionTask` | `CeilingGate`, `RolloverContinuity`, `LockMutualExclusion`, `ResultDeliveredOnce`, `NoSleepOnUnread` |
 | `src/launch/session-entry.ts` | `hasMoreToDo`, `runHarness` watch interval (`SETTLE_MS` / `IDLE_MS`), `runSession` rollover loop | `RolloverContinuity` |
 | `src/orchestration/close.ts` | `isRunning`, as `reopenLease` uses it | `LockMutualExclusion` |
+| `src/state/processes.ts` | `liveProcess`, `startOf`, as `reopenLease` uses them | `LockMutualExclusion` |
 | `src/files.ts` | `writeFileAtomic`, `replaceFile`, `removeFile`, `whileHeld` | `LockMutualExclusion`, `PaidOverageAccounting` |
 | `src/state/file-lock.ts` | `underLock`, `take`, `release`, `clearStale` (`LOCK_STALE_MS` reclamation) | `LockMutualExclusion` |
 | `src/state/fs-store.ts` | `atomicWriteJson`, `updateQuotaFile`, `recordAccountRateLimit`, `updateLease`, `recordOptimisticTurnOnLease` | `LockMutualExclusion` |
@@ -54,7 +55,7 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 Check whether your change or recent commits touched verified code:
 
 ```bash
-git diff 538360798bc88dc57669f7f5a6ffbf35dc8f73d6 -- \
+git diff a883848328bce6c0a362ee96a97d6b67047eadbd -- \
   src/scheduler/rollover-policy.ts \
   src/scheduler/rollover-engine.ts \
   src/scheduler/engine.ts \
@@ -70,6 +71,7 @@ git diff 538360798bc88dc57669f7f5a6ffbf35dc8f73d6 -- \
   src/session/rotation.ts \
   src/launch/session-entry.ts \
   src/orchestration/close.ts \
+  src/state/processes.ts \
   src/files.ts \
   src/state/file-lock.ts \
   src/state/fs-store.ts \
@@ -109,6 +111,29 @@ All five pass at the sync commit.
 5. **`PaidOverageAccounting`**
    - **Property:** Every completed transcript message while an account with `max_overage_usd` is in overage-spend state is billed once and never dropped—across multi-message turns and concurrent sessions on the same account—and once attributed spend reaches `max_overage_usd`, `selectAccount` stops routing paid fallback and `evaluateHookEvent` transitions the lease to `ROLLING_OVER`.
    - **Harm:** Skipped non-final transcript messages or unlocked concurrent `recordOverageTurnUsd` writes permanently drop paid API spend from `overage/<account>.json`, letting unattended sessions spend money past `--max-overage`.
+
+## Session exit, close and resume
+
+```bash
+node --disable-warning=ExperimentalWarning .agents/skills/verify-quota-rollover/scripts/verify-exit.mjs
+```
+
+It takes `--rule <name>` and `--json`, uses the same exit codes, and runs in under a minute. Run it after changing `src/orchestration/close.ts`, `src/launch/session-entry.ts`, `src/session/rotation.ts`, `src/state/processes.ts`, or `reapDeadLeases` and `updateLease` in `src/state/fs-store.ts`.
+
+| Rule | Property |
+| --- | --- |
+| `FinishedSessionExits` | A child that has reported, and a root that said it is done (`hungry-agents handoff --done`), are never moved or left waiting for quota. Closing a finished child ends it. |
+| `CloseReportsStop` | `close` reports `stopped: true` exactly when neither `session.mjs` nor its harness is still running. It may say it cannot tell only when `ps` is unusable and one of the session's pids is in use. |
+| `CloseSparesOthers` | `close` never signals a process that was later given the session's pid. |
+| `OneProcessPerSession` | A resume is refused while any process of that session is still running, and otherwise only when `ps` is unusable and one of the session's pids is in use. Its lease never says `EXITED` while it runs. |
+
+All four pass since issue #87 was fixed. Each finding names the faults it needs, in brackets. The cases in `CONTRASTS` are replayed on real code even when the model finds nothing, and fail their rule if real code breaks it.
+
+A root that finished and one that ran out of quota before writing a handoff leave the same lease, except for the `finished` mark that `handoff --done` sets. A root that finishes without saying so still moves, as `RolloverContinuity` requires.
+
+- **Bounds:** event sequences to depth 5, with up to 3 processes per session; one lease and two workers with up to 2 preemptions, for resume against resume, `reapDeadLeases` and `closeChild`; every harness, mode, role and lease state for the exit decision.
+- **Modelled, not run:** in the lifecycle search, the process table, `ps`, signals and the host name; `session.mjs` itself, taken to pass on one SIGTERM and exit with its harness. The model answers as macOS does, so `/proc` on Linux is covered only by replays run there. Replays use the real ones, except that a reused pid and an old host name are written into the lease. Replays need a POSIX system.
+- **Not covered:** a pid reused between the check and the signal inside `closeOne`, children started while a forced close is under way, hooks that write a lease after it is closed, a second machine that shares the state folder, Rex windows, and Windows.
 
 ## Waiting for quota
 

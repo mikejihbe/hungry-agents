@@ -11,6 +11,7 @@ import {
   computeOverageDollarThresholds,
   computeWindowThresholds,
   decidePreToolUseVerdict,
+  isQuotaSpent,
   resolveLeaseStateTransition,
 } from "./rollover-policy.js";
 import type { HookVerdict, LeaseStateTransition, NormalizedHookInput } from "./rollover-types.js";
@@ -65,6 +66,9 @@ function judgeManagedEvent(managed: ManagedEvent): HookVerdict {
 
   const settle = (verdict: HookVerdict): HookVerdict => {
     store.updateLease(leaseId, (l) => {
+      // Work after a finished turn is a new request. One that used no tool shows only in the quota it ran out of.
+      const ranOut = isQuotaSpent(verdict.leaseState) && l.state !== verdict.leaseState;
+      if (l.turn_ended_at_ms && (!turnEnded || ranOut)) delete l.finished;
       l.state = verdict.leaseState;
       l.grace_remaining = verdict.graceRemaining;
       l.heartbeat_at_ms = nowMs;

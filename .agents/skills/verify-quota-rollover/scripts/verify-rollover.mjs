@@ -348,6 +348,7 @@ async function compileLiveRepo(scratchDir) {
             computeOverageDollarThresholds,
             computeWindowThresholds,
             decidePreToolUseVerdict,
+            isQuotaSpent,
             resolveLeaseStateTransition,
             wrapUpShellObjection,
           } from "./src/scheduler/rollover-policy.ts";
@@ -355,7 +356,6 @@ async function compileLiveRepo(scratchDir) {
             EXIT_QUOTA_ROLLOVER,
             hasFreshHandoff,
             hasReported,
-            isQuotaSpent,
             isRotationDue,
             leaveAccount,
             moveLease,
@@ -603,7 +603,7 @@ function makeSandboxEnv(api, rootDir, subName) {
   return { workDir, envDirs, paths, store };
 }
 
-/** A process that `isRunning` takes for a session: it looks for `session.mjs` in the command line. */
+/** A live process to resume as: `liveProcess` finds it by its pid and the time it started. */
 function startSessionStandIn(dir) {
   const script = join(dir, "session.mjs");
   writeFileSync(script, "setInterval(() => {}, 1000);\n");

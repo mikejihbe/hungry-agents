@@ -3,9 +3,11 @@ import { dirname, join } from "node:path";
 import type { HungryPaths } from "../paths.js";
 import { type AgentsStore, openAgentsStore } from "../orchestration/db.js";
 import { agentsContextBlock } from "../orchestration/hook-drain.js";
-import { isMoving, isQuotaSpent } from "../session/rotation.js";
+import { isMoving } from "../session/rotation.js";
 import { underLock } from "../state/file-lock.js";
-import { type FsStateStore, isProcessAlive } from "../state/fs-store.js";
+import type { FsStateStore } from "../state/fs-store.js";
+import { isProcessAlive, livePid } from "../state/processes.js";
+import { isQuotaSpent } from "../scheduler/rollover-policy.js";
 import type { LeaseRecord } from "../types.js";
 
 /** A just-spawned child has no lease file until its session process starts. */
@@ -32,7 +34,7 @@ function awaitedChildren(store: FsStateStore, agents: AgentsStore, leaseId: stri
     try {
       const child = store.getLease(spawn.child_lease_id);
       if (!child) return Date.now() - spawn.created_at_ms < SPAWN_GRACE_MS;
-      return isProcessAlive(child.pid) && !isDone(store, agents, child, path);
+      return livePid(child) !== undefined && !isDone(store, agents, child, path);
     } catch {
       // Its lease is refused, so it may well be running unless it has reported.
       return !agents.hasCurrentResult(spawn.child_lease_id);
@@ -136,7 +138,7 @@ export async function watchForChildMail(input: {
   try {
     for (;;) {
       const lease = store.getLease(leaseId);
-      if (!lease || !isProcessAlive(lease.pid)) return undefined;
+      if (!lease || !livePid(lease)) return undefined;
       if (lease.started_at_ms !== stint.started_at_ms || isMoving(store, lease)) return undefined;
 
       // Asked before the reports are read: one that lands in between would otherwise
