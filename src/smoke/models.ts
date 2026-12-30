@@ -50,26 +50,31 @@ export async function modelTurnChecks(account: AccountSpec): Promise<SmokeCheck[
   const harness = account.cli;
   const check = checksAbout(`${account.id}:model_turn`, { harness });
   const bundles = resolveDistBundlePaths();
-  const argv = buildSessionNodeArgv(bundles, harness, buildHeadlessArgs(harness, `Reply with only: ${MARKER}`));
+  const promptArgs = buildHeadlessArgs(harness, `Reply with only: ${MARKER}`);
   const seen = new Set<string>();
-  const tiers = CAPABILITY_TIERS.filter((tier) => {
+  const tiers = CAPABILITY_TIERS.flatMap((tier) => {
     const spec = account.models[tier];
-    const key = `${spec?.model} ${spec?.effort}`;
-    return spec && !seen.has(key) && seen.add(key);
+    if (!spec) return [];
+    const { model, effort } = spec;
+    const key = `${model} ${effort}`;
+    if (seen.has(key)) return [];
+    seen.add(key);
+    // Test the configured Claude model even when an ordinary launch would downgrade it.
+    const args = harness === "claude" && model && !isModelPattern(model) ? [...promptArgs, "--model", model] : promptArgs;
+    return [{ tier, label: model ?? "(CLI default)", argv: buildSessionNodeArgv(bundles, harness, args) }];
   });
   return Promise.all(
-    tiers.map(async (tier) => {
+    tiers.map(async ({ tier, label, argv }) => {
       const env = buildSessionLaunchEnv({ cli: harness, accountId: account.id, tier, cliArgs: [], maxRollovers: 0 });
-      const model = account.models[tier]?.model ?? "(CLI default)";
       try {
         const turn = promisify(execFile)(bundles.nodeExecPath, argv, { env, timeout: TURN_TIMEOUT_MS });
         turn.child.stdin?.end();
         const { stdout } = await turn;
-        return check(tier, stdout.includes(MARKER), `${model}: ${stdout.trim().slice(-120)}`);
+        return check(tier, stdout.includes(MARKER), `${label}: ${stdout.trim().slice(-120)}`);
       } catch (err) {
         const { stdout = "", stderr = "" } = err as { stdout?: string; stderr?: string };
         const said = `${stderr}\n${stdout}`.trim().slice(-300) || errorText(err);
-        return check(tier, "fail", `${model}: ${said}`, { hint: setModel(account, tier) });
+        return check(tier, "fail", `${label}: ${said}`, { hint: setModel(account, tier) });
       }
     }),
   );

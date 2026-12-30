@@ -1,5 +1,9 @@
 import type { HarnessId } from "../types.js";
 
+export function hasFlag(argv: string[], ...flags: string[]): boolean {
+  return argv.some((arg) => flags.some((flag) => arg === flag || arg.startsWith(`${flag}=`)));
+}
+
 /**
  * Args that open a CLI's interactive TUI, optionally seeded with a first prompt,
  * then the caller's own. The prompt comes first: a flag such as claude's

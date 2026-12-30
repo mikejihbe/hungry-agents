@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, test } from "node:test";
+import { claudeLaunchModel } from "../src/collectors/claude-model-access.js";
 import { probeSingleAccount } from "../src/collectors/index.js";
 import { listModels } from "../src/collectors/models.js";
 import { SHELL_KEY_VARS, SIGN_IN_VARS } from "../src/harness/account-home.js";
@@ -105,4 +106,27 @@ test("doctor warns about a key in the shell that would reach an account without 
   assert.deepEqual(rest, []);
   // A key this session took from its own account is not the user's.
   assert.deepEqual(await warned({ ...clear, XAI_API_KEY: "key-b", [SIGN_IN_VARS]: "XAI_API_KEY" }), []);
+});
+
+test("a Claude model access check signs into the target account", async () => {
+  const s = sandbox();
+  const a = s.account("claude:a", { env: { ANTHROPIC_API_KEY: "key-a", CLAUDE_CODE_OAUTH_TOKEN: "token-a" } });
+  const b = s.account("claude:b", { env: { CLAUDE_CONFIG_DIR: join(s.tmp, "profile b"), ANTHROPIC_AUTH_TOKEN: "token-b" } });
+  const inside = launchEnv(s, a, s.env);
+  const log = join(s.tmp, "claude-env.json");
+  const binary = s.fakeCli("claude", `#!${process.execPath}
+const { CLAUDE_CONFIG_DIR, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, HUNGRY_AGENTS_LEASE_ID } = process.env;
+require("node:fs").writeFileSync(${JSON.stringify(log)}, JSON.stringify({
+  CLAUDE_CONFIG_DIR, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, HUNGRY_AGENTS_LEASE_ID,
+}));
+console.log(JSON.stringify({ type: "result", is_error: false }));
+`);
+  const vars = Object.fromEntries(Object.entries(inside).filter((e): e is [string, string] => e[1] !== undefined));
+  await withEnv(vars, () =>
+    claudeLaunchModel({ account: b, tier: "max", modelSpec: b.models.max!, binary, userArgv: [] }, s.paths),
+  );
+  assert.deepEqual(JSON.parse(readFileSync(log, "utf8")), {
+    CLAUDE_CONFIG_DIR: b.env["CLAUDE_CONFIG_DIR"],
+    ANTHROPIC_AUTH_TOKEN: "token-b",
+  });
 });

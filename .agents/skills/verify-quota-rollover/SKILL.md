@@ -23,7 +23,7 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 
 ## Coverage & sync commit
 
-- **Sync commit:** `a883848328bce6c0a362ee96a97d6b67047eadbd`
+- **Sync commit:** `137ec58a2bd8b5eebca4ef767612ac264b345dfd`
 
 | File | Covered functions / logic | Rule(s) |
 | --- | --- | --- |
@@ -55,7 +55,7 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 Check whether your change or recent commits touched verified code:
 
 ```bash
-git diff a883848328bce6c0a362ee96a97d6b67047eadbd -- \
+git diff 137ec58a2bd8b5eebca4ef767612ac264b345dfd -- \
   src/scheduler/rollover-policy.ts \
   src/scheduler/rollover-engine.ts \
   src/scheduler/engine.ts \

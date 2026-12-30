@@ -219,6 +219,8 @@ export interface LeaseRecord {
   cli: HarnessId;
   tier: CapabilityTier;
   model_id: string | null;
+  /** The model's tier on this account when it differs from the session's requested tier. */
+  model_tier?: CapabilityTier;
   pid: number;
   /** When `pid` started, from `startOf`. Missing on older leases, or if the system would not say. */
   pid_started?: string | undefined;

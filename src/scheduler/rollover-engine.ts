@@ -57,7 +57,7 @@ function judgeManagedEvent(managed: ManagedEvent): HookVerdict {
   const { config, store, input, paths, nowMs, account } = managed;
   let { lease } = managed;
   const leaseId = lease.lease_id;
-  const modelSpec = account.models[lease.tier];
+  const modelSpec = account.models[lease.model_tier ?? lease.tier];
   const windowIds = modelSpec?.windows ?? account.windows.map((w) => w.id);
   const handoffTarget = store.handoffFilePath(leaseId);
   const turnEnded = input.event === "Stop" || input.event === "StopFailure";

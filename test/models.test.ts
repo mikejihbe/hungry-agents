@@ -5,7 +5,7 @@ import { parseModelList, refreshModelLists } from "../src/collectors/models.js";
 import { KNOWN_MODELS, modelListFile, newestModel, readModelList, withCurrentModel } from "../src/config/models.js";
 import { loadConfig, loadConfigFromTomlString } from "../src/config/schema.js";
 import { invalidatePricingCatalogCache, priceForModel } from "../src/pricing/catalog.js";
-import { modelListChecks } from "../src/smoke/models.js";
+import { modelListChecks, modelTurnChecks } from "../src/smoke/models.js";
 import { CAPABILITY_TIERS } from "../src/types.js";
 import { sandbox, withEnv, writeJson } from "./helpers.js";
 
@@ -128,4 +128,24 @@ it("smoke fails a tier whose model is gone and warns about one we have not seen"
     low: "fail composer-2.5 → not listed",
     new: "warn New: grok-9.9",
   });
+});
+
+
+it("smoke tests Fable itself when a regular Claude launch would downgrade it", async () => {
+  const s = sandbox();
+  const account = s.account("claude:personal", { collector: "manual" });
+  delete account.models.low;
+  delete account.models.medium;
+  s.save();
+  s.fakeCli("claude", `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[args.indexOf("--model") + 1] === "fable") {
+  console.error("Fable requires usage credits.");
+  process.exit(1);
+}
+console.log("SMOKED-MODEL");
+`);
+  const checks = await withEnv({ ...s.dirs, HOME: s.tmp, PATH: s.env["PATH"]! }, () => modelTurnChecks(account));
+  assert.deepEqual(checks.map((c) => [c.id.split(":").at(-1), c.severity]), [["max", "fail"], ["high", "pass"]]);
+  assert.match(checks[0]!.detail, /Fable requires usage credits/);
 });

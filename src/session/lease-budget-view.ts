@@ -41,7 +41,7 @@ export function buildLeaseBudgetView(
         config.defaults,
         store,
         Date.now(),
-        account.models[lease.tier]?.windows,
+        account.models[lease.model_tier ?? lease.tier]?.windows,
       )
     : [];
   return {
