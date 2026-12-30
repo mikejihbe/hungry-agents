@@ -165,7 +165,7 @@ class World {
   /** Has `body` run as another process at this moment. It gives up where it would have to wait. */
   cutIn(body) {
     const outer = { faults: this.faults, onCall: this.onCall, onTruncated: this.onTruncated, nested: this.nested };
-    Object.assign(this, { faults: [], onCall: undefined, onTruncated: undefined, nested: true });
+    Object.assign(this, { faults: [], onCall: undefined, onTruncated: undefined, nested: true, naps: 0 });
     try {
       return { value: body() };
     } catch (err) {
@@ -203,7 +203,8 @@ class World {
   }
 
   sleep(ms) {
-    if (this.nested) throw blocked;
+    // A pause or two between tries is not yet waiting.
+    if (this.nested && ++this.naps > 2) throw blocked;
     this.now += ms;
     if (this.elapsed > TIME_LIMIT_MS * 10) {
       console.error(`A loop in src/ swallows every error, so it never ends:\n${this.trace.join("\n")}\n${new Error("here").stack}`);
