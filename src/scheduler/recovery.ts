@@ -64,11 +64,9 @@ function accountRecovery(
   nowMs: number,
 ): Recovery | null {
   if (c.disqualify_reason?.startsWith("active leases") || c.windows.length === 0) {
-    // Scope rules never lift by waiting; a busy or unreachable account may.
-    const passing =
-      c.disqualify_reason?.startsWith("active leases") ||
-      c.disqualify_reason?.startsWith("local server");
-    return passing
+    // Scope rules never lift by waiting; a busy, unreachable or unreadable account may.
+    const passing = /^(active leases|local server|its quota could not be read)/;
+    return passing.test(c.disqualify_reason ?? "")
       ? { atMs: nowMs + RETRY_MS, accountId: c.account_id, expected: false }
       : null;
   }

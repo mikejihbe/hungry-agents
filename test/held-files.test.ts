@@ -16,6 +16,7 @@ import { loadSharedMcp } from "../src/mcp/shared.js";
 import { openAgentsStore } from "../src/orchestration/db.js";
 import { loadOverageLedger, recordOverageTurnUsd } from "../src/overage/ledger.js";
 import { ensureFreshProbesForRouting } from "../src/scheduler/probe-refresh.js";
+import { waitForAccount } from "../src/scheduler/recovery.js";
 import { underLock, underSlowLock } from "../src/state/file-lock.js";
 import { HOUR, mail, sandbox, tempDir, until, writeJson } from "./helpers.js";
 
@@ -106,7 +107,20 @@ test("an account whose files cannot be read is skipped, and the others are still
   assert.notEqual(chosen?.account_id, "claude:held");
   assert.match(candidates.find((c) => c.account_id === "claude:held")?.disqualify_reason ?? "", /could not be read \(EBUSY/);
   assert.deepEqual(await ensureFreshProbesForRouting(s.config, s.store, s.paths), { refreshed: [], failed: [] });
-  release();
+  // A session that only has this account waits for it, since the file may be let go.
+  let now = Date.now();
+  const { candidate } = await waitForAccount({
+    config: s.config,
+    route: async () => ({ ...s.pick(), candidates: s.pick().candidates.filter((c) => c.account_id === "claude:held") }),
+    pick: () => undefined,
+    log: () => {},
+    now: () => now,
+    sleep: async (ms) => {
+      release();
+      now += ms;
+    },
+  });
+  assert.equal(candidate?.account_id, "claude:held");
 
   // With no included quota left, the paid ledger is read too.
   for (const id of ids) s.quotaAll(id, 1, 3);
