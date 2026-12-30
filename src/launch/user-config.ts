@@ -11,11 +11,11 @@ import {
   statSync,
   symlinkSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse, stringify } from "smol-toml";
+import { writeFileAtomic } from "../files.js";
 
 /**
  * Pointing a harness at an account profile hides the user's own global config.
@@ -112,7 +112,7 @@ export function shareUserConfig(
   dropStaleCopies(sharing, source);
   bestEffort(manifest, () => {
     if (sharing.copies.size || copied.length) {
-      writeFileSync(manifest, JSON.stringify([...sharing.copies]) + "\n", "utf8");
+      writeFileAtomic(manifest, JSON.stringify([...sharing.copies]) + "\n");
     }
   });
 }
@@ -147,7 +147,7 @@ function importClaudeMemory(home: string, source: string, profileDir: string): v
     const current = existsSync(file) ? readFileSync(file, "utf8") : "";
     if (current.split(/\r?\n/).some((l) => l.trim() === line)) return;
     const gap = current && !current.endsWith("\n") ? "\n" : "";
-    writeFileSync(file, `${current}${gap}${line}\n`, "utf8");
+    writeFileAtomic(file, `${current}${gap}${line}\n`);
   });
 }
 
@@ -249,10 +249,9 @@ function mergeSettings(params: {
     const account = existsSync(file) ? parse(readFileSync(file, "utf8")) : {};
     const copied = existsSync(record) ? (JSON.parse(readFileSync(record, "utf8")) as Table) : {};
     const merged = follow(account, copied, user);
-    mkdirSync(dirname(file), { recursive: true });
     // Either file can carry credentials.
-    if (!isDeepStrictEqual(merged, account)) writeFileSync(file, stringify(merged), { mode: 0o600 });
-    writeFileSync(record, JSON.stringify(user), { mode: 0o600 });
+    if (!isDeepStrictEqual(merged, account)) writeFileAtomic(file, stringify(merged), { mode: 0o600 });
+    writeFileAtomic(record, JSON.stringify(user), { mode: 0o600 });
   });
 }
 
@@ -316,7 +315,7 @@ export function writeClaudeSessionSettings(
   const out = join(profileDir, "hungry-agents-settings.json");
   bestEffort(out, () => {
     // Settings can carry credentials in `env`.
-    writeFileSync(out, JSON.stringify(merged, null, 2) + "\n", { mode: 0o600 });
+    writeFileAtomic(out, JSON.stringify(merged, null, 2) + "\n", { mode: 0o600 });
   });
   return existsSync(out) ? out : null;
 }

@@ -18,11 +18,11 @@ test("a report that lands while the watcher is looking still reaches the parent"
       terminal_backend: "hooks_only",
     }),
   );
-  // The child reports partway through the watcher's first look, on its second read of the parent's lease.
+  // The child reports partway through the watcher's first look, as its own lease is read.
   const read = s.store.getLease.bind(s.store);
   let reads = 0;
   mock.method(s.store, "getLease", (id: string) => {
-    if (id === parent && ++reads === 2) {
+    if (id === child && ++reads === 1) {
       withAgentsStore(s.paths, (agents) => agents.insertMessage(mail(child, parent, "poem done", { kind: "result" })));
     }
     return read(id);

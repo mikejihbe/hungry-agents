@@ -1,4 +1,5 @@
-import { writeFileAtomic } from "../files.js";
+import { whileHeld, writeFileAtomic } from "../files.js";
+import { underLock } from "../state/file-lock.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
@@ -370,7 +371,26 @@ export function loadConfigFromTomlString(
 
 export function loadConfig(paths: HungryPaths = resolveHungryPaths()): HungryConfig {
   if (!existsSync(paths.configFile)) return createEmptyConfig();
-  return loadConfigFromTomlString(readFileSync(paths.configFile, "utf8"), paths);
+  return loadConfigFromTomlString(whileHeld(() => readFileSync(paths.configFile, "utf8")), paths);
+}
+
+/**
+ * Reads the config into `config` again, so that a long wait sees accounts added or
+ * changed since. A file that cannot be read is said once, and the last one stands.
+ */
+export function configRefresher(config: HungryConfig, paths: HungryPaths, log: (line: string) => void) {
+  let failing = false;
+  return (): HungryConfig => {
+    try {
+      if (!existsSync(paths.configFile)) throw new Error(`${paths.configFile} is missing`);
+      Object.assign(config, loadConfig(paths));
+      failing = false;
+    } catch (err) {
+      if (!failing) log(`Keeping the config read earlier: ${err instanceof Error ? err.message : String(err)}`);
+      failing = true;
+    }
+    return config;
+  };
 }
 
 /** TOML has no undefined, so drop those keys. NaN stays, for validation to refuse. */
@@ -379,14 +399,24 @@ function withoutUndefined(value: unknown): Record<string, unknown> {
   return JSON.parse(JSON.stringify(value, keepNaN)) as Record<string, unknown>;
 }
 
-export function saveConfig(
-  config: HungryConfig,
-  paths: HungryPaths = resolveHungryPaths(),
-): void {
+function writeConfig(config: HungryConfig, paths: HungryPaths): void {
   const validated = validateConfigObject(withoutUndefined(config), paths);
   const header =
     "# hungry-agents configuration (managed via CLI: `hungry-agents login`, `hungry-agents config`, `hungry-agents account`)";
   writeFileAtomic(paths.configFile, `${header}\n${stringifyToml({ ...DEFAULTS_MARKS, ...withoutUndefined(validated) })}\n`);
+}
+
+export function saveConfig(config: HungryConfig, paths: HungryPaths = resolveHungryPaths()): void {
+  underLock(paths.configFile, () => writeConfig(config, paths));
+}
+
+/** Changes the config as it is on disk now, for a caller that read it a while ago. */
+export function updateConfig(paths: HungryPaths, change: (config: HungryConfig) => void): void {
+  underLock(paths.configFile, () => {
+    const config = loadConfig(paths);
+    change(config);
+    writeConfig(config, paths);
+  });
 }
 
 export function writeEmptyConfigIfMissing(

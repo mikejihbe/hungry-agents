@@ -9,11 +9,19 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { loadConfig } from "../config/schema.js";
 import type { HungryPaths } from "../paths.js";
+import { underLock } from "../state/file-lock.js";
 import { resolveProjectScope } from "../project/resolve.js";
 import { normalizeTagArray } from "../project/scope.js";
 import { currentRunner, resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import { SharedOAuth } from "./oauth.js";
-import { loadSharedMcp, readServers, saveSharedMcp, type SharedMcpServer, type SharedMcpServers } from "./shared.js";
+import {
+  loadSharedMcp,
+  readServers,
+  saveSharedMcp,
+  type SharedMcpServer,
+  type SharedMcpServers,
+  sharedMcpPath,
+} from "./shared.js";
 
 export const MCP_EXTRA_ENV = "HUNGRY_AGENTS_MCP_EXTRA";
 
@@ -142,20 +150,23 @@ export interface AddRequest {
 export async function addSharedServer(paths: HungryPaths, request: AddRequest): Promise<string> {
   const { name, tags, force } = request;
   const key = tags.length ? `${name}@${tags.join(",")}` : name;
-  const servers = loadSharedMcp(paths);
   const server = { ...request.server };
   if (server.url && !server.headers) {
     const auth = await detectAuth(server.url);
     if (auth) server.auth = auth;
   }
-  const existing = servers[key];
-  const same = existing && isDeepStrictEqual({ ...existing, auth: undefined }, { ...server, auth: undefined });
-  if (existing && !same && !force) {
-    throw new Error(
-      `"${name}" already exists for ${scopeLabel(tags)} (${existing.url ?? existing.command}). To replace it: hungry-agents mcp add ${name} ... --force`,
-    );
-  }
-  if (!same) saveSharedMcp(paths, { ...servers, [key]: server });
+  const same = underLock(sharedMcpPath(paths), () => {
+    const servers = loadSharedMcp(paths);
+    const existing = servers[key];
+    if (existing && isDeepStrictEqual({ ...existing, auth: undefined }, { ...server, auth: undefined })) return true;
+    if (existing && !force) {
+      throw new Error(
+        `"${name}" already exists for ${scopeLabel(tags)} (${existing.url ?? existing.command}). To replace it: hungry-agents mcp add ${name} ... --force`,
+      );
+    }
+    saveSharedMcp(paths, { ...servers, [key]: server });
+    return false;
+  });
   const parts = [same ? `unchanged: ${name} is already added for ${scopeLabel(tags)}.` : `Added ${name} for ${scopeLabel(tags)}.`];
   if (server.auth === "oauth" && server.url) {
     const authDir = authDirFor(paths, tags);

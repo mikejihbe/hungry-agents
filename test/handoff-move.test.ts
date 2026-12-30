@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { beforeEach, describe, it } from "node:test";
-import { writeExplicitHandoff } from "../src/handoff/fallback.js";
+import { buildDefaultWindowSpec } from "../src/config/mutate.js";
+import { markFinished, writeExplicitHandoff } from "../src/handoff/fallback.js";
 import { type HookHarness, renderHookOutcome } from "../src/hooks/adapters.js";
 import { runManagedHookPipeline } from "../src/hooks/managed-pipeline.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
-import { hasReported, isRotationDue, pickRequestedMove } from "../src/session/rotation.js";
+import { handleMcpToolCall } from "../src/mcp/tools.js";
+import { hasReported, isFinished, isRotationDue, pickRequestedMove } from "../src/session/rotation.js";
+import { liveProcess } from "../src/state/processes.js";
 import { SMOKE_DRAIN_ENV } from "../src/scheduler/rollover-engine.js";
 import type { LeaseRecord } from "../src/types.js";
-import { mail, type Sandbox, sandbox } from "./helpers.js";
+import { mail, type Sandbox, sandbox, withEnv } from "./helpers.js";
 
 let s: Sandbox;
 let store: Sandbox["store"];
@@ -88,17 +91,129 @@ for (const harness of Object.keys(KEEP_GOING) as HookHarness[]) {
       assert.doesNotMatch(stop().verdict.continueWith ?? "", /record a handoff/);
     });
 
-    it("tells a finished session it needs no handoff, and leaves none", () => {
+    it("tells it what to do instead if its task is finished", () => {
       set({ state: "DRAINING" });
-      assert.match(stop().verdict.continueWith!, /finished, just end your turn; you need no handoff/);
+      const nudge = stop().verdict.continueWith!;
+      assert.match(nudge, /child posts its result/);
+      assert.match(nudge, /handoff --done/);
     });
 
-    it("tells an unfinished child it may report instead", () => {
-      set({ state: "DRAINING", parent_lease_id: "parent" });
-      assert.match(stop().verdict.continueWith!, /post the result to your parent/);
+    it("leaves a session that said it is finished alone, until it is given more to do", () => {
+      set({ state: "DRAINING" });
+      markFinished(store, store.getLease(lease.lease_id)!);
+      assert.equal(stop().verdict.continueWith, undefined);
+      assert.equal(store.getLease(lease.lease_id)!.finished, true);
+      const input = { event: harness === "agy" ? "PreInvocation" : "PreToolUse", category: "other", cwd: s.tmp } as never;
+      runManagedHookPipeline({ harness, leaseId: lease.lease_id, input, paths: s.paths, config: s.config, store });
+      assert.equal(store.getLease(lease.lease_id)!.finished, undefined);
+    });
+
+    /** A turn that runs `handoff --done`, and what follows it, one event at a time. */
+    const finishing = () => {
+      const { id } = s.account(`${harness}:a`, {
+        collector: "manual",
+        windows: [buildDefaultWindowSpec("5h", 5, 0.9)],
+      });
+      for (const model of Object.values(s.config.accounts.at(-1)!.models)) if (model) model.windows = ["5h"];
+      s.quota(id, { "5h": [0.1, 3] });
+      set({ account_id: id, cli: harness });
+      const { paths, config } = s;
+      const fire = (event: string, more = {}) => {
+        const input = { event, category: "other", cwd: s.tmp, ...more } as never;
+        runManagedHookPipeline({ harness, leaseId: lease.lease_id, input, paths, config, store });
+        const now = store.getLease(lease.lease_id)!;
+        return [now.state, isFinished(paths, now)];
+      };
+      fire("PreToolUse");
+      markFinished(store, store.getLease(lease.lease_id)!);
+      fire("PostToolUse");
+      return { id, fire, refused: () => fire("StopFailure", { failureError: "rate_limit", failureDetails: "usage limit reached" }) };
+    };
+
+    it("takes a request refused for quota after a finished turn as new work", () => {
+      const { fire, refused } = finishing();
+      assert.deepEqual(fire("Stop"), ["ACTIVE", true]);
+      assert.deepEqual(refused(), ["ROLLING_OVER", false]);
+    });
+
+    it("takes a reply that crosses the limit after a finished turn as new work", () => {
+      const { id, fire } = finishing();
+      fire("Stop");
+      assert.deepEqual(fire("Stop"), ["ACTIVE", true]);
+      s.quota(id, { "5h": [0.92, 3] });
+      assert.deepEqual(fire("Stop"), ["WRAPPING_UP", false]);
+    });
+
+    it("stays finished when the turn that finished it runs out, however often that is said", () => {
+      const { refused } = finishing();
+      assert.deepEqual(refused(), ["ROLLING_OVER", true]);
+      assert.deepEqual(refused(), ["ROLLING_OVER", true]);
     });
   });
 }
+
+describe("saying the task is finished", () => {
+  it("takes back a handoff or a move, and either takes it back", () => {
+    set({ state: "DRAINING", turn_ended_at_ms: Date.now() });
+    writeExplicitHandoff({ store, lease, summaryMarkdown: "x", move: true });
+    markFinished(store, lease);
+    assert.equal(due(), false);
+    assert.equal(store.listUnclaimedHandoffs().length, 0);
+    writeExplicitHandoff({ store, lease, summaryMarkdown: "x" });
+    assert.equal(due(), true);
+  });
+
+  it("removes the handoff, so that it does not pass for one of the next request", () => {
+    const { handoffPath } = writeExplicitHandoff({ store, lease, summaryMarkdown: "x" });
+    markFinished(store, lease);
+    assert.equal(existsSync(handoffPath), false);
+    // As the next request's first tool call and Stop leave it.
+    store.updateLease(lease.lease_id, (l) => {
+      delete l.finished;
+      Object.assign(l, { state: "DRAINING", turn_ended_at_ms: Date.now() });
+    });
+    assert.equal(due(), false);
+  });
+
+  it("is refused from a child, which has to report", () => {
+    assert.throws(() => markFinished(store, { ...lease, parent_lease_id: "parent" }), /posting its result/);
+  });
+
+  it("is refused along with a summary or a move, and saves nothing", async () => {
+    const before = JSON.stringify(store.getLease(lease.lease_id));
+    const env = { HUNGRY_AGENTS_LEASE_ID: lease.lease_id };
+    for (const args of [["--summary", "PR still to open"], ["--move"]]) {
+      const res = s.run("cli", ["handoff", "--done", ...args], { env });
+      assert.equal(res.status, 1);
+      assert.match(res.stderr, /takes no summary or move/);
+    }
+    for (const args of [{ summary_markdown: "PR still to open" }, { move: true }]) {
+      const called = withEnv(env, () => handleMcpToolCall("checkpoint_handoff", { done: true, ...args }, s.paths));
+      await assert.rejects(called, /takes no summary or move/);
+    }
+    assert.equal(JSON.stringify(store.getLease(lease.lease_id)), before);
+    const done = await withEnv(env, () => handleMcpToolCall("checkpoint_handoff", { done: true, summary_markdown: "" }, s.paths));
+    assert.match((done as { next: string }).next, /will end, not move/);
+  });
+});
+
+describe("checkpoint_handoff outside a managed session", () => {
+  const call = (args: Record<string, unknown>) => handleMcpToolCall("checkpoint_handoff", args, s.paths);
+
+  it("has no session to call finished", async () => {
+    await assert.rejects(call({ done: true }), /Not inside a managed session/);
+    assert.deepEqual(store.listAllLeases().map((l) => l.lease_id), [lease.lease_id]);
+  });
+
+  it("saves a handoff that can be resumed while its MCP server still runs", async () => {
+    const saved = (await call({ summary_markdown: "half done", move: true })) as { lease_id: string; next: string };
+    assert.match(saved.next, new RegExp(`Nothing will move this session.*resume ${saved.lease_id}`));
+    const held = store.getLease(saved.lease_id)!;
+    assert.deepEqual([held.state, held.pid], ["EXITED", process.pid]);
+    assert.deepEqual(store.listUnclaimedHandoffs().map((l) => l.lease_id), [saved.lease_id]);
+    assert.equal(liveProcess(held), null);
+  });
+});
 
 describe("an opencode Stop, whose notice is dropped", () => {
   it("leaves the quota warning to be said at the next model call", () => {

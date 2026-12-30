@@ -149,10 +149,12 @@ export const gatedFsPlugin = {
         export const chmodSync = realFs.chmodSync;
         export const closeSync = realFs.closeSync;
         export const existsSync = realFs.existsSync;
+        export const lstatSync = realFs.lstatSync;
         export const mkdirSync = realFs.mkdirSync;
         export const readdirSync = realFs.readdirSync;
         export const realpathSync = realFs.realpathSync;
         export const utimesSync = realFs.utimesSync;
+        export const writeSync = realFs.writeSync;
         export function openSync(path, flags, mode) {
           gate("openSync", path);
           return realFs.openSync(path, flags, mode);
@@ -346,6 +348,7 @@ async function compileLiveRepo(scratchDir) {
             computeOverageDollarThresholds,
             computeWindowThresholds,
             decidePreToolUseVerdict,
+            isQuotaSpent,
             resolveLeaseStateTransition,
             wrapUpShellObjection,
           } from "./src/scheduler/rollover-policy.ts";
@@ -353,7 +356,6 @@ async function compileLiveRepo(scratchDir) {
             EXIT_QUOTA_ROLLOVER,
             hasFreshHandoff,
             hasReported,
-            isQuotaSpent,
             isRotationDue,
             leaveAccount,
             moveLease,
@@ -601,7 +603,7 @@ function makeSandboxEnv(api, rootDir, subName) {
   return { workDir, envDirs, paths, store };
 }
 
-/** A process that `isRunning` takes for a session: it looks for `session.mjs` in the command line. */
+/** A live process to resume as: `liveProcess` finds it by its pid and the time it started. */
 function startSessionStandIn(dir) {
   const script = join(dir, "session.mjs");
   writeFileSync(script, "setInterval(() => {}, 1000);\n");
@@ -751,7 +753,7 @@ async function verifyFileLocks(api, workerOut, scratchDir) {
       if (failure) return { schedulesChecked, failure };
     }
 
-    // Schedule 4: Two waiters arrive at an abandoned stale `.lock` (> LOCK_STALE_MS = 5s old).
+    // Schedule 4: Two waiters arrive at an abandoned stale `.lock` (older than LOCK_STALE_MS).
     // Tests both direct `underLock` mutual exclusion AND `FsStateStore.recordAccountRateLimit` write preservation!
     {
       schedulesChecked++;
@@ -763,7 +765,7 @@ async function verifyFileLocks(api, workerOut, scratchDir) {
       utimesSync(staleLock, 0, 0);
 
       const trace = [
-        `Crashed prior process left stale lock ${basename(staleLock)} (mtime > 5000ms LOCK_STALE_MS)`,
+        `Crashed prior process left stale lock ${basename(staleLock)} (older than LOCK_STALE_MS)`,
         "Start Worker 1 and Worker 2 calling underLock(quotas/claude_a.json, action)",
       ];
       const done = scheduler.start(
@@ -827,7 +829,7 @@ async function verifyFileLocks(api, workerOut, scratchDir) {
             rule: "LockMutualExclusion",
             detail:
               `Two writers entered underLock("${basename(target)}") simultaneously (${maxConcurrent} concurrent holders) ` +
-              `during stale-lock reclamation in awaitLock (src/state/file-lock.ts:8-11), causing concurrent ` +
+              `during stale-lock reclamation in clearStale (src/state/file-lock.ts), causing concurrent ` +
               `FsStateStore.recordAccountRateLimit calls to record consecutive_429s=${finalCount} instead of 2.`,
             trace,
             replay:

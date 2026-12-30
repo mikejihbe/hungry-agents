@@ -3,7 +3,8 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { HungryPaths } from "../paths.js";
-import { FsStateStore, isProcessAlive } from "../state/fs-store.js";
+import { FsStateStore } from "../state/fs-store.js";
+import { livePid } from "../state/processes.js";
 import type { LeaseRecord } from "../types.js";
 import { openAgentsStore } from "./db.js";
 import { preferredName } from "../harness/session-name.js";
@@ -146,17 +147,17 @@ export function buildSessionTree(
     let projectDirs: string[] | null = null;
     const hasRex = resolveRexBinary(env) !== null;
     const toNode = (lease: LeaseRecord): SessionNode => {
-      const running = lease.state !== "EXITED" && isProcessAlive(lease.pid);
+      const pid = lease.state === "EXITED" ? undefined : livePid(lease);
       let where: string | null = null;
-      if (running) {
+      if (pid) {
         const block = hasRex
-          ? (lease.rex_block ?? blockFromProcess(lease.pid))
+          ? (lease.rex_block ?? blockFromProcess(pid))
           : null;
         if (block) {
           locations ??= rexLocations(env);
           where = locations.get(block) ?? null;
         }
-        where ??= terminalOf(lease.pid);
+        where ??= terminalOf(pid);
       }
       const health = lease.parent_lease_id
         ? buildChildStatus({
@@ -171,7 +172,7 @@ export function buildSessionTree(
       return {
         lease_id: lease.lease_id,
         account_id: lease.account_id,
-        running,
+        running: pid !== undefined,
         has_result: agents.hasResultForChild(lease.lease_id),
         cli: lease.cli,
         warning:

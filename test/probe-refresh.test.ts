@@ -24,12 +24,12 @@ describe("probe refresh before routing", () => {
     }
   });
 
-  it("does not ask again within five minutes, even after a failed check", async () => {
+  it("does not ask again within ten minutes, even after a failed check", async () => {
     const s = sandbox();
     const { id } = s.account("claude:work");
     // No reading at all, as after a check that failed outright.
     writeFileSync(probeStampPath(s.paths, id), "");
-    assert.deepEqual(await ensureFreshProbesForRouting(s.config, s.store, s.paths, { maxAgeSec: 300 }), {
+    assert.deepEqual(await ensureFreshProbesForRouting(s.config, s.store, s.paths, { maxAgeSec: 600 }), {
       refreshed: [],
       failed: [],
     });

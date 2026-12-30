@@ -2,7 +2,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { withEnv } from "../src/smoke/types.js";
-import { spawnSync } from "node:child_process";
+import { type ChildProcess, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -15,6 +15,7 @@ import { evaluateAccountQuota } from "../src/scheduler/account-quota-view.js";
 import { selectAccount } from "../src/scheduler/engine.js";
 import { StoreEvaluationContext } from "../src/scheduler/evaluation-context.js";
 import { type CreateLeaseInput, FsStateStore } from "../src/state/fs-store.js";
+import { startOf } from "../src/state/processes.js";
 import type { AccountSpec, HarnessId, ProbeStatus } from "../src/types.js";
 
 // Tests are often run from inside a managed session, which must not leak in.
@@ -80,6 +81,9 @@ export function fakeProgram(dir: string, name: string, script: string): string {
   writeFileSync(join(dir, `${name}.cmd`), shim);
   return join(dir, `${name}.cmd`);
 }
+
+/** The fields of a lease that say `proc` runs it. */
+export const runBy = (proc: ChildProcess) => ({ pid: proc.pid!, pid_started: startOf(proc.pid!) });
 
 export type Sandbox = ReturnType<typeof sandbox>;
 

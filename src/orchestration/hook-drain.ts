@@ -30,10 +30,7 @@ export function drainAgentsForHook(input: {
   if (!process.env["HUNGRY_AGENTS_ROOT_LEASE_ID"] && !resolveRootLeaseId(store, leaseId)) return undefined;
   const agents = new AgentsStore(dbPath);
   try {
-    const pending = agents.listPendingForHook(leaseId);
-    if (pending.length === 0) return undefined;
-    agents.markHookPresented(pending.map((m) => m.id));
-    return agentsContextBlock(pending);
+    return agentsContextBlock(agents.takeUnread(leaseId)) || undefined;
   } finally {
     agents.close();
   }

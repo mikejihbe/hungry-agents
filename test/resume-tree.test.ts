@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { writeExplicitHandoff } from "../src/handoff/fallback.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
-import { mail, sandbox, writeJsonLines } from "./helpers.js";
+import { mail, runBy, sandbox, writeJsonLines } from "./helpers.js";
 
 const SESSION = "b0361f4e-53b4-4222-bce4-d5a18fc4323c";
 
@@ -109,19 +109,39 @@ for (const [how, resume] of Object.entries(RESUMES)) {
   });
 }
 
+test("a child resumed under a parent whose CLI outlived its session is told it is running", { timeout: 30_000 }, () => {
+  const t = tree("ACTIVE");
+  t.store.updateLease(t.parent, (l) => Object.assign(l, { pid: 2 ** 30, harness: { pid: process.pid } }));
+  assert.equal(RESUMES["resume <lease-id>"]!(t).status, 0);
+  assert.match(t.ran().heard, /child of session/);
+  assert.doesNotMatch(t.ran().heard, /is not running/);
+});
+
+test("resume-session says that it copies a session it cannot tell has stopped", { timeout: 30_000 }, () => {
+  const t = tree("ACTIVE");
+  // In use, and nothing recorded when it started.
+  t.store.updateLease(t.child, (l) => Object.assign(l, { state: "ACTIVE", pid: process.pid }));
+  const res = RESUMES["resume-session <session-id>"]!(t);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stderr, new RegExp(`Session ${t.child.slice(0, 8)} may still be running, as pid ${process.pid} .* starts a copy`));
+  assert.notEqual(t.ran().lease, t.child);
+  assert.equal(t.store.getLease(t.grandchild)!.parent_lease_id, t.child);
+});
+
 test("a session that is still running is not resumed a second time", { timeout: 30_000 }, async () => {
   const t = tree("ACTIVE");
   const script = join(t.tmp, "session.mjs");
   writeFileSync(script, "setInterval(() => {}, 1000);\n");
   const running = spawn(process.execPath, [script], { stdio: "ignore" });
+  const owner = runBy(running);
   try {
     t.store.updateLease(t.child, (l) => {
       l.state = "ACTIVE";
-      l.pid = running.pid!;
+      Object.assign(l, owner);
     });
     const res = t.cli("resume", t.child);
     assert.equal(res.status, 1);
-    assert.match(res.stderr, /is still running/);
+    assert.match(res.stderr, /is still running, so there is nothing to resume/);
     assert.equal(existsSync(t.record), false);
     assert.equal(t.store.getLease(t.child)!.pid, running.pid);
   } finally {

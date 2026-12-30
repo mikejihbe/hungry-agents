@@ -30,7 +30,7 @@ Hooks estimate usage on every tool call, between live readings. A working sessio
 
 These are the `warn-at`, `rollover-at`, `grace-calls` and `abort-at` settings. A new account that isn't `--no-overage` gets a 92% limit instead of 90%, and the other two shift with it.
 
-When the turn ends, Hungry Agents stops the CLI and starts the next account in the same terminal, with the original task, the transcript and the handoff. The session keeps its id, so parents and children still reach it. A child that has reported its result is left alone.
+When the turn ends, Hungry Agents stops the CLI and starts the next account in the same terminal, with the original task, the transcript and the handoff. The session keeps its id, so parents and children still reach it. A child that has reported its result is left alone, and a session whose agent said the task is finished (`hungry-agents handoff --done`) ends instead of moving.
 
 ## Count paid overflow
 
