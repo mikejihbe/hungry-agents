@@ -20,7 +20,7 @@ export async function routeWorkForTier(
   opts: { tier: CapabilityTier; cli?: HarnessId | undefined; worktreePath?: string | undefined; emitScope?: boolean },
 ): Promise<RoutingResult> {
   const { tier, cli, worktreePath = process.cwd() } = opts;
-  // Launching a session needs a tighter reading than the general staleness cap.
+  // A launch takes no reading older than one a provider may be asked to replace.
   const maxAgeSec = Math.min(ROUTING_PROBE_MIN_INTERVAL_SEC, config.defaults.max_probe_staleness_sec);
   await ensureFreshProbesForRouting(config, store, paths, { cli, maxAgeSec });
   const routing = selectAccount(config, store, { tier, cli, worktreePath });

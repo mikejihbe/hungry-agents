@@ -9,8 +9,11 @@ import { evaluateAccountQuota } from "./account-quota-view.js";
 import { StoreEvaluationContext } from "./evaluation-context.js";
 import { probeStampPath } from "./probe-stamp.js";
 
-/** A check answers for this long, whether it worked or not: more often gets us rate limited. */
-export const ROUTING_PROBE_MIN_INTERVAL_SEC = 300;
+/**
+ * A check answers for this long, whether it worked or not: more often gets us rate
+ * limited. A wait for quota looks again at the same interval.
+ */
+export const ROUTING_PROBE_MIN_INTERVAL_SEC = 600;
 
 /** True if any process asked the provider about this account that recently. */
 function probeAttemptedWithin(paths: HungryPaths, accountId: string, seconds: number, nowMs: number): boolean {
