@@ -130,6 +130,7 @@ accounting (`src/scheduler/rollover-*`, `src/scheduler/engine.ts`, `src/hooks/`,
 `src/state/`, `src/overage/`) are checked by
 `.agents/skills/verify-quota-rollover/SKILL.md`. Read and run it when you touch
 those files, and advance its sync commit once the verification matches the code.
+CI runs it on every pull request, as `npm run verify`.
 
 Before you finish, reread the diff and delete each part the feature works
 without. Shorter names and denser lines don't count: fewer ideas do. Give the net

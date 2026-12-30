@@ -12,7 +12,7 @@
  * 3. Checks continuous quota, pricing, ledger, and shell-filter inputs via fast-check.
  * 4. Replays counterexamples against unmodified entrypoints and real worker threads.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -41,7 +41,7 @@ for (const key of Object.keys(process.env)) {
 }
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = resolve(SCRIPT_DIR, "../../../..");
+export const REPO_ROOT = resolve(SCRIPT_DIR, "../../../..");
 const RULES = [
   "CeilingGate",
   "RolloverContinuity",
@@ -71,9 +71,9 @@ const RULE_DOCS = {
   },
   LockMutualExclusion: {
     property:
-      "At most one live writer executes inside `underLock(path, action)` at any moment—including when concurrent waiters reclaim an abandoned stale `.lock` file—and concurrent `updateLease`, `updateQuotaFile`, and `claimLeaseHandoff` calls never drop a committed write or let two active sessions claim one handoff.",
+      "At most one live writer executes inside `underLock(path, action)` at any moment—including when concurrent waiters reclaim an abandoned stale `.lock` file—and concurrent `updateLease` and `updateQuotaFile` calls never drop a committed write. Of two concurrent `reopenLease` calls on one stopped lease, exactly one wins: the other is refused because the session is running again.",
     harm:
-      "Two waiting hooks or sessions that reclaim the same stale `.lock` file unlink each other's freshly acquired lock and enter the critical section together, silently overwriting committed quota readings, 429 backoff counts, or lease updates.",
+      "Two waiting hooks or sessions that reclaim the same stale `.lock` file unlink each other's freshly acquired lock and enter the critical section together, silently overwriting committed quota readings, 429 backoff counts, or lease updates. Two resumes that both win run one session in two processes, which work in the same tree and answer the same parent.",
   },
   PaidOverageAccounting: {
     property:
@@ -101,8 +101,8 @@ Exit codes:
   1  At least one rule failed (counterexample reported)
   2  Invalid CLI argument or live src/ bundle drift`;
 
-function makeScratchRoot() {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "ha-verify-rollover-")));
+export function makeScratchRoot(prefix = "ha-verify-rollover-") {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   process.on("exit", () => {
     try {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
@@ -113,17 +113,180 @@ function makeScratchRoot() {
   return dir;
 }
 
+export const ESBUILD_OPTIONS = {
+  bundle: true,
+  platform: "node",
+  target: "node22",
+  format: "esm",
+  absWorkingDir: REPO_ROOT,
+  external: ["node:*", "node-pty"],
+  logLevel: "silent",
+};
+
+/**
+ * Intercepts `node:fs` imports inside `files.ts`, `file-lock.ts`, `fs-store.ts`,
+ * `ledger.ts`, and `attribution.ts` so the main-thread schedule explorer can step two worker
+ * threads deterministically across exact filesystem syscall boundaries.
+ */
+export const gatedFsPlugin = {
+  name: "gated-fs-for-concurrency-schedules",
+  setup(build) {
+    build.onResolve({ filter: /^node:fs$/ }, (args) => {
+      if (/src[/\\](files|state[/\\](file-lock|fs-store)|overage[/\\](ledger|attribution))\.ts$/.test(args.importer)) {
+        return { path: "ha-gated-fs", namespace: "gated-fs" };
+      }
+      return null;
+    });
+    build.onLoad({ filter: /^ha-gated-fs$/, namespace: "gated-fs" }, () => ({
+      loader: "js",
+      contents: `
+        import * as realFs from "node:fs";
+        const gate = (op, target) => {
+          if (typeof globalThis.__haSyscallGate === "function") {
+            globalThis.__haSyscallGate(op, String(target ?? ""));
+          }
+        };
+        export const chmodSync = realFs.chmodSync;
+        export const closeSync = realFs.closeSync;
+        export const existsSync = realFs.existsSync;
+        export const mkdirSync = realFs.mkdirSync;
+        export const readdirSync = realFs.readdirSync;
+        export const realpathSync = realFs.realpathSync;
+        export const utimesSync = realFs.utimesSync;
+        export function openSync(path, flags, mode) {
+          gate("openSync", path);
+          return realFs.openSync(path, flags, mode);
+        }
+        export function statSync(path, options) {
+          gate("statSync", path);
+          return realFs.statSync(path, options);
+        }
+        export function rmSync(path, options) {
+          gate("rmSync", path);
+          return realFs.rmSync(path, options);
+        }
+        export function renameSync(from, to) {
+          gate("renameSync", to);
+          return realFs.renameSync(from, to);
+        }
+        export function readFileSync(path, options) {
+          gate("readFileSync", path);
+          return realFs.readFileSync(path, options);
+        }
+        export function writeFileSync(path, data, options) {
+          gate("writeFileSync", path);
+          return realFs.writeFileSync(path, data, options);
+        }
+      `,
+    }));
+  },
+};
+
+/** Start of a worker for `TwoWorkerScheduler`: pauses at each gated syscall, and runs each task `serveTasks` is given. */
+export const GATED_WORKER_PRELUDE = `
+import { basename } from "node:path";
+import { parentPort, workerData } from "node:worker_threads";
+
+const { workerId, sab } = workerData;
+// Int32 slots per worker (stride 4):
+//   [base + 0]: turn (0 = wait, 1 = step once, -1 = run free)
+//   [base + 1]: status (0 = running, 1 = paused at gate, 2 = done, 3 = error)
+// Shared counters:
+//   [8]: active writers currently inside critical section
+//   [9]: maximum concurrent writers observed inside critical section
+const ctrl = new Int32Array(sab, 0, 16);
+const textBuf = new Uint8Array(sab, 64, 512);
+const base = (workerId - 1) * 4;
+const textSliceOffset = (workerId - 1) * 256;
+const encoder = new TextEncoder();
+let gatingEnabled = false;
+
+function writeLabel(label) {
+  const bytes = encoder.encode(label.slice(0, 240));
+  textBuf.fill(0, textSliceOffset, textSliceOffset + 256);
+  textBuf.set(bytes, textSliceOffset);
+}
+
+function pauseAtGate(op, rawPath) {
+  if (!gatingEnabled) return;
+  if (Atomics.load(ctrl, base) === -1) return;
+  const short = rawPath ? basename(rawPath) : "";
+  // Skip gating internal temp-dir creation (mkdirSync isn't wrapped; ignore non-state reads like pricing fallback).
+  if (short && !short.endsWith(".json") && !short.endsWith(".lock") && !short.endsWith(".tmp") && op !== "critical_section") {
+    return;
+  }
+  writeLabel(short ? \`\${op}(\${short})\` : op);
+  Atomics.store(ctrl, base + 1, 1);
+  Atomics.notify(ctrl, base + 1);
+  for (;;) {
+    const turn = Atomics.load(ctrl, base);
+    if (turn === 1 || turn === -1) break;
+    Atomics.wait(ctrl, base, turn, 50);
+  }
+  if (Atomics.load(ctrl, base) === 1) {
+    Atomics.store(ctrl, base, 0);
+  }
+}
+
+globalThis.__haSyscallGate = pauseAtGate;
+
+function serveTasks(run) {
+  parentPort.on("message", async (task) => {
+    Atomics.store(ctrl, base, 0);
+    Atomics.store(ctrl, base + 1, 0);
+    gatingEnabled = true;
+    let reply;
+    try {
+      reply = { ok: true, result: await run(task) };
+    } catch (err) {
+      reply = { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+    gatingEnabled = false;
+    writeLabel(reply.ok ? "DONE" : reply.error);
+    Atomics.store(ctrl, base + 1, reply.ok ? 2 : 3);
+    Atomics.notify(ctrl, base + 1);
+    parentPort.postMessage(reply);
+  });
+}
+`;
+
+/** Bundles the unmodified entrypoints that replays run. */
+export async function buildDist(distDir) {
+  mkdirSync(distDir, { recursive: true });
+  await Promise.all([
+    esbuild.build({
+      ...ESBUILD_OPTIONS,
+      outdir: distDir,
+      outExtension: { ".js": ".mjs" },
+      banner: { js: "#!/usr/bin/env node" },
+      entryPoints: {
+        cli: "src/cli/main.ts",
+        session: "src/launch/session-entry.ts",
+        hook: "src/hooks/hook-entry.ts",
+      },
+    }),
+    esbuild.build({
+      ...ESBUILD_OPTIONS,
+      outdir: distDir,
+      outExtension: { ".js": ".mjs" },
+      entryPoints: { "opencode-plugin": "src/hooks/opencode-plugin.ts" },
+    }),
+  ]);
+  for (const bin of ["cli", "session", "hook"]) {
+    chmodSync(join(distDir, `${bin}.mjs`), 0o755);
+  }
+}
+
 /**
  * Bundles the covered `src/` modules into:
  * - `scratchDir/harness-api.mjs` (in-process live `src/` functions)
  * - `scratchDir/gated-worker.mjs` (worker-thread runner whose `node:fs` calls in
- *   `file-lock.ts`, `fs-store.ts`, `ledger.ts`, and `attribution.ts` yield to a
+ *   `files.ts`, `file-lock.ts`, `fs-store.ts`, `ledger.ts`, and `attribution.ts` yield to a
  *   SharedArrayBuffer deterministic schedule controller)
  * - `scratchDir/dist/` (`cli.mjs`, `session.mjs`, `hook.mjs`, `opencode-plugin.mjs`)
  */
 async function compileLiveRepo(scratchDir) {
   const distDir = join(scratchDir, "dist");
-  mkdirSync(distDir, { recursive: true });
 
   const sessionEntryPath = join(REPO_ROOT, "src/launch/session-entry.ts");
   const sessionSource = readFileSync(sessionEntryPath, "utf8");
@@ -133,16 +296,6 @@ async function compileLiveRepo(scratchDir) {
         "Update .agents/skills/verify-quota-rollover/scripts/verify-rollover.mjs to match the refactored entrypoint.",
     );
   }
-
-  const shared = {
-    bundle: true,
-    platform: "node",
-    target: "node22",
-    format: "esm",
-    absWorkingDir: REPO_ROOT,
-    external: ["node:*", "node-pty"],
-    logLevel: "silent",
-  };
 
   const inspectSessionPlugin = {
     name: "expose-session-entry-predicates",
@@ -158,67 +311,12 @@ async function compileLiveRepo(scratchDir) {
     },
   };
 
-  // Intercepts `node:fs` imports inside `file-lock.ts`, `fs-store.ts`, `ledger.ts`,
-  // and `attribution.ts` so the main-thread schedule explorer can step two worker
-  // threads deterministically across exact filesystem syscall boundaries.
-  const gatedFsPlugin = {
-    name: "gated-fs-for-concurrency-schedules",
-    setup(build) {
-      build.onResolve({ filter: /^node:fs$/ }, (args) => {
-        if (/src[/\\](state[/\\](file-lock|fs-store)|overage[/\\](ledger|attribution))\.ts$/.test(args.importer)) {
-          return { path: "ha-gated-fs", namespace: "gated-fs" };
-        }
-        return null;
-      });
-      build.onLoad({ filter: /^ha-gated-fs$/, namespace: "gated-fs" }, () => ({
-        loader: "js",
-        contents: `
-          import * as realFs from "node:fs";
-          const gate = (op, target) => {
-            if (typeof globalThis.__haSyscallGate === "function") {
-              globalThis.__haSyscallGate(op, String(target ?? ""));
-            }
-          };
-          export const closeSync = realFs.closeSync;
-          export const existsSync = realFs.existsSync;
-          export const mkdirSync = realFs.mkdirSync;
-          export const readdirSync = realFs.readdirSync;
-          export const utimesSync = realFs.utimesSync;
-          export function openSync(path, flags, mode) {
-            gate("openSync", path);
-            return realFs.openSync(path, flags, mode);
-          }
-          export function statSync(path, options) {
-            gate("statSync", path);
-            return realFs.statSync(path, options);
-          }
-          export function rmSync(path, options) {
-            gate("rmSync", path);
-            return realFs.rmSync(path, options);
-          }
-          export function renameSync(from, to) {
-            gate("renameSync", to);
-            return realFs.renameSync(from, to);
-          }
-          export function readFileSync(path, options) {
-            gate("readFileSync", path);
-            return realFs.readFileSync(path, options);
-          }
-          export function writeFileSync(path, data, options) {
-            gate("writeFileSync", path);
-            return realFs.writeFileSync(path, data, options);
-          }
-        `,
-      }));
-    },
-  };
-
   const apiOut = join(scratchDir, "harness-api.mjs");
   const workerOut = join(scratchDir, "gated-worker.mjs");
 
   await Promise.all([
     esbuild.build({
-      ...shared,
+      ...ESBUILD_OPTIONS,
       outfile: apiOut,
       plugins: [inspectSessionPlugin],
       stdin: {
@@ -267,181 +365,109 @@ async function compileLiveRepo(scratchDir) {
       },
     }),
     esbuild.build({
-      ...shared,
+      ...ESBUILD_OPTIONS,
       outfile: workerOut,
       plugins: [gatedFsPlugin],
       stdin: {
         loader: "ts",
         resolveDir: REPO_ROOT,
         contents: `
-          import { basename } from "node:path";
-          import { parentPort, workerData } from "node:worker_threads";
+          ${GATED_WORKER_PRELUDE}
           import { buildDefaultAccountSpec } from "./src/config/mutate.ts";
           import { createEmptyConfig } from "./src/config/schema.ts";
           import { attributeOverageTurn } from "./src/overage/attribution.ts";
           import { recordOverageTurnUsd } from "./src/overage/ledger.ts";
           import { resolveHungryPaths } from "./src/paths.ts";
+          import { reopenLease } from "./src/session/rotation.ts";
           import { underLock } from "./src/state/file-lock.ts";
           import { FsStateStore } from "./src/state/fs-store.ts";
 
-          const { workerId, sab } = workerData;
-          // Int32 slots per worker (stride 4):
-          //   [base + 0]: turn (0 = wait, 1 = step once, -1 = run free)
-          //   [base + 1]: status (0 = running, 1 = paused at gate, 2 = done, 3 = error)
-          // Shared counters:
-          //   [8]: active writers currently inside critical section
-          //   [9]: maximum concurrent writers observed inside critical section
-          const ctrl = new Int32Array(sab, 0, 16);
-          const textBuf = new Uint8Array(sab, 64, 512);
-          const base = (workerId - 1) * 4;
-          const textSliceOffset = (workerId - 1) * 256;
-          const encoder = new TextEncoder();
-          let gatingEnabled = false;
-
-          function writeLabel(label) {
-            const bytes = encoder.encode(label.slice(0, 240));
-            textBuf.fill(0, textSliceOffset, textSliceOffset + 256);
-            textBuf.set(bytes, textSliceOffset);
-          }
-
-          function pauseAtGate(op, rawPath) {
-            if (!gatingEnabled) return;
-            if (Atomics.load(ctrl, base) === -1) return;
-            const short = rawPath ? basename(rawPath) : "";
-            // Skip gating internal temp-dir creation (mkdirSync isn't wrapped; ignore non-state reads like pricing fallback).
-            if (short && !short.endsWith(".json") && !short.endsWith(".lock") && !short.endsWith(".tmp") && op !== "critical_section") {
-              return;
-            }
-            writeLabel(short ? \`\${op}(\${short})\` : op);
-            Atomics.store(ctrl, base + 1, 1);
-            Atomics.notify(ctrl, base + 1);
-            for (;;) {
-              const turn = Atomics.load(ctrl, base);
-              if (turn === 1 || turn === -1) break;
-              Atomics.wait(ctrl, base, turn, 50);
-            }
-            if (Atomics.load(ctrl, base) === 1) {
-              Atomics.store(ctrl, base, 0);
-            }
-          }
-
-          globalThis.__haSyscallGate = pauseAtGate;
-
-          parentPort.on("message", (task) => {
-            Atomics.store(ctrl, base, 0);
-            Atomics.store(ctrl, base + 1, 0);
-            gatingEnabled = true;
-            try {
-              let result = null;
-              if (task.kind === "under_lock_increment") {
-                result = underLock(task.targetFile, () => {
-                  const nowIn = Atomics.add(ctrl, 8, 1) + 1;
-                  for (;;) {
-                    const prevMax = Atomics.load(ctrl, 9);
-                    if (nowIn <= prevMax || Atomics.compareExchange(ctrl, 9, prevMax, nowIn) === prevMax) break;
-                  }
-                  pauseAtGate("critical_section", task.targetFile);
-                  const store = new FsStateStore(resolveHungryPaths(task.envDirs, process.platform, task.workDir));
-                  const cur = store.getAccountQuotaFile("claude:a")?.rate_limit?.consecutive_429s ?? 0;
-                  Atomics.sub(ctrl, 8, 1);
-                  return cur;
-                });
-              } else if (task.kind === "quota_rate_limit") {
-                const paths = resolveHungryPaths(task.envDirs, process.platform, task.workDir);
-                const store = new FsStateStore(paths);
-                result = store.recordAccountRateLimit(task.accountId, { now_ms: task.nowMs });
-              } else if (task.kind === "update_lease_field") {
-                const paths = resolveHungryPaths(task.envDirs, process.platform, task.workDir);
-                const store = new FsStateStore(paths);
-                if (task.op === "move") {
-                  result = store.updateLease(task.leaseId, (l) => {
-                    l.move_requested = true;
-                  });
-                } else {
-                  result = store.recordOptimisticTurnOnLease({
-                    lease_id: task.leaseId,
-                    window_ids: ["5h"],
-                    delta_utilization: 0.01,
-                    est_tokens: task.tokens,
-                    now_ms: task.nowMs,
-                  });
+          serveTasks((task) => {
+            let result = null;
+            if (task.kind === "under_lock_increment") {
+              result = underLock(task.targetFile, () => {
+                const nowIn = Atomics.add(ctrl, 8, 1) + 1;
+                for (;;) {
+                  const prevMax = Atomics.load(ctrl, 9);
+                  if (nowIn <= prevMax || Atomics.compareExchange(ctrl, 9, prevMax, nowIn) === prevMax) break;
                 }
-              } else if (task.kind === "claim_handoff") {
-                const paths = resolveHungryPaths(task.envDirs, process.platform, task.workDir);
-                const store = new FsStateStore(paths);
-                result = store.claimLeaseHandoff(task.fromLeaseId, task.byLeaseId);
-              } else if (task.kind === "record_overage_usd") {
-                const paths = resolveHungryPaths(task.envDirs, process.platform, task.workDir);
-                result = recordOverageTurnUsd({
-                  paths,
-                  accountId: task.accountId,
-                  messageId: task.messageId,
-                  usd: task.usd,
-                  nowMs: task.nowMs,
+                pauseAtGate("critical_section", task.targetFile);
+                const store = new FsStateStore(resolveHungryPaths(task.envDirs, process.platform, task.workDir));
+                const cur = store.getAccountQuotaFile("claude:a")?.rate_limit?.consecutive_429s ?? 0;
+                Atomics.sub(ctrl, 8, 1);
+                return cur;
+              });
+            } else if (task.kind === "quota_rate_limit") {
+              const paths = resolveHungryPaths(task.envDirs, process.platform, task.workDir);
+              const store = new FsStateStore(paths);
+              result = store.recordAccountRateLimit(task.accountId, { now_ms: task.nowMs });
+            } else if (task.kind === "update_lease_field") {
+              const paths = resolveHungryPaths(task.envDirs, process.platform, task.workDir);
+              const store = new FsStateStore(paths);
+              if (task.op === "move") {
+                result = store.updateLease(task.leaseId, (l) => {
+                  l.move_requested = true;
                 });
-              } else if (task.kind === "attribute_overage_turn") {
-                const paths = resolveHungryPaths(task.envDirs, process.platform, task.workDir);
-                const store = new FsStateStore(paths);
-                const cfg = createEmptyConfig();
-                const account = Object.assign(
-                  buildDefaultAccountSpec({ cli: "claude", name: "paid", defaults: cfg.defaults, paths }),
-                  { max_overage_usd: 25 },
-                );
-                const lease = store.getLease(task.leaseId);
-                result = attributeOverageTurn({
-                  paths,
-                  store,
-                  account,
-                  lease,
-                  quotaView: {
-                    windows: [],
-                    inOverageSpendState: true,
-                    probeFailClosed: false,
-                    rateLimit: null,
-                    quotaExhaustedUntilMs: null,
-                  },
-                  transcriptPath: task.transcriptPath,
-                  nowMs: task.nowMs,
+              } else {
+                result = store.recordOptimisticTurnOnLease({
+                  lease_id: task.leaseId,
+                  window_ids: ["5h"],
+                  delta_utilization: 0.01,
+                  est_tokens: task.tokens,
+                  now_ms: task.nowMs,
                 });
               }
-              gatingEnabled = false;
-              writeLabel("DONE");
-              Atomics.store(ctrl, base + 1, 2);
-              Atomics.notify(ctrl, base + 1);
-              parentPort.postMessage({ ok: true, result });
-            } catch (err) {
-              gatingEnabled = false;
-              writeLabel(err instanceof Error ? err.message : String(err));
-              Atomics.store(ctrl, base + 1, 3);
-              Atomics.notify(ctrl, base + 1);
-              parentPort.postMessage({ ok: false, error: err instanceof Error ? err.message : String(err) });
+            } else if (task.kind === "reopen_lease") {
+              const paths = resolveHungryPaths(task.envDirs, process.platform, task.workDir);
+              const store = new FsStateStore(paths);
+              result = reopenLease(
+                store,
+                task.leaseId,
+                { account_id: task.accountId, cli: "claude", model_spec: {} },
+                { tier: "medium", pid: task.pid, worktree_path: task.workDir, grace_remaining: 2 },
+              );
+            } else if (task.kind === "record_overage_usd") {
+              const paths = resolveHungryPaths(task.envDirs, process.platform, task.workDir);
+              result = recordOverageTurnUsd({
+                paths,
+                accountId: task.accountId,
+                messageId: task.messageId,
+                usd: task.usd,
+                nowMs: task.nowMs,
+              });
+            } else if (task.kind === "attribute_overage_turn") {
+              const paths = resolveHungryPaths(task.envDirs, process.platform, task.workDir);
+              const store = new FsStateStore(paths);
+              const cfg = createEmptyConfig();
+              const account = Object.assign(
+                buildDefaultAccountSpec({ cli: "claude", name: "paid", defaults: cfg.defaults, paths }),
+                { max_overage_usd: 25 },
+              );
+              const lease = store.getLease(task.leaseId);
+              result = attributeOverageTurn({
+                paths,
+                store,
+                account,
+                lease,
+                quotaView: {
+                  windows: [],
+                  inOverageSpendState: true,
+                  probeFailClosed: false,
+                  rateLimit: null,
+                  quotaExhaustedUntilMs: null,
+                },
+                transcriptPath: task.transcriptPath,
+                nowMs: task.nowMs,
+              });
             }
+            return result;
           });
         `,
       },
     }),
-    esbuild.build({
-      ...shared,
-      outdir: distDir,
-      outExtension: { ".js": ".mjs" },
-      banner: { js: "#!/usr/bin/env node" },
-      entryPoints: {
-        cli: "src/cli/main.ts",
-        session: "src/launch/session-entry.ts",
-        hook: "src/hooks/hook-entry.ts",
-      },
-    }),
-    esbuild.build({
-      ...shared,
-      outdir: distDir,
-      outExtension: { ".js": ".mjs" },
-      entryPoints: { "opencode-plugin": "src/hooks/opencode-plugin.ts" },
-    }),
+    buildDist(distDir),
   ]);
 
-  for (const bin of ["cli", "session", "hook"]) {
-    chmodSync(join(distDir, `${bin}.mjs`), 0o755);
-  }
   const api = await import(pathToFileURL(apiOut).href);
   return { api, distDir, workerOut };
 }
@@ -451,7 +477,7 @@ async function compileLiveRepo(scratchDir) {
  * Drives exact syscall interleavings between two real OS worker threads with
  * zero sleeps or timing guesswork.
  */
-class TwoWorkerScheduler {
+export class TwoWorkerScheduler {
   constructor(workerOut) {
     this.sab = new SharedArrayBuffer(64 + 512);
     this.ctrl = new Int32Array(this.sab, 0, 16);
@@ -526,6 +552,15 @@ class TwoWorkerScheduler {
     throw new Error(`Worker ${w} did not reach expected gate within ${maxSteps} steps (at ${this.label(w)})`);
   }
 
+  /** Steps Worker `w` up to a gate it must reach. Running past it would leave the schedule checking nothing. */
+  pauseBefore(w, predicate, trace) {
+    if (this.stepUntilNextIs(w, predicate, trace) === 1) return;
+    throw new Error(
+      `Drift detected: Worker ${w} finished (${this.label(w)}) without the syscall this schedule pauses before. ` +
+        "Check that gatedFsPlugin covers every src/ file that does this I/O.",
+    );
+  }
+
   /** Lets Worker `w` run through all remaining gates while recording every step into `trace`. */
   drain(w, trace, maxSteps = 80) {
     for (let i = 0; i < maxSteps; i++) {
@@ -566,11 +601,70 @@ function makeSandboxEnv(api, rootDir, subName) {
   return { workDir, envDirs, paths, store };
 }
 
+/** A process that `isRunning` takes for a session: it looks for `session.mjs` in the command line. */
+function startSessionStandIn(dir) {
+  const script = join(dir, "session.mjs");
+  writeFileSync(script, "setInterval(() => {}, 1000);\n");
+  return spawn(process.execPath, [script], { stdio: "ignore" });
+}
+
+/** Schedule 3. Returns the failure, or null when one resume wins and the other is refused. */
+async function verifyOneResumeWins(api, scheduler, scratchDir, secondArrives) {
+  const atClaim = secondArrives === "before the first's claim";
+  const s = makeSandboxEnv(api, scratchDir, `lock-resume-${atClaim ? "claim" : "move"}`);
+  const resumers = [1, 2].map(() => startSessionStandIn(s.workDir));
+  const [pid1, pid2] = resumers.map((p) => p.pid);
+  try {
+    const { lease_id: leaseId } = s.store.createLease({
+      account_id: "claude:a",
+      cli: "claude",
+      tier: "medium",
+      pid: pid1,
+      worktree_path: s.workDir,
+      grace_remaining: 2,
+    });
+    s.store.updateLease(leaseId, (l) => Object.assign(l, { state: "EXITED", ended_at_ms: Date.now() }));
+    const leaseFile = `${leaseId}.json`;
+    const nextIsClaim = (lbl) => lbl === `openSync(${leaseFile}.lock)`;
+    const trace = [`Start Worker 1 (reopenLease as pid ${pid1}) and Worker 2 (reopenLease as pid ${pid2}) on one stopped lease`];
+    const task = (pid, accountId) => ({ kind: "reopen_lease", envDirs: s.envDirs, workDir: s.workDir, leaseId, pid, accountId });
+    const done = scheduler.start(task(pid1, "claude:b"), task(pid2, "claude:c"));
+
+    scheduler.pauseBefore(1, nextIsClaim, trace);
+    // Worker 2 has seen the lease stopped too, and only the compare under the lock can tell it otherwise.
+    if (atClaim) scheduler.pauseBefore(2, nextIsClaim, trace);
+    else {
+      scheduler.step(1, trace);
+      scheduler.pauseBefore(1, nextIsClaim, trace);
+    }
+    scheduler.drain(atClaim ? 1 : 2, trace);
+    scheduler.drain(atClaim ? 2 : 1, trace);
+    const [first, second] = await Promise.all(done);
+
+    const lease = s.store.getLease(leaseId);
+    const refused = !second.ok && /is still running/.test(second.error);
+    if (first.ok && refused && lease.pid === pid1 && lease.account_id === "claude:b" && lease.state === "ACTIVE") return null;
+    const outcome = (res) => (res.ok ? "won" : `failed: ${res.error}`);
+    return {
+      rule: "LockMutualExclusion",
+      detail:
+        `Two reopenLease calls on one stopped lease, the second arriving ${secondArrives}: first ${outcome(first)}; ` +
+        `second ${outcome(second)}; lease is ${lease.state} on ${lease.account_id} with pid ${lease.pid} (first is pid ${pid1}).`,
+      trace,
+      replay: "CONFIRMED ON REAL WORKER THREADS: real reopenLease, with two live session processes, did not let exactly the first resume win.",
+      replayConfirmed: true,
+    };
+  } finally {
+    for (const p of resumers) p.kill("SIGKILL");
+  }
+}
+
 /**
  * Verifies `LockMutualExclusion` across deterministic 2-worker syscall schedules:
  *   1. Fresh lock contention on `updateQuotaFile` (`recordAccountRateLimit`)
  *   2. Optimistic read-before-lock CAS conflict on `updateLease`
- *   3. Concurrent `claimLeaseHandoff` race between two live successor leases
+ *   3. Two concurrent `reopenLease` calls on one stopped lease, with the second
+ *      arriving before the first's claim, and between its claim and its move
  *   4. Stale `.lock` reclamation race (> LOCK_STALE_MS) on `underLock` and `updateQuotaFile`
  */
 async function verifyFileLocks(api, workerOut, scratchDir) {
@@ -629,7 +723,7 @@ async function verifyFileLocks(api, workerOut, scratchDir) {
         { kind: "update_lease_field", op: "turn", tokens: 5000, envDirs: s.envDirs, workDir: s.workDir, leaseId: lease.lease_id, nowMs: 10_020 },
       );
       // Worker 1 reads initial lease JSON (`before` snapshot) and pauses before `openSync(.lock)`.
-      scheduler.stepUntilNextIs(1, (lbl) => lbl.startsWith("openSync("), trace);
+      scheduler.pauseBefore(1, (lbl) => lbl.startsWith("openSync("), trace);
       // Worker 2 runs completely, committing `turns.length = 1`.
       scheduler.drain(2, trace);
       // Worker 1 resumes: CAS must detect the intervening change, retry, and preserve both writes.
@@ -650,47 +744,11 @@ async function verifyFileLocks(api, workerOut, scratchDir) {
       }
     }
 
-    // Schedule 3: Concurrent `claimLeaseHandoff` between two active sessions allows only one claimant.
-    {
+    // Schedule 3: Of two concurrent `reopenLease` calls on one stopped lease, exactly one wins.
+    for (const secondArrives of ["before the first's claim", "between the first's claim and its move"]) {
       schedulesChecked++;
-      const s = makeSandboxEnv(api, scratchDir, "lock-handoff-claim");
-      const mk = (id) =>
-        s.store.createLease({
-          lease_id: id,
-          account_id: "claude:a",
-          cli: "claude",
-          tier: "medium",
-          pid: process.pid,
-          worktree_path: s.workDir,
-          grace_remaining: 2,
-        });
-      mk("from-lease");
-      mk("claimant-1");
-      mk("claimant-2");
-      const trace = ["Start Worker 1 (claim by claimant-1) and Worker 2 (claim by claimant-2) on from-lease"];
-      const done = scheduler.start(
-        { kind: "claim_handoff", envDirs: s.envDirs, workDir: s.workDir, fromLeaseId: "from-lease", byLeaseId: "claimant-1" },
-        { kind: "claim_handoff", envDirs: s.envDirs, workDir: s.workDir, fromLeaseId: "from-lease", byLeaseId: "claimant-2" },
-      );
-      // Both read `handoff_claimed_by === null` before either acquires `.lock`.
-      scheduler.stepUntilNextIs(1, (lbl) => lbl.startsWith("openSync("), trace);
-      scheduler.stepUntilNextIs(2, (lbl) => lbl.startsWith("openSync("), trace);
-      scheduler.drain(1, trace);
-      scheduler.drain(2, trace);
-      await Promise.all(done);
-      const holder = s.store.getLease("from-lease").handoff_claimed_by;
-      if (holder !== "claimant-1") {
-        return {
-          schedulesChecked,
-          failure: {
-            rule: "LockMutualExclusion",
-            detail: `Second concurrent claimLeaseHandoff stole an active handoff from claimant-1 (holder=${holder}).`,
-            trace,
-            replay: "CONFIRMED ON REAL WORKER THREADS: real FsStateStore.claimLeaseHandoff overwrote an active claimant.",
-            replayConfirmed: true,
-          },
-        };
-      }
+      const failure = await verifyOneResumeWins(api, scheduler, scratchDir, secondArrives);
+      if (failure) return { schedulesChecked, failure };
     }
 
     // Schedule 4: Two waiters arrive at an abandoned stale `.lock` (> LOCK_STALE_MS = 5s old).
@@ -876,7 +934,7 @@ async function verifyPaidAccounting(api, workerOut, scratchDir, numRuns, seed) {
     const paidSlug = `${api.toSafeFileSlug("claude:paid")}.json`;
     // Step Worker 1 until it is ready to write the overage ledger file (`claude__paid.json.*.tmp`).
     // If `recordOverageTurnUsd` uses `underLock`, Worker 1 holds `claude__paid.json.lock` here!
-    scheduler.stepUntilNextIs(1, (lbl) => lbl.startsWith(`writeFileSync(${paidSlug}`), trace);
+    scheduler.pauseBefore(1, (lbl) => lbl.startsWith(`writeFileSync(${paidSlug}`), trace);
     // Step Worker 2: if unlocked, Worker 2 reads stale `claude__paid.json` ($0) before Worker 1 writes;
     // if locked by `underLock`, Worker 2 blocks on `openSync(claude__paid.json.lock)`.
     for (let i = 0; i < 6; i++) {
@@ -1308,7 +1366,6 @@ function materializeState(env, api, st) {
     grace_remaining: st.grace,
     estimated_cached_tokens: 0,
     handoff_path: st.handoffPathSet ? handoffFile : null,
-    handoff_claimed_by: null,
     billed_message_ids: [],
     turns: Array.from({ length: st.optimisticHalfTurns }, (_, idx) => ({
       at_ms: startedAtMs + 10 + idx,
@@ -2634,7 +2691,10 @@ async function main() {
   process.exit(ok ? 0 : 1);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(2);
-});
+// verify-exit.mjs imports the scheduler and bundling from here.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(2);
+  });
+}
