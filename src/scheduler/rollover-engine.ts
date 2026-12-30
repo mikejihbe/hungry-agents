@@ -69,7 +69,8 @@ function judgeManagedEvent(managed: ManagedEvent): HookVerdict {
       l.grace_remaining = verdict.graceRemaining;
       l.heartbeat_at_ms = nowMs;
       if (turnEnded) l.turn_ended_at_ms = nowMs;
-      else delete l.turn_ended_at_ms;
+      // Claude also sends SessionStart for /clear and /compact, with no turn to follow.
+      else if (input.event !== "SessionStart") delete l.turn_ended_at_ms;
     });
     return verdict;
   };

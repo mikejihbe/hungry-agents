@@ -13,6 +13,7 @@ import { runSpawn } from "../../orchestration/spawn.js";
 import { runSupervisorMain } from "../../orchestration/supervisor.js";
 import { listTerminalBackends } from "../../orchestration/terminal-backends/registry.js";
 import { DELIVER_MODES, MESSAGE_KINDS, RESULT_OUTCOMES } from "../../orchestration/types.js";
+import { isMoving } from "../../session/rotation.js";
 import {
   type Command,
   command,
@@ -169,7 +170,13 @@ export const AGENT_COMMANDS: Record<string, Command> = {
       const leaseId = values.lease ? store.expandLeaseId(values.lease) : process.env["HUNGRY_AGENTS_LEASE_ID"];
       if (!leaseId) throw new Error("agents wait requires HUNGRY_AGENTS_LEASE_ID or --lease");
       const mail = await watchForChildMail({ leaseId, store, paths });
-      say(mail ?? "No child results to wait for, or another wait is already running.");
+      if (mail) return say(mail);
+      const lease = store.getLease(leaseId);
+      say(
+        lease && isMoving(store, lease)
+          ? "Stopped waiting: this session is moving to another account, and gets its children's results there. Do not wait again; end your turn once your handoff is written."
+          : "No child results to wait for, or another wait is already running.",
+      );
     },
   }),
 

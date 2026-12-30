@@ -85,6 +85,9 @@ No terminal backend is involved.
 
 The spawn result (`next_step`) and the session preamble carry the command.
 
+A session about to move to another account takes no mail. It gets the mail once
+it is running there.
+
 Managed OpenCode sessions start with `--standalone`. OpenCode's shared
 background server has the environment of whoever started it, so the plugin
 stays inactive there.

@@ -12,6 +12,7 @@ import {
   EXIT_QUOTA_ROLLOVER,
   exportSession,
   hasReported,
+  hasWorkLeft,
   isHandedOff,
   heldAccounts,
   isQuotaSpent,
@@ -165,7 +166,7 @@ function hasMoreToDo(lease: LeaseRecord, stopped: boolean, task: SessionTask, st
   // A headless run exits as its turn ends, usually before the watch can stop it.
   const handedOff = task.headless && isHandedOff(lease, store.handoffFilePath(lease.lease_id));
   if (!stopped && !isQuotaSpent(lease.state) && !handedOff) return false;
-  return lease.move_requested === true || !hasReported(store.paths, lease.lease_id);
+  return hasWorkLeft(store, lease);
 }
 
 /** A session whose harness has exited, and the task it was given. */
