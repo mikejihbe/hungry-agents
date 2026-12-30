@@ -948,7 +948,7 @@ async function main() {
   const rules = Object.entries(RULES)
     .filter(([rule]) => wanted({ rule }))
     .map(([rule, docs]) => {
-      const own = findings.filter((f) => f.rule === rule && !(f.settledByReplay && f.replays.every((r) => !r.confirmed)));
+      const own = findings.filter((f) => f.rule === rule && !(f.settledByReplay && f.replays.length > 0 && f.replays.every((r) => !r.confirmed)));
       return { rule, ok: own.length === 0, ...docs, findings: own };
     });
   const bounds = {

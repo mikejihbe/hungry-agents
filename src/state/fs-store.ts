@@ -9,7 +9,7 @@ import {
   DEFAULT_RATE_LIMIT_BACKOFF_MS,
 } from "./rate-limit.js";
 import { underLock } from "./file-lock.js";
-import { isOnThisMachine, isProcessAlive, machineId } from "./processes.js";
+import { isOnThisMachine, isProcessAlive, livePid, machineId } from "./processes.js";
 import type {
     AccountQuotaFile,
     AccountRateLimitState,
@@ -61,6 +61,9 @@ export interface CreateLeaseInput {
   worktree_path: string;
   grace_remaining: number;
   now_ms?: number;
+  /** Set for a lease that no process runs. */
+  state?: "EXITED";
+  ended_at_ms?: number;
 }
 
 function nextRateLimit(
@@ -368,8 +371,7 @@ export class FsStateStore {
   ): number {
     let reaped = 0;
     for (const lease of this.listAllLeases()) {
-      const pids = [lease.pid, lease.harness?.pid ?? 0];
-      if (lease.state !== "EXITED" && !pids.some(livenessFn) && isOnThisMachine(lease)) {
+      if (lease.state !== "EXITED" && !livePid(lease, livenessFn) && isOnThisMachine(lease)) {
         const now = this.updateLease(lease.lease_id, (l) => {
           // Resumed since we read it.
           if (l.pid !== lease.pid) return;

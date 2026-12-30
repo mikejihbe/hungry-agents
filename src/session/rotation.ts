@@ -5,15 +5,15 @@ import { preferredName } from "../harness/session-name.js";
 import { withAgentsStore } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import type { HungryPaths } from "../paths.js";
+import { isQuotaSpent } from "../scheduler/rollover-policy.js";
 import { FsStateStore } from "../state/fs-store.js";
-import { isProcessAlive, type LiveProcess, liveProcess, machineId, startOf } from "../state/processes.js";
+import { livePid, type LiveProcess, liveProcess, machineId, startOf } from "../state/processes.js";
 import type {
     CandidateEvaluation,
     CapabilityTier,
     HarnessId,
     HungryConfig,
     LeaseRecord,
-    LeaseState,
 } from "../types.js";
 import {
   buildImportedSessionMarkdown,
@@ -31,10 +31,6 @@ const IDLE_MS = 5 * 60_000;
 /** How long an account we just left stays out, whatever its meter says. */
 const LEFT_ACCOUNT_HOLD_MS = 15 * 60_000;
 
-export function isQuotaSpent(state: LeaseState): boolean {
-  return state === "WRAPPING_UP" || state === "ROLLING_OVER";
-}
-
 /**
  * Whether this account's stint left a handoff. The file counts however it was
  * written: agents may write it directly instead of calling checkpoint_handoff.
@@ -50,7 +46,7 @@ export function isHandedOff(lease: LeaseRecord, handoffFile: string): boolean {
   return !lease.finished && lease.state === "DRAINING" && hasFreshHandoff(lease, handoffFile);
 }
 
-/** Whether a running harness should be stopped so the session can move. */
+/** Whether a running harness should be stopped, so that the session can move, or end if its task is finished. */
 export function isRotationDue(lease: LeaseRecord, nowMs: number, handoffFile: string): boolean {
   const spent = isQuotaSpent(lease.state);
   if (!spent && !isHandedOff(lease, handoffFile)) return false;
@@ -375,7 +371,7 @@ interface ResumeRun {
 function cannotResume(lease: LeaseRecord, { pid, sure }: LiveProcess): string {
   const id = lease.lease_id.slice(0, 8);
   if (!sure) {
-    return `Cannot tell whether session ${id} is still running, as pid ${pid} on ${lease.host}. If that process is the session, end it, then resume again.`;
+    return `Cannot tell whether session ${id} is still running, as pid ${pid} on ${lease.host}. If that process is the session, end it, then resume again. Otherwise start a copy: hungry-agents resume-session ${lease.harness_session_id ?? "<session-id>"}`;
   }
   if (pid !== lease.pid) return `The CLI of session ${id} is still running, as pid ${pid}. End it, then resume again.`;
   return `Session ${id} is still running, so there is nothing to resume. To move it, run \`hungry-agents handoff --move\` inside it.`;
@@ -406,7 +402,7 @@ export function reopenLease(
   return moveLease(store, leaseId, to, grace_remaining)!;
 }
 
-const isUp = (lease: LeaseRecord): boolean => lease.state !== "EXITED" && isProcessAlive(lease.pid);
+const isUp = (lease: LeaseRecord): boolean => lease.state !== "EXITED" && livePid(lease) !== undefined;
 
 /**
  * Tells children still at work that their parent is back. A reported child is

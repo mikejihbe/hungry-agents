@@ -45,6 +45,17 @@ test("the watcher stops when no child can still report", async () => {
   agents.close();
 });
 
+test("a parent still waits when only the CLIs outlived the sessions", async () => {
+  const s = setup(2 ** 30);
+  for (const id of [s.parent, s.child]) {
+    s.store.updateLease(id, (l) => Object.assign(l, { pid: 2 ** 30, harness: { pid: process.pid } }));
+  }
+  const watching = s.watch();
+  setTimeout(() => s.post("result", "PR is up"), 50);
+  assert.match((await watching) ?? "", /PR is up/);
+  s.agents.close();
+});
+
 const stop = (harness: "agy" | "grok", s: ReturnType<typeof setup>, payload: object) => {
   const input = parseStdinHookPayload(JSON.stringify(payload), "Stop", {
     HUNGRY_AGENTS_LEASE_ID: s.parent,

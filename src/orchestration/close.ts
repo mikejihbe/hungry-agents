@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import type { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
-import { type LiveProcess, liveProcess } from "../state/processes.js";
+import { KILL_AFTER_MS, type LiveProcess, liveProcess } from "../state/processes.js";
 import type { LeaseRecord } from "../types.js";
 import { AgentsStore, openAgentsStore } from "./db.js";
 import { listDescendantLeases } from "./root-lease.js";
@@ -17,9 +17,8 @@ interface ClosedSession {
 }
 
 const POLL_MS = 100;
-/** How long a session gets to end. It kills a harness that ignores it after 5 seconds. */
-const CLOSE_MS = 8_000;
-const KILL_AFTER_MS = 5_000;
+/** How long a session gets to end, which includes killing a harness that ignores it. */
+const CLOSE_MS = KILL_AFTER_MS + 3_000;
 
 /** Windows has no signal that a session could pass on to its harness, so there both go at once. */
 function signal(pid: number, name: NodeJS.Signals): void {
@@ -99,6 +98,21 @@ async function closeOne(
   };
 }
 
+/** Refuses while a session under the one to close is running, or may be. */
+function refuseOverLive(below: LeaseRecord[]): void {
+  const live = below.map(liveProcess).filter((found) => found !== null);
+  const unsure = live.filter(({ sure }) => !sure).map(({ pid }) => pid);
+  const running = live.length - unsure.length;
+  if (running > 0) {
+    throw new Error(`Child still has ${running} running child session(s); close them first or pass force`);
+  }
+  if (unsure.length > 0) {
+    throw new Error(
+      `Cannot tell whether ${unsure.length} child session(s) of this child are still running, as pid ${unsure.join(", ")}. End those that are, or pass force to leave them and close the rest`,
+    );
+  }
+}
+
 /** Ends a child session and its terminal window once the parent is done with it. */
 export async function closeChild(
   store: FsStateStore,
@@ -133,12 +147,7 @@ export async function closeChild(
           "Child has not posted a result yet; pass force to close it anyway",
         );
       }
-      const live = below.filter(liveProcess).length;
-      if (live > 0) {
-        throw new Error(
-          `Child still has ${live} running child session(s); close them first or pass force`,
-        );
-      }
+      refuseOverLive(below);
     }
     const closed: ClosedSession[] = [];
     // Deepest first, so nothing is left without a parent part-way through.

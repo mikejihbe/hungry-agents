@@ -10,7 +10,8 @@ import { closeChild } from "../src/orchestration/close.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import { buildAgentsStatusReport } from "../src/orchestration/status.js";
 import { heldAccounts, isRotationDue, leaveAccount, reopenLease } from "../src/session/rotation.js";
-import { startOf } from "../src/state/processes.js";
+import { buildSessionTree } from "../src/orchestration/session-list.js";
+import { machineId, startOf } from "../src/state/processes.js";
 import type { LeaseRecord } from "../src/types.js";
 import { HOUR, mail, runBy, type Sandbox, sandbox, withEnv, fakeProgram, tempDir, until } from "./helpers.js";
 
@@ -192,6 +193,13 @@ writeFileSync(${JSON.stringify(up)}, "");`);
   try {
     await until("the CLI to start", () => existsSync(up));
     assert.equal(s.store.reapDeadLeases(), 0);
+    const { store, paths } = s;
+    const report = withAgentsStore(paths, (agents) =>
+      buildAgentsStatusReport({ store, paths, agents, root_lease_id: parent, parent_lease_id_for_unread: parent }),
+    );
+    assert.deepEqual(report.children.map((c) => [c.pid, c.process_alive, c.suspicion]), [[cli.pid, true, "ok"]]);
+    const [root] = buildSessionTree(store, paths, { HUNGRY_AGENTS_REX_BIN: "/nonexistent/rex" });
+    assert.deepEqual(root!.children.map((c) => [c.lease_id, c.running]), [[child, true]]);
     assert.throws(() => resume(s, child), new RegExp(`CLI of session .* is still running, as pid ${cli.pid}`));
     const { ok } = await closeChild(s.store, s.paths, { actor_lease_id: parent, child_lease_id: child, force: true });
     assert.deepEqual([ok, s.store.getLease(child)!.state], [true, "EXITED"]);
@@ -201,9 +209,12 @@ writeFileSync(${JSON.stringify(up)}, "");`);
   }
 });
 
+type Change = { [K in keyof LeaseRecord]?: LeaseRecord[K] | undefined };
+
 /** Leases whose pid is in use here, by a process that nothing ties to the session. */
-const UNSURE: Record<string, Partial<LeaseRecord>> = {
+const UNSURE: Record<string, Change> = {
   "no start time was recorded": {},
+  "only its host name was recorded, and that has changed": { host: "old-name", machine: undefined },
   "it ran on another machine": { host: "another-machine", machine: "another" },
 };
 
@@ -228,6 +239,47 @@ for (const [why, change] of Object.entries(UNSURE)) {
     }
   });
 }
+
+/** Leases of a crashed session, whose pid is not in use here. */
+const GONE: Record<string, [Change, stopped: boolean]> = {
+  "an old host name and no machine id": [{ host: "old-name", machine: undefined }, true],
+  "an old host name in place of a machine id": [{ host: "old-name", machine: "old-name" }, true],
+  "another machine's id": [{ host: "another-machine", machine: "another" }, false],
+};
+
+for (const [what, [change, stopped]] of Object.entries(GONE)) {
+  test(`a crashed session with ${what} can${stopped ? "" : "not"} be closed and resumed`, async () => {
+    const s = sandbox();
+    const parent = s.lease().lease_id;
+    const child = s.lease("claude:work", { parent_lease_id: parent, pid: 2 ** 30 }).lease_id;
+    const crashed = s.store.updateLease(child, (l) => Object.assign(l, change))!;
+    // Reaping asks nobody, so it needs to know that the pid was one of ours.
+    assert.equal(s.store.reapDeadLeases(), 0);
+    const { ok } = await closeChild(s.store, s.paths, { actor_lease_id: parent, child_lease_id: child, force: true });
+    assert.deepEqual([ok, s.store.getLease(child)!.state], [stopped, stopped ? "EXITED" : "ACTIVE"]);
+    s.store.saveLease(crashed);
+    if (stopped) assert.equal(resume(s, child).pid, process.pid);
+    else assert.throws(() => resume(s, child), /Cannot tell .* start a copy: hungry-agents resume-session/);
+  });
+}
+
+test("closing says which sessions under a child it cannot tell about", async () => {
+  const s = sandbox();
+  const parent = s.lease().lease_id;
+  const child = s.lease("claude:work", { parent_lease_id: parent, pid: 2 ** 30 }).lease_id;
+  // Nothing recorded when this pid started.
+  s.lease("claude:work", { parent_lease_id: child });
+  withAgentsStore(s.paths, (agents) => agents.insertMessage(mail(child, parent, "done", { kind: "result" })));
+  const closing = closeChild(s.store, s.paths, { actor_lease_id: parent, child_lease_id: child });
+  await assert.rejects(closing, new RegExp(`Cannot tell whether 1 child session.* as pid ${process.pid}\\.`));
+});
+
+test("machines that share a Linux machine id are told apart by the pids they see", { skip: process.platform !== "linux" }, () => {
+  const [id, boot, pids] = machineId().split(" ");
+  assert.equal(id, readFileSync("/etc/machine-id", "utf8").trim());
+  assert.equal(boot, readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim());
+  assert.match(pids!, /^pid:\[\d+\]$/);
+});
 
 test("close leaves alone a session that was resumed while it waited", async () => {
   const s = sandbox();

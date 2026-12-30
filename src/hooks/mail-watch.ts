@@ -5,7 +5,7 @@ import { AgentsStore, openAgentsStore } from "../orchestration/db.js";
 import { agentsContextBlock } from "../orchestration/hook-drain.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import { FsStateStore } from "../state/fs-store.js";
-import { isProcessAlive } from "../state/processes.js";
+import { isProcessAlive, livePid } from "../state/processes.js";
 
 /** Messages that should not wait for the parent's next turn. */
 const WAKE_KINDS = new Set(["result", "question"]);
@@ -26,7 +26,7 @@ function awaitingChildren(
     if (result && (asked ?? 0) <= result.created_at_ms) return false;
     const child = store.getLease(spawn.child_lease_id);
     if (!child) return Date.now() - spawn.created_at_ms < SPAWN_GRACE_MS;
-    return isProcessAlive(child.pid);
+    return livePid(child) !== undefined;
   });
 }
 
@@ -123,7 +123,7 @@ export async function watchForChildMail(input: {
   try {
     for (;;) {
       const lease = store.getLease(leaseId);
-      if (!lease || !isProcessAlive(lease.pid)) return undefined;
+      if (!lease || !livePid(lease)) return undefined;
 
       // Asked before the reports are read: one that lands in between would otherwise
       // leave nobody to wait for and nothing to say.

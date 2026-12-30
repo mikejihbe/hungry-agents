@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { namedPrompt, preferredName } from "../../harness/session-name.js";
 import { leaseForSession, resolveResumeParent } from "../../orchestration/attach.js";
-import { markFinished, writeExplicitHandoff } from "../../handoff/fallback.js";
+import { markFinished, NOT_MANAGED, writeExplicitHandoff } from "../../handoff/fallback.js";
 import type { HungryPaths } from "../../paths.js";
 import { selectAccount } from "../../scheduler/engine.js";
 import { ensureFreshProbesForRouting } from "../../scheduler/probe-refresh.js";
@@ -28,6 +28,7 @@ import {
   HARNESS_IDS,
   type HarnessId,
   type HungryConfig,
+  type LeaseRecord,
 } from "../../types.js";
 import { loadConfig } from "../../config/schema.js";
 import {
@@ -157,6 +158,18 @@ function namedParent({ store, values }: ResumeInvocation, sessionId: string): st
   return parentLeaseId;
 }
 
+/** A stopped session is reopened in place. One that is running, or may be, is left alone and copied. */
+function leaseToReopen(previous: LeaseRecord): string | undefined {
+  const live = liveProcess(previous);
+  if (!live) return previous.lease_id;
+  const why = live.sure ? "is still running" : "may still be running";
+  note(
+    `Session ${previous.lease_id.slice(0, 8)} ${why}, as pid ${live.pid} on ${previous.host}, so this starts a copy under a new lease. ` +
+      "Its children and unread messages stay with the original.",
+  );
+  return undefined;
+}
+
 /** Carries the session on where it ran, on the same harness, account and model, unless asked for others. */
 function continueSession(
   { config, store, values, cli, tier }: ResumeInvocation,
@@ -165,8 +178,6 @@ function continueSession(
   attachTo: string | null,
 ): DispatchOptions {
   const previous = leaseForSession(store, located.sessionId);
-  // A stopped session is reopened in place; a running one is left alone and copied.
-  const reopen = previous && !liveProcess(previous) ? previous.lease_id : undefined;
   const targetCli = cli ?? located.sourceCli;
   const sameCli = targetCli === located.sourceCli;
   const sessionName = preferredName(located.sourceCli, located.title, previous?.session_name) ?? undefined;
@@ -179,7 +190,7 @@ function continueSession(
     importContextFile,
     modelOverride: model ? { cli: targetCli, model, effort: located.effort } : undefined,
     preferredAccountId: sameCli ? (located.accountId ?? undefined) : undefined,
-    resumeLeaseId: reopen,
+    resumeLeaseId: previous && leaseToReopen(previous),
     parentLeaseId: attachTo ?? undefined,
     attachAsChild: Boolean(attachTo),
     sessionName,
@@ -331,11 +342,11 @@ export const SESSION_COMMANDS: Record<string, Command> = {
       }
       const lease = store.getLease(process.env["HUNGRY_AGENTS_LEASE_ID"] ?? "");
       if (!lease) {
-        throw new Error(
-          "Not inside a managed session. Start one with `hungry-agents open`, or see `hungry-agents handoffs`.",
-        );
+        throw new Error(NOT_MANAGED);
       }
-      if (!summaryMarkdown || values.done) return say(markFinished(store, lease));
+      if (!summaryMarkdown || values.done) {
+        return say(markFinished(store, lease, { summary: summaryMarkdown, move: values.move }));
+      }
       const { handoffPath, next } = writeExplicitHandoff({ store, lease, summaryMarkdown, move: values.move });
       say(`${handoffPath}\n${next}`);
     },

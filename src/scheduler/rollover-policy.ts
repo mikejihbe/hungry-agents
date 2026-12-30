@@ -123,6 +123,10 @@ export function computeOverageDollarThresholds(spentUsd: number, capUsd: number)
   };
 }
 
+export function isQuotaSpent(state: LeaseState): boolean {
+  return state === "WRAPPING_UP" || state === "ROLLING_OVER";
+}
+
 export function resolveLeaseStateTransition(
   leaseState: LeaseState,
   graceRemaining: number,

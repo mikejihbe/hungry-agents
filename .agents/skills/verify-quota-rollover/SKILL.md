@@ -5,7 +5,7 @@ description: >-
   accounting (CeilingGate, RolloverContinuity, StateNoticeDelivery, LockMutualExclusion,
   PaidOverageAccounting), and how sessions exit, close and resume (verify-exit.mjs). Use when editing src/scheduler/rollover-*, src/scheduler/engine.ts,
   src/hooks/managed-pipeline.ts, src/hooks/adapters.ts, src/hooks/opencode-plugin.ts,
-  src/handoff/fallback.ts, src/session/rotation.ts, src/launch/session-entry.ts, src/orchestration/close.ts,
+  src/handoff/fallback.ts, src/session/rotation.ts, src/launch/session-entry.ts, src/orchestration/close.ts, src/state/processes.ts,
   src/files.ts, src/state/file-lock.ts, src/state/fs-store.ts, or src/overage/*, or when debugging dropped
   handoffs, premature session exits, sessions that never exit or run twice, lock races, lost quota/lease writes, or overage spend leaks.
 ---
@@ -26,15 +26,15 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 
 | File | Covered functions / logic | Rule(s) |
 | --- | --- | --- |
-| `src/scheduler/rollover-policy.ts` | `computeWindowThresholds`, `computeOverageDollarThresholds`, `resolveLeaseStateTransition`, `decidePreToolUseVerdict`, `wrapUpShellObjection`, `buildPostHookNotice` | `CeilingGate`, `StateNoticeDelivery` |
+| `src/scheduler/rollover-policy.ts` | `computeWindowThresholds`, `computeOverageDollarThresholds`, `isQuotaSpent`, `resolveLeaseStateTransition`, `decidePreToolUseVerdict`, `wrapUpShellObjection`, `buildPostHookNotice` | `CeilingGate`, `StateNoticeDelivery` |
 | `src/scheduler/rollover-engine.ts` | `evaluateHookEvent` (`judgeManagedEvent` optimistic burn, overage attribution trigger, state settlement, `turn_ended_at_ms`) | `CeilingGate`, `RolloverContinuity`, `StateNoticeDelivery`, `PaidOverageAccounting` |
 | `src/hooks/managed-pipeline.ts` | `runManagedHookPipeline`, `atStop`, `handoffNudge`, `onlyOnStateChange` | `RolloverContinuity`, `StateNoticeDelivery` |
 | `src/hooks/adapters.ts` | `renderHookOutcome` across `claude`, `agy`, `grok`, `opencode`, `codex` | `CeilingGate`, `StateNoticeDelivery` |
 | `src/hooks/opencode-plugin.ts` | `setup` (`execute.before`, `execute.after`, `context`, `experimental.idle`) | `StateNoticeDelivery` |
 | `src/handoff/fallback.ts` | `writeExplicitHandoff`, `ensureFallbackHandoffOnExit` | `RolloverContinuity` |
-| `src/session/rotation.ts` | `isQuotaSpent`, `hasFreshHandoff`, `isHandedOff`, `isRotationDue`, `hasReported`, `leaveAccount`, `moveLease`, `reopenLease`, `readSessionTask` | `CeilingGate`, `RolloverContinuity`, `LockMutualExclusion` |
+| `src/session/rotation.ts` | `hasFreshHandoff`, `isHandedOff`, `isRotationDue`, `hasReported`, `leaveAccount`, `moveLease`, `reopenLease`, `readSessionTask` | `CeilingGate`, `RolloverContinuity`, `LockMutualExclusion` |
 | `src/launch/session-entry.ts` | `hasMoreToDo`, `runHarness` watch interval (`SETTLE_MS` / `IDLE_MS`), `runSession` rollover loop | `RolloverContinuity` |
-| `src/orchestration/close.ts` | `isRunning`, as `reopenLease` uses it | `LockMutualExclusion` |
+| `src/state/processes.ts` | `liveProcess`, `startOf`, as `reopenLease` uses them | `LockMutualExclusion` |
 | `src/files.ts` | `writeFileAtomic`, `replaceFile` | `LockMutualExclusion`, `PaidOverageAccounting` |
 | `src/state/file-lock.ts` | `underLock`, `awaitLock` (`LOCK_STALE_MS` reclamation) | `LockMutualExclusion` |
 | `src/state/fs-store.ts` | `atomicWriteJson`, `updateQuotaFile`, `recordAccountRateLimit`, `updateLease`, `recordOptimisticTurnOnLease` | `LockMutualExclusion` |
@@ -59,6 +59,7 @@ git diff db3e4822903252a4ef7bf3f92841a34299d17cdf -- \
   src/session/rotation.ts \
   src/launch/session-entry.ts \
   src/orchestration/close.ts \
+  src/state/processes.ts \
   src/files.ts \
   src/state/file-lock.ts \
   src/state/fs-store.ts \
@@ -120,7 +121,7 @@ A root that finished and one that ran out of quota before writing a handoff leav
 
 - **Bounds:** event sequences to depth 5, with up to 3 processes per session; one lease and two workers with up to 2 preemptions, for resume against resume, `reapDeadLeases` and `closeChild`; every harness, mode, role and lease state for the exit decision.
 - **Modelled, not run:** in the lifecycle search, the process table, `ps`, signals and the host name; `session.mjs` itself, taken to pass on one SIGTERM and exit with its harness. The model answers as macOS does, so `/proc` on Linux is covered only by replays run there. Replays use the real ones, except that a reused pid and an old host name are written into the lease. Replays need a POSIX system.
-- **Not covered:** a pid reused between the check and the signal inside `closeOne`, children started while a forced close is under way, hooks that write a lease after it is closed, Rex windows, and Windows.
+- **Not covered:** a pid reused between the check and the signal inside `closeOne`, children started while a forced close is under way, hooks that write a lease after it is closed, a second machine that shares the state folder, Rex windows, and Windows.
 
 ## Scope, bounds, and exclusions
 

@@ -1,5 +1,5 @@
 import { loadConfig } from "../config/schema.js";
-import { markFinished, writeExplicitHandoff } from "../handoff/fallback.js";
+import { markFinished, NOT_MANAGED, writeExplicitHandoff } from "../handoff/fallback.js";
 import { runAgentsPost, runAgentsSend, runAgentsStatus } from "../orchestration/agents-cli.js";
 import { closeChild } from "../orchestration/close.js";
 import { runSpawn } from "../orchestration/spawn.js";
@@ -60,6 +60,34 @@ function requireText(args: ToolCall["args"], name: string): string {
 const tierOf = ({ args, config }: ToolCall) =>
   (args["tier"] as CapabilityTier | undefined) ?? config.defaults.default_tier;
 
+function checkpointHandoff({ args, config, store }: ToolCall) {
+  const move = args["move"] === true;
+  const leaseId = process.env["HUNGRY_AGENTS_LEASE_ID"];
+  if (args["done"] === true) {
+    const lease = store.getLease(leaseId ?? "");
+    if (!lease) throw new Error(NOT_MANAGED);
+    const summary = String(args["summary_markdown"] ?? "").trim();
+    return { ok: true, lease_id: lease.lease_id, next: markFinished(store, lease, { summary, move }) };
+  }
+  const summaryMarkdown = requireText(args, "summary_markdown");
+  const lease = leaseId
+    ? store.getLease(leaseId)
+    : // Only holds the handoff. The session is not ours, so nothing runs this lease.
+      store.createLease({
+        account_id: process.env["HUNGRY_AGENTS_ACCOUNT_ID"] ?? "unmanaged",
+        cli: "claude",
+        tier: config.defaults.default_tier,
+        pid: process.pid,
+        worktree_path: process.cwd(),
+        grace_remaining: 0,
+        state: "EXITED",
+        ended_at_ms: Date.now(),
+      });
+  if (!lease) throw new Error(`Lease "${leaseId}" not found`);
+  const { handoffPath, next } = writeExplicitHandoff({ store, lease, summaryMarkdown, move });
+  return { ok: true, lease_id: lease.lease_id, handoff_path: handoffPath, next };
+}
+
 const TOOLS: Tool[] = [
   tool(
     "add_mcp_server",
@@ -105,25 +133,7 @@ const TOOLS: Tool[] = [
       },
     },
     [],
-    ({ args, config, store }) => {
-      const done = args["done"] === true;
-      const summaryMarkdown = done ? "" : requireText(args, "summary_markdown");
-      const leaseId = process.env["HUNGRY_AGENTS_LEASE_ID"];
-      const lease = leaseId
-        ? store.getLease(leaseId)
-        : store.createLease({
-            account_id: process.env["HUNGRY_AGENTS_ACCOUNT_ID"] ?? "unmanaged",
-            cli: "claude",
-            tier: config.defaults.default_tier,
-            pid: process.pid,
-            worktree_path: process.cwd(),
-            grace_remaining: 0,
-          });
-      if (!lease) throw new Error(`Lease "${leaseId}" not found`);
-      if (done) return { ok: true, lease_id: lease.lease_id, next: markFinished(store, lease) };
-      const { handoffPath, next } = writeExplicitHandoff({ store, lease, summaryMarkdown, move: args["move"] === true });
-      return { ok: true, lease_id: lease.lease_id, handoff_path: handoffPath, next };
-    },
+    checkpointHandoff,
   ),
   tool(
     "recommend_next",

@@ -220,7 +220,7 @@ export interface LeaseRecord {
   tier: CapabilityTier;
   model_id: string | null;
   pid: number;
-  /** When `pid` started, from `startOf`. Missing if the system would not say. */
+  /** When `pid` started, from `startOf`. Missing on older leases, or if the system would not say. */
   pid_started?: string | undefined;
   host: string;
   /** Names the machine when its host name changes. */

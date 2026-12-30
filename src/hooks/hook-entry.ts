@@ -6,7 +6,7 @@ import { resolveHungryPaths } from "../paths.js";
 import { probeInBackgroundIfStale } from "../scheduler/probe-refresh.js";
 import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import type { HookVerdict } from "../scheduler/rollover-types.js";
-import { isQuotaSpent } from "../session/rotation.js";
+import { isQuotaSpent } from "../scheduler/rollover-policy.js";
 import { FsStateStore } from "../state/fs-store.js";
 import {
   applyHookIo,

@@ -109,6 +109,25 @@ for (const [how, resume] of Object.entries(RESUMES)) {
   });
 }
 
+test("a child resumed under a parent whose CLI outlived its session is told it is running", { timeout: 30_000 }, () => {
+  const t = tree("ACTIVE");
+  t.store.updateLease(t.parent, (l) => Object.assign(l, { pid: 2 ** 30, harness: { pid: process.pid } }));
+  assert.equal(RESUMES["resume <lease-id>"]!(t).status, 0);
+  assert.match(t.ran().heard, /child of session/);
+  assert.doesNotMatch(t.ran().heard, /is not running/);
+});
+
+test("resume-session says that it copies a session it cannot tell has stopped", { timeout: 30_000 }, () => {
+  const t = tree("ACTIVE");
+  // In use, and nothing recorded when it started.
+  t.store.updateLease(t.child, (l) => Object.assign(l, { state: "ACTIVE", pid: process.pid }));
+  const res = RESUMES["resume-session <session-id>"]!(t);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stderr, new RegExp(`Session ${t.child.slice(0, 8)} may still be running, as pid ${process.pid} .* starts a copy`));
+  assert.notEqual(t.ran().lease, t.child);
+  assert.equal(t.store.getLease(t.grandchild)!.parent_lease_id, t.child);
+});
+
 test("a session that is still running is not resumed a second time", { timeout: 30_000 }, async () => {
   const t = tree("ACTIVE");
   const script = join(t.tmp, "session.mjs");

@@ -5,6 +5,7 @@ import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { ATTACH_CHILD_ENV, attachChildSession } from "../orchestration/attach.js";
 import { resolveHungryPaths } from "../paths.js";
 import { describeCandidates, waitForAccount } from "../scheduler/recovery.js";
+import { isQuotaSpent } from "../scheduler/rollover-policy.js";
 import { refreshModelLists } from "../collectors/models.js";
 import { withCurrentModel } from "../config/models.js";
 import { routeWorkForTier } from "../session/routed-launcher.js";
@@ -15,7 +16,6 @@ import {
   isFinished,
   isHandedOff,
   heldAccounts,
-  isQuotaSpent,
   isRotationDue,
   pickRequestedMove,
   leaveAccount,
@@ -31,7 +31,7 @@ import {
   withDroppedFlags,
 } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
-import { startOf } from "../state/processes.js";
+import { KILL_AFTER_MS, startOf } from "../state/processes.js";
 import {
   type AccountSpec,
   CAPABILITY_TIERS,
@@ -53,7 +53,6 @@ import { commandFor, findBinary } from "../harness/find-binary.js";
 const WATCH_MS = 1_000;
 /** How long a child that has already reported is left before we look again; each look opens the database. */
 const REPORTED_RECHECK_MS = 10_000;
-const KILL_AFTER_MS = 5_000;
 const NAME_MS = 3_000;
 
 const log = (line: string): void => {
@@ -308,7 +307,7 @@ async function runSession(): Promise<void> {
     });
   }
 
-  /** Runs one harness until it exits, stopping it once the session should move. */
+  /** Runs one harness until it exits, stopping it once the session should move, or end with its task finished. */
   const runHarness = async (
     binary: string,
     userArgv: string[],
