@@ -29,11 +29,16 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 | --- | --- | --- |
 | `src/scheduler/rollover-policy.ts` | `computeWindowThresholds`, `computeOverageDollarThresholds`, `resolveLeaseStateTransition`, `decidePreToolUseVerdict`, `wrapUpShellObjection`, `buildPostHookNotice` | `CeilingGate`, `StateNoticeDelivery` |
 | `src/scheduler/rollover-engine.ts` | `evaluateHookEvent` (`judgeManagedEvent` optimistic burn, overage attribution trigger, state settlement, `turn_ended_at_ms`) | `CeilingGate`, `RolloverContinuity`, `StateNoticeDelivery`, `PaidOverageAccounting` |
-| `src/hooks/managed-pipeline.ts` | `runManagedHookPipeline`, `atStop`, `handoffNudge`, `onlyOnStateChange` | `RolloverContinuity`, `StateNoticeDelivery` |
+| `src/hooks/managed-pipeline.ts` | `runManagedHookPipeline`, `atStop`, `handoffNudge`, `onlyOnStateChange`, `takeNews` | `RolloverContinuity`, `StateNoticeDelivery`, `ResultDeliveredOnce` |
+| `src/hooks/mail-watch.ts` | `watchForChildMail`, `stopWakeDirective`, `awaitedChildren`, `isDone`, `claimWatch` | `ResultDeliveredOnce`, `NoSleepOnUnread`, `ConcurrentReaders`, `MailBacklog` |
+| `src/hooks/hook-entry.ts` | `watchMail`, `holdTurnOpen` (copied in `World`, run for real in replays) | `ResultDeliveredOnce`, `NoSleepOnUnread` |
+| `src/hooks/normalize.ts` | `parseStdinHookPayload`, `parseOpenCodeHookPayload` (`inSubagent`, `stopContinued`) | `ResultDeliveredOnce`, `NoSleepOnUnread` |
+| `src/orchestration/hook-drain.ts` | `drainAgentsForHook`, `agentsContextBlock` | `ResultDeliveredOnce`, `ConcurrentReaders` |
+| `src/orchestration/db.ts` | `takeUnread`, `listPendingForHook`, `listSpawnsForParent`, `hasCurrentResult` | `ResultDeliveredOnce`, `NoSleepOnUnread`, `ConcurrentReaders`, `MailBacklog` |
 | `src/hooks/adapters.ts` | `renderHookOutcome` across `claude`, `agy`, `grok`, `opencode`, `codex` | `CeilingGate`, `StateNoticeDelivery` |
 | `src/hooks/opencode-plugin.ts` | `setup` (`execute.before`, `execute.after`, `context`, `experimental.idle`) | `StateNoticeDelivery` |
 | `src/handoff/fallback.ts` | `writeExplicitHandoff`, `ensureFallbackHandoffOnExit` | `RolloverContinuity` |
-| `src/session/rotation.ts` | `isQuotaSpent`, `hasFreshHandoff`, `isHandedOff`, `isRotationDue`, `hasReported`, `leaveAccount`, `moveLease`, `reopenLease`, `readSessionTask` | `CeilingGate`, `RolloverContinuity`, `LockMutualExclusion` |
+| `src/session/rotation.ts` | `isQuotaSpent`, `hasFreshHandoff`, `isHandedOff`, `isRotationDue`, `hasReported`, `hasWorkLeft`, `isMoving`, `leaveAccount`, `moveLease`, `reopenLease`, `readSessionTask` | `CeilingGate`, `RolloverContinuity`, `LockMutualExclusion`, `ResultDeliveredOnce`, `NoSleepOnUnread` |
 | `src/launch/session-entry.ts` | `hasMoreToDo`, `runHarness` watch interval (`SETTLE_MS` / `IDLE_MS`), `runSession` rollover loop | `RolloverContinuity` |
 | `src/orchestration/close.ts` | `isRunning`, as `reopenLease` uses it | `LockMutualExclusion` |
 | `src/files.ts` | `writeFileAtomic`, `replaceFile` | `LockMutualExclusion`, `PaidOverageAccounting` |
@@ -56,6 +61,11 @@ git diff 699d82806bdf5c50b07e38e653b10e051476e77d -- \
   src/hooks/managed-pipeline.ts \
   src/hooks/adapters.ts \
   src/hooks/opencode-plugin.ts \
+  src/hooks/mail-watch.ts \
+  src/hooks/hook-entry.ts \
+  src/hooks/normalize.ts \
+  src/orchestration/hook-drain.ts \
+  src/orchestration/db.ts \
   src/handoff/fallback.ts \
   src/session/rotation.ts \
   src/launch/session-entry.ts \
@@ -114,7 +124,7 @@ All five pass at the sync commit.
 - **`ConcurrentReaders`:** two hooks or watchers, stepped across every SQL statement and claim-file call, never both deliver a result, and leave one watcher running.
 - **`MailBacklog`:** whatever notes are waiting, each result and question still gets through once.
 
-Iterate with `--rule <Rule>` or `--harness <harness>`, and play one ordering with `--steps result,stop,result --harness agy`. `World` models only the harness around our code. It assumes that agy and grok run `agents wait` when told to, and start it again after each report it brings. When `holdTurnOpen` or the name of the claim file changes, update its copy in the script.
+Iterate with `--rule <Rule>` or `--harness <harness>`, and play one ordering with `--steps result,stop,result --harness agy`. `World` models only the harness around our code. It assumes that agy and grok run `agents wait` when told to, and start it again after each report it brings. Its children never move, resume or have children of their own; `test/mail-watch.test.ts` covers those. When `holdTurnOpen` or the name of the claim file changes, update its copy in the script.
 
 ## Judging a failure: real bug vs. modeling error
 

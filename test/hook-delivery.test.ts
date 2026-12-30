@@ -108,9 +108,11 @@ test("a spent child that has reported does not move, so it still gets its mail",
   assert.match(s.run("PostToolUse") ?? "", /Poem done/);
 });
 
-test("claude names the subagent that makes a call", () => {
+test("claude and grok name the subagent that makes a call", () => {
   const inSubagent = (payload: object) => parseStdinHookPayload(JSON.stringify(payload), "PostToolUse", {}).inSubagent;
-  assert.deepEqual([inSubagent({ agent_id: "a1", agent_type: "Explore" }), inSubagent({ agent_type: "Explore" })], [true, false]);
+  assert.equal(inSubagent({ agent_id: "a1", agent_type: "Explore" }), true);
+  assert.equal(inSubagent({ subagentType: "explore", agent_type: "explore" }), true, "grok");
+  assert.equal(inSubagent({ agent_type: "Explore" }), false, "a main session run as an agent");
 });
 
 test("a pending notice is given once", () => {

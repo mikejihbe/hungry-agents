@@ -26,6 +26,8 @@ const RULES = ["ResultDeliveredOnce", "NoSleepOnUnread", "ConcurrentReaders", "M
 const HARNESSES = ["claude", "agy", "grok", "opencode", "codex"];
 /** Longer than SETTLE_MS in `src/session/rotation.ts`, after which a finished turn may be moved. */
 const SETTLED_MS = 3_500;
+/** What marks a subagent's tool events, on the harnesses that send them to our hooks. */
+const SUBAGENT = { claude: { agent_id: "a1" }, grok: { subagentType: "explore" } };
 const DEAD_PID = spawnSync(process.execPath, ["-e", ""]).pid;
 
 for (const name of Object.keys(process.env)) {
@@ -350,8 +352,8 @@ class World {
       tool_name: "Bash", tool: "bash", tool_input: { command: "ls" }, args: { command: "ls" }, ...more,
     });
     const text = modelReads(this.harness, event, outcome);
-    // Claude gives a subagent's tool events its `agent_id`, and the answer goes to the subagent.
-    if (!more.agent_id) this.read(text);
+    // The answer to a subagent's call goes to the subagent.
+    if (more !== SUBAGENT[this.harness]) this.read(text);
     return { ...outcome, text };
   }
 
@@ -408,7 +410,7 @@ class World {
   /** `[enabled, run]` for each event. Those that check `used` are limited, which bounds the search. */
   events = {
     tool: [() => this.turn === "busy", () => this.call()],
-    subagentTool: [() => this.turn === "busy" && this.harness === "claude", () => this.hook("PostToolUse", { agent_id: "a1", agent_type: "Explore" })],
+    subagentTool: [() => this.turn === "busy" && this.harness in SUBAGENT, () => this.hook("PostToolUse", SUBAGENT[this.harness])],
     stop: [() => this.turn === "busy", async () => {
       this.turn = "idle";
       const { text, holds, held } = await this.hook("Stop", { stop_hook_active: this.continued, continuationActive: this.continued });
@@ -505,13 +507,13 @@ class World {
 
   /** Two orderings that agree on all of this behave alike from here on. */
   key() {
-    const { state, turn_ended_at_ms, move_requested, grace_remaining } = this.lease();
+    const { state, turn_ended_at_ms, move_requested, grace_remaining, wait_postponed } = this.lease();
     const used = ["followUp", "spendQuota", "askToMove", "die", "resume", "resumeUnderOther"].filter((name) => this.used[name]);
     const order = this.trace.filter((e) => ["result", "siblingResult", "followUp", "childStop"].includes(e));
     const told = this.driver.db.countUnread(this.child);
     return JSON.stringify([
       this.up, this.harness, this.turn, this.continued, this.childTurn, used, order, told, this.unread().length,
-      this.results.map((r) => r.readIn.map((read) => [read.stint === this.stint, read.acted])), this.live().map((w) => w.stint === this.stint), state, Boolean(turn_ended_at_ms), move_requested, grace_remaining,
+      this.results.map((r) => r.readIn.map((read) => [read.stint === this.stint, read.acted])), this.live().map((w) => w.stint === this.stint), state, Boolean(turn_ended_at_ms), move_requested, grace_remaining, wait_postponed,
     ]);
   }
 }

@@ -190,7 +190,11 @@ export class AgentsStore {
       this.db.exec("COMMIT");
       return taken;
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // SQLite has already rolled back, as it does when the disk is full.
+      }
       throw err;
     }
   }
