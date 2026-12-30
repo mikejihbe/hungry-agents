@@ -58,15 +58,16 @@ async function closeOne(
     );
   }
 
+  // A session records EXITED just before its process ends: wait either way, signal only one still at work.
   if (isRunning(lease)) {
     try {
       process.kill(lease.pid, "SIGTERM");
     } catch {
       // exited between the check and the signal
     }
-    for (let i = 0; i < 50 && isSessionProcess(lease); i++) {
-      await delay(100);
-    }
+  }
+  for (let i = 0; i < 50 && isSessionProcess(lease); i++) {
+    await delay(100);
   }
 
   const stopped = !isSessionProcess(lease);

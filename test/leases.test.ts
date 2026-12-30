@@ -111,6 +111,26 @@ test("status flags a child that died silently and one that has gone quiet", () =
   assert.deepEqual([suspicion[died], suspicion[quiet]], ["zombie", "ipc_stale"]);
 });
 
+test("closing a child that is still on its way out waits for it", async () => {
+  const s = sandbox();
+  writeFileSync(join(s.tmp, "session.mjs"), "setTimeout(() => {}, 2000);\n");
+  const proc = spawn(process.execPath, [join(s.tmp, "session.mjs")], { stdio: "ignore" });
+  const ended = once(proc, "exit");
+  const parent = s.lease().lease_id;
+  const child = s.lease("claude:work", { parent_lease_id: parent, pid: proc.pid! }).lease_id;
+  s.store.updateLease(child, (l) => {
+    l.state = "EXITED";
+  });
+  try {
+    const { ok } = await closeChild(s.store, s.paths, { actor_lease_id: parent, child_lease_id: child, force: true });
+    assert.ok(ok);
+    // It was ending by itself, so nothing signalled it.
+    assert.deepEqual(await ended, [0, null]);
+  } finally {
+    proc.kill("SIGKILL");
+  }
+});
+
 test("closing a child spares its running children, a reused pid and the user's own window", async () => {
   const s = sandbox();
   const procs = [running(s, "session.mjs"), running(s, "editor.mjs")] as const;
