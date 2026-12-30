@@ -157,6 +157,7 @@ class World {
   constructor({ faults = [], onCall, onTruncated } = {}) {
     Object.assign(this, { faults, onCall, onTruncated });
     this.sites = new Map();
+    this.openLocks = new Set();
     this.trace = [];
     this.startedAt = Date.now();
     this.now = this.startedAt;
@@ -190,9 +191,11 @@ class World {
     }
     if (op === "openSync" && kindOf(path) !== "file") {
       const fd = realFs.openSync(...args);
-      realFs.futimesSync(fd, this.now / 1000, this.now / 1000);
+      this.openLocks.add(fd);
       return fd;
     }
+    // Its age is by the fake clock, whatever has been written to it.
+    if (op === "closeSync" && this.openLocks.delete(args[0])) realFs.futimesSync(args[0], this.now / 1000, this.now / 1000);
     // writeFileSync opens with truncation and then writes, so others can see the file empty.
     const inPlace = op === "writeFileSync" && kindOf(path) === "file" && !args[2]?.flag && realFs.existsSync(path);
     if (inPlace && this.onTruncated) {
@@ -379,7 +382,7 @@ async function runWriter(op, options, at) {
 }
 
 const say = (value) => JSON.stringify(value);
-/** What a replay showed: `confirmed` decides whether the finding counts. */
+/** What a replay showed. `confirmed` is only how it is labelled: every violation fails the run. */
 const replayed = (confirmed, how) => ({ confirmed, how });
 
 // ---------------------------------------------------------------- rule 1: replaceFile alone
@@ -749,6 +752,7 @@ async function checkRetryFits() {
     ["claude", "codex", "grok"].map((h) => [h, api.claudeFormatHooks({ file: "run.mjs" }, h).PreToolUse[0].hooks[0].timeout * 1000]),
   );
   for (const [harness, timeoutMs] of Object.entries(timeouts)) {
+    cleanHook(harness, "PreToolUse");
     checked++;
     const box = sandbox();
     hookSetup(box);
@@ -769,10 +773,10 @@ async function checkRetryFits() {
     hookSetup(locked);
     const waiting = new World();
     writeFileSync(`${leaseFile(locked.paths)}.lock`, "");
-    waiting.run(() => runHook(locked, harness, "PreToolUse"));
-    if (waiting.elapsed < timeoutMs) continue;
+    const { err } = waiting.run(() => answerHook(locked, harness, "PreToolUse"));
+    if (!err && waiting.elapsed < timeoutMs) continue;
     violations.push({
-      detail: `${harness} PreToolUse: behind a lock that a dead process has just left, the hook answers after ${waiting.elapsed} ms, but is killed at ${timeoutMs} ms`,
+      detail: `${harness} PreToolUse: behind a lock that a dead process has just left, the hook ${err ? `fails (${err.message})` : "answers"} after ${waiting.elapsed} ms, and is killed at ${timeoutMs} ms`,
       trace: ["a process is killed while it holds the lease's lock", "the hook waits for the lock to be old enough to clear"],
       assumption: "hookKill",
     });
@@ -796,12 +800,31 @@ function hookSetup(box, utilization = 0.87) {
   box.store.updateLease(LEASE, (l) => (l.pending_notice = PENDING));
 }
 
-/** What hook-entry.ts does with an event: a verdict, or on any throw the error reply. */
-function runHook({ config, store, paths }, harness, event, more = {}) {
+/** The reply to an event that nothing goes wrong in. */
+function answerHook({ config, store, paths }, harness, event, more = {}) {
   const input = { event, toolName: event.endsWith("ToolUse") ? "Read" : undefined, ...more };
+  const verdict = api.runManagedHookPipeline({ leaseId: LEASE, input, config, store, paths, harness });
+  return api.renderHookOutcome(harness, input, verdict).stdout;
+}
+
+/** A hook with nothing refused, which every other run is compared with. It has to work, or they show nothing. */
+function cleanHook(harness, event) {
+  const box = sandbox();
+  hookSetup(box);
+  const world = new World();
+  const { err, value: told } = world.run(() => answerHook(box, harness, event));
+  const missing = Object.keys(NOTES).filter((what) => !NOTES[what].test(told ?? ""));
+  const writes = world.sites.get("renameSync file") ?? 0;
+  if (err || missing.length || !writes) {
+    throw new Error(`The hook replay no longer works: ${harness} ${event} said ${say(told ?? null)} after ${writes} writes`, { cause: err });
+  }
+  return writes;
+}
+
+/** What hook-entry.ts does with an event: a verdict, or on any throw the error reply. */
+function runHook(box, harness, event, more) {
   try {
-    const verdict = api.runManagedHookPipeline({ leaseId: LEASE, input, config, store, paths, harness });
-    return api.renderHookOutcome(harness, input, verdict).stdout;
+    return answerHook(box, harness, event, more);
   } catch (err) {
     if (err === hung) throw err;
     return api.renderHookError(harness, event, err).stdout;
@@ -819,20 +842,15 @@ const HOOKS = [
 
 /** Refuses each of a hook's writes in turn, then runs the same event again with nothing refused. */
 function lostNotes(harness, event) {
-  const clean = sandbox();
-  hookSetup(clean);
-  const world = new World();
-  const told = world.run(() => runHook(clean, harness, event)).value ?? "";
-  const expected = Object.entries(NOTES).filter(([, pattern]) => pattern.test(told));
+  const writes = cleanHook(harness, event);
   const lost = [];
-  const writes = world.sites.get("renameSync file") ?? 0;
   for (let nth = 0; nth < writes; nth++) {
     const box = sandbox();
     hookSetup(box);
     const refused = new World({ faults: [{ site: "renameSync file", code: "EPERM", from: nth, count: Infinity }] });
     const said = [refused.run(() => runHook(box, harness, event)).value];
     for (let again = 0; again < 2; again++) said.push(new World().run(() => runHook(box, harness, event)).value);
-    for (const [what, pattern] of expected) {
+    for (const [what, pattern] of Object.entries(NOTES)) {
       if (!pattern.test(said.join("\n"))) lost.push({ harness, event, what, nth, of: writes, trace: refused.trace });
     }
   }
@@ -964,7 +982,7 @@ async function checkSessionTimer() {
 }
 
 async function checkSwallowed() {
-  let checked = 3;
+  let checked = 5;
   const violations = [];
   const lost = [];
   for (const [harness, event] of HOOKS) {
@@ -995,6 +1013,17 @@ async function checkSwallowed() {
       trace: [...world.trace, "recordHarnessQuotaExhaustion throws before `settle`, hook-entry.ts swallows it, and no event follows a failed turn"],
       assumption: "rename",
       replay: await replayLostStop(),
+    });
+  }
+  const unmoved = sandbox();
+  hookSetup(unmoved, 0.4);
+  const leaseHeld = new World({ faults: [{ ...held, path: leaseFile(unmoved.paths) }] });
+  leaseHeld.run(() => runHook(unmoved, "claude", "StopFailure", OVER_QUOTA));
+  if (!(readJson(quotaFile(unmoved.paths)).quota_exhausted_until_ms > Date.now())) {
+    violations.push({
+      detail: "a StopFailure that says the quota is spent is not recorded for the account when the lease is held, so other sessions are still sent to it",
+      trace: [...leaseHeld.trace, "`settle` throws, and nothing after it runs"],
+      assumption: "rename",
     });
   }
   violations.push(...(await checkLostCredentials()), ...(await checkSessionRead()), ...(await checkSessionTimer()));

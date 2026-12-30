@@ -35,8 +35,8 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 | `src/session/rotation.ts` | `isQuotaSpent`, `hasFreshHandoff`, `isHandedOff`, `isRotationDue`, `hasReported`, `leaveAccount`, `moveLease`, `reopenLease`, `readSessionTask` | `CeilingGate`, `RolloverContinuity`, `LockMutualExclusion` |
 | `src/launch/session-entry.ts` | `hasMoreToDo`, `runHarness` watch interval (`SETTLE_MS` / `IDLE_MS`), `runSession` rollover loop | `RolloverContinuity` |
 | `src/orchestration/close.ts` | `isRunning`, as `reopenLease` uses it | `LockMutualExclusion` |
-| `src/files.ts` | `writeFileAtomic`, `replaceFile`, `whileHeld` | `LockMutualExclusion`, `PaidOverageAccounting` |
-| `src/state/file-lock.ts` | `underLock`, `clearStale` (`LOCK_STALE_MS` reclamation) | `LockMutualExclusion` |
+| `src/files.ts` | `writeFileAtomic`, `replaceFile`, `removeFile`, `whileHeld` | `LockMutualExclusion`, `PaidOverageAccounting` |
+| `src/state/file-lock.ts` | `underLock`, `take`, `release`, `clearStale` (`LOCK_STALE_MS` reclamation) | `LockMutualExclusion` |
 | `src/state/fs-store.ts` | `atomicWriteJson`, `updateQuotaFile`, `recordAccountRateLimit`, `updateLease`, `recordOptimisticTurnOnLease` | `LockMutualExclusion` |
 | `src/overage/account.ts` | `accountMaxOverageUsd` | `PaidOverageAccounting` |
 | `src/overage/classify.ts` | `isOverageSpendState` | `PaidOverageAccounting` |
@@ -115,6 +115,7 @@ node --disable-warning=ExperimentalWarning .agents/skills/verify-quota-rollover/
 It bundles live `src/` with `node:fs` behind a simulated machine, which refuses chosen calls and keeps a fake clock. It refuses each filesystem call of a store write in turn, alone and beside a rename that never succeeds, and lets a second writer cut in at each retry. It also covers the callers that swallow a failed write, and the shared files that need a lock or an atomic replacement. Each kind of violation is replayed on an unmodified build in processes of its own.
 
 - `--help` lists the eight rules with `--rule`. The exit codes are the ones above.
+- Notices, hook times and session exits are compared with a clean run. If that run fails, the script exits `2` and checks nothing.
 - Each finding names what it assumes of Windows (`ASSUMPTIONS` in the script). Findings that assume `none` happen on any platform.
 - The retry, stale-lock and lock-wait times in `src/files.ts` and `src/state/file-lock.ts` depend on each other and on the hook timeout in `src/launch/harness-artifacts.ts`. `RetryFitsLockAndHook` checks that they still fit, so run it after changing any of them.
 

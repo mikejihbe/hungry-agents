@@ -23,9 +23,14 @@ function awaitingChildren(
     const result = agents.getLatestResultForChild(spawn.child_lease_id);
     const asked = agents.lastMessageAtMs(spawn.child_lease_id, "to");
     if (result && (asked ?? 0) <= result.created_at_ms) return false;
-    const child = store.getLease(spawn.child_lease_id);
-    if (!child) return Date.now() - spawn.created_at_ms < SPAWN_GRACE_MS;
-    return isProcessAlive(child.pid);
+    try {
+      const child = store.getLease(spawn.child_lease_id);
+      if (!child) return Date.now() - spawn.created_at_ms < SPAWN_GRACE_MS;
+      return isProcessAlive(child.pid);
+    } catch {
+      // Its lease is refused, so it may well be running.
+      return true;
+    }
   });
 }
 

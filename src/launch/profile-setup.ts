@@ -395,6 +395,11 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
   },
 };
 
+/** Asks only about the parent, so that a session whose own lease is refused can still start. */
+function rootOf({ lease_id, parent_lease_id }: LeaseRecord, paths: HungryPaths): string {
+  return (parent_lease_id && resolveRootLeaseId(new FsStateStore(paths), parent_lease_id)) || lease_id;
+}
+
 export function prepareSessionLaunchConfig(params: {
   account: AccountSpec;
   modelSpec: ModelTierSpec;
@@ -424,7 +429,7 @@ export function prepareSessionLaunchConfig(params: {
     HUNGRY_AGENTS_TIER: lease.tier,
     HUNGRY_AGENTS_HANDOFF_FILE: params.handoffFilePath,
     HUNGRY_AGENTS_DIST: resolveDistBundlePaths().distDir,
-    HUNGRY_AGENTS_ROOT_LEASE_ID: resolveRootLeaseId(new FsStateStore(paths), lease.lease_id) ?? lease.lease_id,
+    HUNGRY_AGENTS_ROOT_LEASE_ID: rootOf(lease, paths),
     HUNGRY_AGENTS_AGENTS_DB: agentsDbPath(paths),
     ...(lease.parent_lease_id ? { HUNGRY_AGENTS_PARENT_LEASE_ID: lease.parent_lease_id } : {}),
   };

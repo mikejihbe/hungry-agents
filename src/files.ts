@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, type Stats, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 /**
@@ -9,45 +9,63 @@ import { dirname } from "node:path";
 const HELD_RETRY_MS = 1_000;
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
 
+const codeOf = (err: unknown): string => String((err as NodeJS.ErrnoException).code);
+
 export const pause = (): void => void Atomics.wait(sleeper, 0, 0, 2);
 
 /** Tries again while Windows refuses because another process has the file open, which is brief. */
-export function whileHeld<T>(action: () => T): T {
-  for (const deadline = Date.now() + HELD_RETRY_MS; ; pause()) {
+export function whileHeld<T>(action: () => T, until = Date.now() + HELD_RETRY_MS): T {
+  for (;; pause()) {
     try {
       return action();
     } catch (err) {
-      const { code } = err as NodeJS.ErrnoException;
-      if ((code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") || Date.now() > deadline) throw err;
+      if (!["EPERM", "EACCES", "EBUSY"].includes(codeOf(err)) || Date.now() > until) throw err;
     }
   }
 }
 
 export const replaceFile = (from: string, to: string): void => whileHeld(() => renameSync(from, to));
 
-/** Clears up a lock or a temporary file. One that stays must not hide how the work itself ended. */
-export function removeLeftover(path: string): void {
+/** Deletes a lock or a temporary file. Older versions made a folder of a lock. */
+export const removeFile = (path: string): void => whileHeld(() => rmSync(path, { recursive: true, force: true }));
+
+/** Whether replacing `path` would break a link the user made: a symlink to no file yet, or another name of this one. */
+function isLinked(path: string, old: Stats | undefined): boolean {
+  if (old) return old.nlink > 1;
+  return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+}
+
+/** Puts the text beside `file`, then in its place. False when the folder takes no new files. */
+function replaceWith(file: string, text: string, mode: number | undefined): boolean {
+  const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  let staged = false;
   try {
-    // Older versions made a folder of a lock.
-    whileHeld(() => rmSync(path, { recursive: true, force: true }));
-  } catch {
-    // An old lock is cleared by the next process that wants it.
+    writeFileSync(tmp, text, { mode });
+    staged = true;
+    // The process's umask may have taken some of it away.
+    if (mode !== undefined && process.platform !== "win32") chmodSync(tmp, mode);
+    replaceFile(tmp, file);
+    return true;
+  } catch (err) {
+    try {
+      removeFile(tmp);
+    } catch {
+      // It stays, which must not hide how the write ended.
+    }
+    if (!staged && ["EACCES", "EPERM", "EROFS"].includes(codeOf(err))) return false;
+    throw err;
   }
 }
 
-/** Replaces a file in one step, so that no reader sees half of it. It keeps its mode unless given one. */
+/**
+ * Replaces a file in one step, so that no reader sees half of it. It keeps its mode unless given one.
+ * A file that cannot be replaced, or not without breaking a link, is written in place.
+ */
 export function writeFileAtomic(path: string, text: string, options: { mode?: number } = {}): void {
+  const old = statSync(path, { throwIfNoEntry: false });
   // Renaming onto a symlink would replace the link, not the file the user keeps behind it.
-  const file = existsSync(path) ? realpathSync(path) : path;
-  const mode = options.mode ?? statSync(file, { throwIfNoEntry: false })?.mode;
+  const file = old ? realpathSync(path) : path;
+  const mode = options.mode ?? old?.mode;
   mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-  try {
-    writeFileSync(tmp, text, { encoding: "utf8", ...(mode === undefined ? {} : { mode }) });
-    replaceFile(tmp, file);
-  } catch (err) {
-    removeLeftover(tmp);
-    throw err;
-  }
-  if (mode !== undefined && process.platform !== "win32") chmodSync(file, mode);
+  if (isLinked(path, old) || !replaceWith(file, text, mode)) whileHeld(() => writeFileSync(file, text, { mode }));
 }

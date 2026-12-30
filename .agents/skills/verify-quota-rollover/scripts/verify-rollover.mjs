@@ -149,10 +149,12 @@ export const gatedFsPlugin = {
         export const chmodSync = realFs.chmodSync;
         export const closeSync = realFs.closeSync;
         export const existsSync = realFs.existsSync;
+        export const lstatSync = realFs.lstatSync;
         export const mkdirSync = realFs.mkdirSync;
         export const readdirSync = realFs.readdirSync;
         export const realpathSync = realFs.realpathSync;
         export const utimesSync = realFs.utimesSync;
+        export const writeSync = realFs.writeSync;
         export function openSync(path, flags, mode) {
           gate("openSync", path);
           return realFs.openSync(path, flags, mode);

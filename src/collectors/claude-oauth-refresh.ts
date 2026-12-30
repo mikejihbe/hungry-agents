@@ -20,8 +20,8 @@ const CLAUDE_CODE_OAUTH_SCOPE =
 const TOKEN_URL_PRIMARY = "https://platform.claude.com/v1/oauth/token";
 const TOKEN_URL_LEGACY = "https://console.anthropic.com/v1/oauth/token";
 
-/** A refresh is two requests at most, each with a timeout. A caller goes on with the old token sooner. */
-const REFRESH_LOCK = { staleMs: 60_000, waitMs: 5_000 };
+/** For what a refresh does besides its requests. */
+const REFRESH_MARGIN_MS = 40_000;
 
 interface ClaudeCredentialsBlob {
   claudeAiOauth?: {
@@ -125,8 +125,11 @@ export function persistClaudeCredentialsBlob(
 export async function ensureClaudeOAuthFresh(account: AccountSpec, opts: { force?: boolean } = {}): Promise<void> {
   const configDir = resolveClaudeConfigDir(account);
   mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const timeoutMs = account.collector_options.timeout_ms ?? 10_000;
+  // A refresh is two requests at most. A caller goes on with the old token sooner.
+  const times = { staleMs: 2 * timeoutMs + REFRESH_MARGIN_MS, waitMs: 5_000 };
   // Two processes spending one refresh token would get the sign-in revoked.
-  await underSlowLock(join(configDir, ".credentials.refresh.lock"), REFRESH_LOCK, async () => {
+  await underSlowLock(join(configDir, ".credentials.refresh.lock"), times, async () => {
     // Read under the lock: another process may have just refreshed it.
     const stored = readClaudeCredentialStore(configDir);
     if (!stored?.refreshable || (!opts.force && !oauthNeedsRefresh(stored.expiresAtMs))) return;
@@ -134,7 +137,7 @@ export async function ensureClaudeOAuthFresh(account: AccountSpec, opts: { force
     const blob = JSON.parse(stored.text) as ClaudeCredentialsBlob;
     const refreshToken = blob.claudeAiOauth?.refreshToken;
     if (!refreshToken) return;
-    const fresh = await requestNewToken(refreshToken, account.collector_options.timeout_ms ?? 10000);
+    const fresh = await requestNewToken(refreshToken, timeoutMs);
     persistClaudeCredentialsBlob(configDir, mergeRefreshIntoBlob(blob, fresh), stored.store);
   });
 }

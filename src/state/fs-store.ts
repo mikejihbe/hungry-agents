@@ -20,6 +20,8 @@ import type {
 } from "../types.js";
 
 const LEASE_RETENTION_MS = 7 * 24 * 3600 * 1000;
+/** How long one listing tries again, whatever number of leases is refused: a hook makes several. */
+const LISTING_RETRY_MS = 250;
 
 export function isProcessAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) {
@@ -38,9 +40,9 @@ export function atomicWriteJson(targetPath: string, data: unknown): void {
 }
 
 /** Null when the file is missing or corrupt. One that cannot be read throws, since it may hold a lot. */
-export function readStored<T>(filePath: string): T | null {
+export function readStored<T>(filePath: string, retryUntil?: number): T | null {
   try {
-    return JSON.parse(whileHeld(() => readFileSync(filePath, "utf8"))) as T;
+    return JSON.parse(whileHeld(() => readFileSync(filePath, "utf8"), retryUntil)) as T;
   } catch (err) {
     if (err instanceof SyntaxError || (err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;
@@ -367,11 +369,12 @@ export class FsStateStore {
 
   listAllLeases(): LeaseRecord[] {
     if (!existsSync(this.paths.leasesDir)) return [];
+    const retryUntil = Date.now() + LISTING_RETRY_MS;
     return readdirSync(this.paths.leasesDir)
       .filter((entry) => entry.endsWith(".json"))
       .flatMap((entry) => {
         try {
-          return readStored<LeaseRecord>(join(this.paths.leasesDir, entry)) ?? [];
+          return readStored<LeaseRecord>(join(this.paths.leasesDir, entry), retryUntil) ?? [];
         } catch {
           // One lease nobody can read must not hide the others.
           return [];

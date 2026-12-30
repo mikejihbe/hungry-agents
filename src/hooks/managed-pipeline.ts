@@ -118,7 +118,8 @@ function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
   const { pending_notice, notified_state } = store.getLease(leaseId) ?? {};
   const quotaNotice = repeats && notified_state === verdict.leaseState ? undefined : verdict.systemNotice;
   const opening = opens ? [buildHungryAgentsSessionPreamble(leaseId, config, store), importContextHookNotice()] : [];
-  const mail = drainAgentsForHook({ leaseId, event, store, paths });
   markTold(store, leaseId, pending_notice, repeats && quotaNotice ? verdict.leaseState : undefined);
+  // Last, since it marks the mail as read: a hook killed while it waits for the lease would lose it.
+  const mail = drainAgentsForHook({ leaseId, event, store, paths });
   return { ...verdict, systemNotice: joinNotes(...opening, quotaNotice, pending_notice, mail) };
 }

@@ -1,22 +1,38 @@
-import { closeSync, mkdirSync, openSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, mkdirSync, openSync, readFileSync, statSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { pause, removeLeftover, whileHeld } from "../files.js";
+import { pause, removeFile, whileHeld } from "../files.js";
 
 /** A lock is held for one read and one rename, so one this old was left by a process that died. */
 const LOCK_STALE_MS = 3_000;
 /** Long enough to outlast a dead process's lock, and short enough for a hook to answer before it is killed. */
 const LOCK_WAIT_MS = 3_500;
 
-/** False when another process holds the lock. */
-function take(lock: string): boolean {
+/** What the lock says while we hold it, or null when another process does. */
+function take(lock: string): string | null {
   try {
     // Windows also refuses while the last holder's file is still being deleted.
-    whileHeld(() => closeSync(openSync(lock, "wx")));
-    return true;
+    const file = whileHeld(() => openSync(lock, "wx"));
+    const token = randomUUID();
+    try {
+      writeSync(file, token);
+    } finally {
+      closeSync(file);
+    }
+    return token;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    return false;
+    return null;
+  }
+}
+
+/** Gives the lock back, unless we held it for so long that another process has it now. */
+function release(lock: string, token: string): void {
+  try {
+    if (whileHeld(() => readFileSync(lock, "utf8")) === token) removeFile(lock);
+  } catch {
+    // The next process that wants it clears it. That must not hide how the work itself ended.
   }
 }
 
@@ -30,7 +46,7 @@ function clearStale(lock: string, staleMs: number): void {
   if (!isStale(lock, staleMs)) return;
   // One waiter at a time, looking again, so none removes the lock another has just taken.
   underLock(lock, () => {
-    if (isStale(lock, staleMs)) removeLeftover(lock);
+    if (isStale(lock, staleMs)) removeFile(lock);
   });
 }
 
@@ -42,14 +58,15 @@ function stopAfter(deadline: number, lock: string): void {
 export function underLock<T>(path: string, action: () => T): T {
   const lock = `${path}.lock`;
   mkdirSync(dirname(lock), { recursive: true });
-  for (const deadline = Date.now() + LOCK_WAIT_MS; !take(lock); pause()) {
+  let token: string | null;
+  for (const deadline = Date.now() + LOCK_WAIT_MS; !(token = take(lock)); pause()) {
     stopAfter(deadline, lock);
     clearStale(lock, LOCK_STALE_MS);
   }
   try {
     return action();
   } finally {
-    removeLeftover(lock);
+    release(lock, token);
   }
 }
 
@@ -59,13 +76,14 @@ export async function underSlowLock<T>(
   { staleMs, waitMs }: { staleMs: number; waitMs: number },
   action: () => Promise<T>,
 ): Promise<T> {
-  for (const deadline = Date.now() + waitMs; !take(lock); await delay(100)) {
+  let token: string | null;
+  for (const deadline = Date.now() + waitMs; !(token = take(lock)); await delay(100)) {
     stopAfter(deadline, lock);
     clearStale(lock, staleMs);
   }
   try {
     return await action();
   } finally {
-    removeLeftover(lock);
+    release(lock, token);
   }
 }

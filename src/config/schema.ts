@@ -1,4 +1,4 @@
-import { writeFileAtomic } from "../files.js";
+import { whileHeld, writeFileAtomic } from "../files.js";
 import { underLock } from "../state/file-lock.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -360,7 +360,7 @@ export function loadConfigFromTomlString(
 
 export function loadConfig(paths: HungryPaths = resolveHungryPaths()): HungryConfig {
   if (!existsSync(paths.configFile)) return createEmptyConfig();
-  return loadConfigFromTomlString(readFileSync(paths.configFile, "utf8"), paths);
+  return loadConfigFromTomlString(whileHeld(() => readFileSync(paths.configFile, "utf8")), paths);
 }
 
 /** TOML has no undefined, so drop those keys. NaN stays, for validation to refuse. */
