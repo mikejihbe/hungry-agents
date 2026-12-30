@@ -103,6 +103,8 @@ export const ACCOUNT_COMMANDS: Record<string, Command> = {
     notes: [
       "Keys:",
       ...Object.keys(POLICY).map((key) => `  ${key}`),
+      "probe-interval: seconds between quota refreshes while a session works (default 600).",
+      "      Once a window is above 75% used, 180 at most.",
       "permissions bypass (default): harnesses run tools without asking.",
       "permissions prompt: each harness keeps its own checks. To set one account,",
       '      add permission_mode = "prompt" to its entry in config.toml.',

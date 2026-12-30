@@ -31,7 +31,7 @@ const DEFAULT_CONFIG_VALUES: DefaultsConfig = {
   rollover_watermark: 0.90,
   hard_abort_watermark: 0.93,
   wrap_up_grace_calls: 4,
-  probe_interval_sec: 180,
+  probe_interval_sec: 600,
   max_probe_staleness_sec: 600,
   cache_ttl_sec: 300,
   max_cache_stickiness_bonus: 0.25,
@@ -149,7 +149,7 @@ function parseDefaults(t: Table): DefaultsConfig {
       `Watermarks must satisfy warn_watermark (${warn}) < rollover_watermark (${rollover}) <= hard_abort_watermark (${hardAbort})`,
     );
   }
-  const probeInterval = t.number("probe_interval_sec", d.probe_interval_sec, (n) => n >= 10, "must be >= 10");
+  const maxStaleness = t.number("max_probe_staleness_sec", d.max_probe_staleness_sec, (n) => n >= 10, "must be >= 10");
   return {
     default_tier: t.choice("default_tier", CAPABILITY_TIERS, d.default_tier),
     warn_watermark: warn,
@@ -161,13 +161,13 @@ function parseDefaults(t: Table): DefaultsConfig {
       (n) => Number.isInteger(n) && n >= 0 && n <= 20,
       "must be an integer in [0, 20]",
     ),
-    probe_interval_sec: probeInterval,
-    max_probe_staleness_sec: t.number(
-      "max_probe_staleness_sec",
-      d.max_probe_staleness_sec,
-      (n) => n >= probeInterval,
-      `must be >= probe_interval_sec (${probeInterval})`,
+    probe_interval_sec: t.number(
+      "probe_interval_sec",
+      Math.min(d.probe_interval_sec, maxStaleness),
+      (n) => n >= 10 && n <= maxStaleness,
+      `must be from 10 to max_probe_staleness_sec (${maxStaleness})`,
     ),
+    max_probe_staleness_sec: maxStaleness,
     cache_ttl_sec: t.number("cache_ttl_sec", d.cache_ttl_sec, (n) => n >= 0, "must be >= 0"),
     max_cache_stickiness_bonus: t.fraction("max_cache_stickiness_bonus", d.max_cache_stickiness_bonus, {
       allowZero: true,
@@ -339,11 +339,19 @@ export function createEmptyConfig(): HungryConfig {
   };
 }
 
+/** Without a mark, the file was saved with the defaults from before that change. */
+const DEFAULTS_MARKS = { model_patterns: true, ten_minute_probes: true };
+
+type SavedConfig = { [mark in keyof typeof DEFAULTS_MARKS]?: unknown } & { defaults?: { probe_interval_sec?: unknown } };
+
+/** The default that every save once copied into config.toml. */
+const OLD_PROBE_INTERVAL_SEC = 180;
+
 export function loadConfigFromTomlString(
   tomlText: string,
   paths: HungryPaths = resolveHungryPaths(),
 ): HungryConfig {
-  let parsed: unknown;
+  let parsed: SavedConfig;
   try {
     parsed = parseToml(tomlText);
   } catch (err) {
@@ -351,9 +359,12 @@ export function loadConfigFromTomlString(
       `Invalid TOML syntax: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+  const { defaults } = parsed;
+  if (parsed.ten_minute_probes !== true && defaults?.probe_interval_sec === OLD_PROBE_INTERVAL_SEC) {
+    delete defaults.probe_interval_sec;
+  }
   const config = validateConfigObject(parsed, paths);
-  // Without the mark, the file was saved when defaults still named one version.
-  if ((parsed as { model_patterns?: unknown }).model_patterns !== true) replaceOldDefaultModels(config.accounts);
+  if (parsed.model_patterns !== true) replaceOldDefaultModels(config.accounts);
   return config;
 }
 
@@ -375,7 +386,7 @@ export function saveConfig(
   const validated = validateConfigObject(withoutUndefined(config), paths);
   const header =
     "# hungry-agents configuration (managed via CLI: `hungry-agents login`, `hungry-agents config`, `hungry-agents account`)";
-  writeFileAtomic(paths.configFile, `${header}\n${stringifyToml({ model_patterns: true, ...withoutUndefined(validated) })}\n`);
+  writeFileAtomic(paths.configFile, `${header}\n${stringifyToml({ ...DEFAULTS_MARKS, ...withoutUndefined(validated) })}\n`);
 }
 
 export function writeEmptyConfigIfMissing(

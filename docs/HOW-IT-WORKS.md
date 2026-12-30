@@ -19,7 +19,7 @@ Readings older than 10 minutes are refreshed first. A `--no-overage` account is 
 
 ## Roll over
 
-Hooks estimate usage on every tool call, between live readings.
+Hooks estimate usage on every tool call, between live readings. A working session gets a new reading in the background every 10 minutes (`probe-interval`), or every 3 once any window of its account is above 75% used, counting the estimate.
 
 | Used | State | What the agent can do |
 | :--- | :--- | :--- |
