@@ -3,11 +3,11 @@ name: verify-quota-rollover
 description: >-
   Formally verify Hungry Agents quota rollover, file-lock mutual exclusion, and paid-overflow
   accounting (CeilingGate, RolloverContinuity, StateNoticeDelivery, LockMutualExclusion,
-  PaidOverageAccounting). Use when editing src/scheduler/rollover-*, src/scheduler/engine.ts,
+  PaidOverageAccounting), and how sessions exit, close and resume (verify-exit.mjs). Use when editing src/scheduler/rollover-*, src/scheduler/engine.ts,
   src/hooks/managed-pipeline.ts, src/hooks/adapters.ts, src/hooks/opencode-plugin.ts,
   src/handoff/fallback.ts, src/session/rotation.ts, src/launch/session-entry.ts, src/orchestration/close.ts,
   src/files.ts, src/state/file-lock.ts, src/state/fs-store.ts, or src/overage/*, or when debugging dropped
-  handoffs, premature session exits, lock races, lost quota/lease writes, or overage spend leaks.
+  handoffs, premature session exits, sessions that never exit or run twice, lock races, lost quota/lease writes, or overage spend leaks.
 ---
 
 # Verify Quota Rollover, File Locks & Paid Accounting
@@ -98,6 +98,29 @@ All five pass at the sync commit.
 5. **`PaidOverageAccounting`**
    - **Property:** Every completed transcript message while an account with `max_overage_usd` is in overage-spend state is billed once and never dropped—across multi-message turns and concurrent sessions on the same account—and once attributed spend reaches `max_overage_usd`, `selectAccount` stops routing paid fallback and `evaluateHookEvent` transitions the lease to `ROLLING_OVER`.
    - **Harm:** Skipped non-final transcript messages or unlocked concurrent `recordOverageTurnUsd` writes permanently drop paid API spend from `overage/<account>.json`, letting unattended sessions spend money past `--max-overage`.
+
+## Session exit, close and resume
+
+```bash
+node --disable-warning=ExperimentalWarning .agents/skills/verify-quota-rollover/scripts/verify-exit.mjs
+```
+
+It takes `--rule <name>` and `--json`, uses the same exit codes, and runs in under a minute. Run it after changing `src/orchestration/close.ts`, `src/launch/session-entry.ts`, `src/session/rotation.ts`, or `reapDeadLeases` and `updateLease` in `src/state/fs-store.ts`.
+
+| Rule | Property |
+| --- | --- |
+| `FinishedSessionExits` | A child that has reported, and a root that ended its turn with no handoff and no request to move, are never moved or left waiting for quota. Closing a finished child ends it. |
+| `CloseReportsStop` | `close` reports `stopped: true` exactly when neither `session.mjs` nor its harness is still running. |
+| `CloseSparesOthers` | `close` never signals a process that was later given the session's pid. |
+| `OneProcessPerSession` | A resume is refused while any process of that session is still running. |
+
+**All four fail at the sync commit**, each with findings confirmed on real code (issue #87). They are open bugs, so a red run is expected until they are fixed. Each finding names the faults it needs, in brackets: compare those with the last run to see what a change added or fixed.
+
+`FinishedSessionExits` and `RolloverContinuity` cannot both hold for a root today. A root that finished and one that ran out of quota before writing a handoff leave the same lease, so `hasMoreToDo` has nothing to tell them apart by. Once there is a "done" signal, have the finished root in `checkExitDecisions` and `fakeHarness` give it.
+
+- **Bounds:** event sequences to depth 5, with up to 3 processes per session; one lease and two workers with up to 2 preemptions, for resume against resume, `reapDeadLeases` and `closeChild`; every harness, mode, role and lease state for the exit decision.
+- **Modelled, not run:** in the lifecycle search, the process table, `ps`, signals and the host name; `session.mjs` itself, taken to pass on one SIGTERM and exit with its harness. Replays use the real ones, except that a reused pid and an old host name are written into the lease. Replays need a POSIX system.
+- **Not covered:** a pid reused between the check and the signal inside `closeOne`, children started while a forced close is under way, hooks that write a lease after it is closed, Rex windows, and Windows.
 
 ## Scope, bounds, and exclusions
 
