@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadConfigFromTomlString } from "../src/config/schema.js";
+import { loadConfig, loadConfigFromTomlString } from "../src/config/schema.js";
 import { sandbox } from "./helpers.js";
 
 /** One account; `more` goes inside it, and `after` follows it. */
@@ -25,6 +25,7 @@ test("a bad config is refused, saying what is wrong", () => {
     ["[defaults]\nrollover_watermark = 1.5", /rollover_watermark/],
     ["[defaults]\nwrap_up_grace_calls = 2.5", /integer in \[0, 20\]/],
     ["[defaults]\nprobe_interval_sec = nan", /probe_interval_sec/],
+    ["[defaults]\nprobe_interval_sec = 900", /max_probe_staleness_sec \(600\)/],
     ['[defaults]\ndefault_tier = "huge"', /must be one of/],
     [account() + account(), /Duplicate account id/],
     [account("", `${WINDOW}\n${WINDOW}`), /Duplicate window id/],
@@ -41,6 +42,22 @@ test("old and shorthand settings are understood", () => {
   const [parsed] = loadConfigFromTomlString(toml).accounts;
   assert.equal(parsed?.included_only, true);
   assert.equal(parsed?.env["TOKEN_FILE"], join(homedir(), "token"));
+});
+
+test("the old refresh interval moves to today's once, and any other choice stays", () => {
+  for (const [toml, seconds] of [
+    ["", 600],
+    ["probe_interval_sec = 180", 600],
+    ["probe_interval_sec = 240", 240],
+    ["probe_interval_sec = 180\nmax_probe_staleness_sec = 300", 300],
+    ["max_probe_staleness_sec = 300", 300],
+  ] as const) {
+    assert.equal(loadConfigFromTomlString(`[defaults]\n${toml}`).defaults.probe_interval_sec, seconds, toml);
+  }
+  const s = sandbox();
+  s.save();
+  assert.equal(s.cli("config", "set", "probe-interval", "180").status, 0);
+  assert.equal(loadConfig(s.paths).defaults.probe_interval_sec, 180);
 });
 
 test("a mistyped command changes nothing and says so", () => {

@@ -78,6 +78,17 @@ export async function ensureFreshProbesForRouting(
   return outcome;
 }
 
+/** A working session whose account has a window above this is refreshed at least this often. */
+const NEAR_LIMIT_UTILIZATION = 0.75;
+const NEAR_LIMIT_PROBE_INTERVAL_SEC = 180;
+
+/** How old a working session's reading may get, by its use with the estimate since that reading. */
+function sessionProbeIntervalSec(account: AccountSpec, defaults: DefaultsConfig, store: FsStateStore, nowMs: number) {
+  const { windows } = evaluateAccountQuota(account, defaults, new StoreEvaluationContext(store), nowMs);
+  const nearLimit = windows.some((w) => w.effective_utilization > NEAR_LIMIT_UTILIZATION);
+  return nearLimit ? Math.min(NEAR_LIMIT_PROBE_INTERVAL_SEC, defaults.probe_interval_sec) : defaults.probe_interval_sec;
+}
+
 /**
  * Refreshes a session's quota without blocking the hook that noticed it was stale:
  * starts a detached `probe`, so a later hook reads the new numbers.
@@ -95,7 +106,8 @@ export function probeInBackgroundIfStale(
   if (!account) return false;
   const { defaults } = config;
   if (probeAttemptedWithin(paths, account.id, 60, nowMs)) return false;
-  if (!accountNeedsRoutingProbeRefresh(account, defaults, store, nowMs, defaults.probe_interval_sec)) return false;
+  const maxAgeSec = sessionProbeIntervalSec(account, defaults, store, nowMs);
+  if (!accountNeedsRoutingProbeRefresh(account, defaults, store, nowMs, maxAgeSec)) return false;
   writeFileSync(probeStampPath(paths, account.id), String(nowMs), "utf8");
   spawn(process.execPath, [cliMjs, "probe", account.id], {
     detached: true,
