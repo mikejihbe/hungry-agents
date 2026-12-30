@@ -6,7 +6,7 @@ import type {
     WindowEvaluation,
 } from "../types.js";
 
-/** How soon to look again when nothing says when an account will be usable. */
+/** Longest between looks: an account can free up before anything said it would. */
 const RETRY_MS = 5 * 60_000;
 /** Providers reset a little after the time they report. */
 const RESET_PADDING_MS = 30_000;
@@ -25,8 +25,10 @@ function windowRecovery(
   config: HungryConfig,
   accountId: string,
   nowMs: number,
+  waiting: boolean,
 ): { atMs: number; expected: boolean } | null {
-  if (w.probe_status === "auth_err") return null;
+  // A refused sign-in can pass, so it ends no wait that has already started.
+  if (w.probe_status === "auth_err" && !waiting) return null;
   const spec = config.accounts
     .find((a) => a.id === accountId)
     ?.windows.find((s) => s.id === w.window_id);
@@ -62,6 +64,7 @@ function accountRecovery(
   c: CandidateEvaluation,
   config: HungryConfig,
   nowMs: number,
+  waiting: boolean,
 ): Recovery | null {
   if (c.disqualify_reason?.startsWith("active leases") || c.windows.length === 0) {
     // Scope rules never lift by waiting; a busy or unreachable account may.
@@ -75,7 +78,7 @@ function accountRecovery(
   let latest: Recovery | null = null;
   for (const w of c.windows) {
     if (w.eligible) continue;
-    const at = windowRecovery(w, config, c.account_id, nowMs);
+    const at = windowRecovery(w, config, c.account_id, nowMs, waiting);
     if (!at) return null;
     if (!latest || at.atMs > latest.atMs) {
       latest = { ...at, accountId: c.account_id };
@@ -93,11 +96,12 @@ function nextRecovery(
   config: HungryConfig,
   nowMs: number,
   heldUntil: Map<string, number> = new Map(),
+  waiting: boolean,
 ): Recovery | null {
   let best: Recovery | null = null;
   for (const c of routing.candidates) {
     const held = heldUntil.get(c.account_id) ?? 0;
-    let at = c.eligible ? null : accountRecovery(c, config, nowMs);
+    let at = c.eligible ? null : accountRecovery(c, config, nowMs, waiting);
     if (held > nowMs && (c.eligible || (at && at.atMs < held))) {
       at = { atMs: held, accountId: c.account_id, expected: false };
     }
@@ -129,10 +133,10 @@ function formatClock(atMs: number, nowMs: number, timeZone?: string): string {
 }
 
 function waitMessage(recovery: Recovery, nowMs: number): string {
-  const when = `checking again in ${formatDuration(recovery.atMs - nowMs)} at ${formatClock(recovery.atMs, nowMs)}`;
+  const when = `in ${formatDuration(recovery.atMs - nowMs)} at ${formatClock(recovery.atMs, nowMs)}`;
   return recovery.expected
-    ? `no quota available, ${when} when ${recovery.accountId} regains quota`
-    : `no quota available, ${when} to see whether ${recovery.accountId} is usable`;
+    ? `no quota available, ${recovery.accountId} regains quota ${when}; checking every ${formatDuration(RETRY_MS)} until then`
+    : `no quota available, checking again ${when} to see whether ${recovery.accountId} is usable`;
 }
 
 export function describeCandidates(routing: RoutingResult): string {
@@ -151,9 +155,40 @@ export interface WaitForAccountParams {
   heldUntil?: Map<string, number>;
   log: (line: string) => void;
   /** Called once, before the first sleep. */
-  onWait?: (recovery: Recovery) => void;
+  onWait?: (message: string) => void;
   now?: () => number;
   sleep?: (ms: number) => Promise<unknown>;
+}
+
+/**
+ * Logs why the wait began, then only news, so that a long wait is not repeated at
+ * every look. Returns what this message was about.
+ */
+function report(
+  params: WaitForAccountParams,
+  routing: RoutingResult,
+  recovery: Recovery,
+  nowMs: number,
+  before: string | undefined,
+): string {
+  const message = waitMessage(recovery, nowMs);
+  if (before === undefined) {
+    params.log(`no account can take this now:${describeCandidates(routing)}`);
+    params.onWait?.(message);
+  }
+  const about = recovery.expected ? `${recovery.accountId} ${recovery.atMs}` : recovery.accountId;
+  if (about !== before) params.log(message);
+  return about;
+}
+
+async function sleepUntil(
+  untilMs: number,
+  now: () => number,
+  sleep: (ms: number) => Promise<unknown>,
+): Promise<void> {
+  for (let left = untilMs - now(); left > 0; left = untilMs - now()) {
+    await sleep(Math.min(SLICE_MS, left));
+  }
 }
 
 /** Routes until an account can take the work; null if none ever will by waiting. */
@@ -162,25 +197,20 @@ export async function waitForAccount(
 ): Promise<{ candidate: CandidateEvaluation | null; routing: RoutingResult }> {
   const now = params.now ?? Date.now;
   const sleep = params.sleep ?? delay;
-  let waited = false;
+  /** What the last message was about; unset until the wait starts. */
+  let said: string | undefined;
   for (;;) {
     const routing = await params.route();
+    const at = now();
     const eligible = routing.candidates.filter(
-      (c) => c.eligible && (params.heldUntil?.get(c.account_id) ?? 0) <= now(),
+      (c) => c.eligible && (params.heldUntil?.get(c.account_id) ?? 0) <= at,
     );
     const candidate = params.pick(eligible) ?? eligible[0];
     if (candidate) return { candidate, routing };
 
-    const recovery = nextRecovery(routing, params.config, now(), params.heldUntil);
+    const recovery = nextRecovery(routing, params.config, at, params.heldUntil, said !== undefined);
     if (!recovery) return { candidate: null, routing };
-    if (!waited) {
-      params.log(`no account can take this now:${describeCandidates(routing)}`);
-      params.onWait?.(recovery);
-      waited = true;
-    }
-    params.log(waitMessage(recovery, now()));
-    while (now() < recovery.atMs) {
-      await sleep(Math.min(SLICE_MS, recovery.atMs - now()));
-    }
+    said = report(params, routing, recovery, at, said);
+    await sleepUntil(Math.min(recovery.atMs, at + RETRY_MS), now, sleep);
   }
 }

@@ -6,6 +6,7 @@ import { runDispatch } from "../src/cli/dispatch.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import { waitForAccount } from "../src/scheduler/recovery.js";
 import { droppedFlags, readSessionTask, rotatedArgs, withDroppedFlags } from "../src/session/rotation.js";
+import type { RoutingResult } from "../src/types.js";
 import { HOUR, sandbox } from "./helpers.js";
 
 function workspace() {
@@ -156,7 +157,21 @@ execFileSync(process.execPath, [${JSON.stringify(resolve("dist/cli.mjs"))}, "han
       },
     });
     assert.equal(candidate?.account_id, "agy:default");
-    assert.match(lines.join("\n"), /checking again in 2h0\dm at .* when agy:default regains quota/);
+    assert.match(lines.join("\n"), /agy:default regains quota in 2h0\dm at /);
+  });
+
+  it("does not start a wait that only a refused sign-in could end", async () => {
+    const t = workspace();
+    const window = { window_id: "5h", eligible: false, probe_status: "auth_err" };
+    const routing = { candidates: [{ account_id: "agy:default", eligible: false, windows: [window] }] };
+    const { candidate } = await waitForAccount({
+      config: t.config,
+      route: async () => routing as unknown as RoutingResult,
+      pick: () => undefined,
+      log: () => {},
+      sleep: async () => assert.fail("slept"),
+    });
+    assert.equal(candidate, null);
   });
 });
 

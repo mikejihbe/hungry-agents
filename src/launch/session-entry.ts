@@ -196,7 +196,9 @@ async function moveSession({ config, store, tier, task, lease, graceCalls }: Mov
   const left = leaveAccount(store, leaseId) ?? lease;
   log(`Handing off from "${left.account_id}"; moving this session to another account.`);
 
-  const route = () => routeWorkForTier(config, store, paths, { tier, emitScope: false });
+  // Read again at each look: an account may be added or changed during a wait.
+  const route = () =>
+    routeWorkForTier(Object.assign(config, loadConfig(paths)), store, paths, { tier, emitScope: false });
   const waitForQuota = () =>
     waitForAccount({
       config,
@@ -204,12 +206,7 @@ async function moveSession({ config, store, tier, task, lease, graceCalls }: Mov
       pick: (eligible) => eligible.find((c) => c.cli === left.cli),
       heldUntil: heldAccounts(left),
       log,
-      onWait: (recovery) =>
-        notifyParent(
-          paths,
-          leaseId,
-          `Out of quota and waiting; next check at ${new Date(recovery.atMs).toISOString()}. Not finished and not hung.`,
-        ),
+      onWait: (message) => notifyParent(paths, leaseId, `Waiting, not finished and not hung: ${message}.`),
     });
   const candidate =
     lease.move_requested === true && !spent

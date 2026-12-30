@@ -130,7 +130,8 @@ export async function runDispatch(
   const { candidate, routing } = await waitForAccount({
     config,
     route: () => {
-      const routed = routeWorkForTier(config, store, paths, { tier, cli: opts.cli, emitScope });
+      // Read again at each look: an account may be added or changed during a wait.
+      const routed = routeWorkForTier(Object.assign(config, loadConfig(paths)), store, paths, { tier, cli: opts.cli, emitScope });
       emitScope = false;
       return routed;
     },

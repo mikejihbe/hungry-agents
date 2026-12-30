@@ -107,11 +107,11 @@ describe("resume-session routing", () => {
     let said = "";
     for await (const chunk of waiting.stderr) {
       said += chunk;
-      if (/checking again.*\n/.test(said)) waiting.kill();
+      if (/regains quota.*\n/.test(said)) waiting.kill();
     }
     assert.match(said, /agy:default: window/);
     assert.match(said, /claude:default: window/);
-    assert.match(said, /no quota available, checking again in 1h0\dm at .*[AP]M \S+ when \S+ regains quota/);
+    assert.match(said, /no quota available, \S+ regains quota in 1h0\dm at .*[AP]M \S+; checking every 5m/);
     assert.deepEqual(t.launches(), []);
   });
 });

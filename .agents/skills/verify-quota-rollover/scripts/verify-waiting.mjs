@@ -227,11 +227,14 @@ function hasPaidBudget(account, atMs) {
   return spent < budget.cap && Object.keys(windows).some((id) => truthOf(account, id, atMs).used >= 1);
 }
 
+/** Whether the config names the account yet. */
+const isAdded = ({ addedAt }, atMs) => (atMs - T0) / MIN >= (addedAt ?? 0);
+
 /** Whether someone looking right now could start on the account, holds aside. */
 function answersNow(account, atMs) {
   const minute = (atMs - T0) / MIN;
   const { outage, throttled, signedOut, busyUntil } = account;
-  return !during(outage, minute) && !during(throttled, minute) && !during(signedOut, minute) && minute >= busyUntil;
+  return isAdded(account, atMs) && !during(outage, minute) && !during(throttled, minute) && !during(signedOut, minute) && minute >= busyUntil;
 }
 
 const heldUntilMs = ({ leftAgo }) => (leftAgo === null ? 0 : T0 - leftAgo * MIN + HOLD_MS);
@@ -353,11 +356,18 @@ function install(api, world, worldId, dir, providerUrl) {
     return account.busyUntil > 0 ? lease(id).lease_id : null;
   });
   api.saveConfig(config, paths);
-  return { dirs, paths, store, config, lease, busyLeases };
+  const fullConfig = readFileSync(paths.configFile, "utf8");
+  // `hungry-agents login` for a new account adds it to the config, partway through the wait.
+  const additions = world.accounts.flatMap(({ addedAt }) =>
+    addedAt === null ? [] : [{ atMs: T0 + addedAt * MIN, kind: "add", file: paths.configFile, text: fullConfig }],
+  );
+  config.accounts = config.accounts.filter((_, i) => world.accounts[i].addedAt === null);
+  api.saveConfig(config, paths);
+  return { dirs, paths, store, config, lease, busyLeases, additions };
 }
 
 /** Things other people and sessions do while this one waits. */
-function eventsOf(world, busyLeases) {
+function eventsOf(world, { busyLeases, additions }) {
   return world.accounts
     .flatMap((account, index) => [
       ...(busyLeases[index] ? [{ atMs: T0 + account.busyUntil * MIN, kind: "exit", lease: busyLeases[index] }] : []),
@@ -366,10 +376,12 @@ function eventsOf(world, busyLeases) {
         ? [{ atMs: T0 + (account.signedOut.from + account.signedOut.length) * MIN, kind: "login", id: nameOf(index) }]
         : []),
     ])
+    .concat(additions)
     .sort((a, b) => a.atMs - b.atMs);
 }
 
 function applyEvent(store, event) {
+  if (event.kind === "add") return void writeFileSync(event.file, event.text);
   if (event.kind === "login") return void store.forgetAuthFailure(event.id);
   store.updateLease(event.lease, (l) => Object.assign(l, { state: "EXITED", ended_at_ms: event.atMs }));
 }
@@ -403,7 +415,7 @@ function wakeWatch(world) {
   const since = world.accounts.map(() => null);
   return (cooldownEnds) => {
     // After a 429 we must not ask until the cooldown ends, so nobody could know any sooner.
-    const usable = usableNow(world, fakeNow).filter((i) => cooldownEnds[i] <= fakeNow);
+    const usable = usableNow(world, fakeNow).filter((i) => (cooldownEnds[i] ?? 0) <= fakeNow);
     since.forEach((at, i) => (since[i] = usable.includes(i) ? (at ?? fakeNow) : null));
     const overdue = since.findIndex((at) => at !== null && fakeNow - at > BOUND_MS);
     return overdue === -1 ? null : { index: overdue, sinceMs: since[overdue] };
@@ -432,7 +444,7 @@ function checkLooks(world, looks, asked) {
 /** Whether some account comes back with nobody signing in or changing anything. */
 function comesBackAlone(world, fromMs) {
   for (let at = fromMs; at <= T0 + HORIZON_MS; at += 5 * MIN) {
-    const back = usableNow(world, at).find((i) => !world.accounts[i].signedOut?.byLogin);
+    const back = usableNow(world, at).find((i) => !world.accounts[i].signedOut?.byLogin && world.accounts[i].addedAt === null);
     if (back !== undefined) return { index: back, atMs: at };
   }
   return null;
@@ -459,7 +471,7 @@ async function runWait(ctx, world, checked) {
       fakeNow += ANSWER_MS;
     },
   });
-  const events = eventsOf(world, site.busyLeases);
+  const events = eventsOf(world, site);
   const overdue = wakeWatch(world);
   const looks = [];
   const reap = store.reapDeadLeases.bind(store);
@@ -579,6 +591,7 @@ const quiet = {
   busyUntil: fc.constant(0),
   budget: fc.constant(null),
   leftAgo: fc.constant(null),
+  addedAt: fc.constant(null),
 };
 const windows = (short, long) =>
   fc.record({
@@ -661,6 +674,13 @@ const FAMILIES = {
           signedOut: span(fc.constant(0), int(1, 600)).map((s) => ({ ...s, byLogin: true })),
         }),
       ),
+    ),
+  },
+  "account-added": {
+    about: "someone adds an account while another is waited for",
+    worlds: world(
+      account({ windows: spentWeek() }),
+      fc.tuple(account({ windows: windows(int(0, 50), int(0, 10)), readAgo: fc.constant(null), addedAt: int(1, 600) })),
     ),
   },
   "sign-in-refused-briefly": {
@@ -798,6 +818,10 @@ timers.setTimeout = async (ms, ...rest) => {
   ahead += ms;
   while (plan.events[0]?.atMs <= Date.now()) {
     const event = plan.events.shift();
+    if (event.kind === "add") {
+      write(event.file, event.text);
+      continue;
+    }
     const { FsStateStore } = await import(plan.apiUrl);
     const store = new FsStateStore(plan.paths);
     if (event.kind === "login") store.forgetAuthFailure(event.id);
@@ -826,14 +850,15 @@ async function replay(ctx, { family, world: w, detail }) {
   if (w.mode !== "move") w = { ...w, mode: "move" };
   const dir = join(ctx.scratch, `replay-${family}`);
   const worldId = `r${family.replaceAll("-", "")}`;
-  const { dirs, paths, store, busyLeases } = install(ctx.api, w, worldId, dir, ctx.provider.url);
+  const site = install(ctx.api, w, worldId, dir, ctx.provider.url);
+  const { dirs, paths, store } = site;
   ctx.provider.worlds.set(worldId, w);
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "claude"), fakeHarness(dir), { mode: 0o755 });
   const planFile = join(dir, "plan.json");
   const endMs = T0 + 8 * 24 * HOUR;
-  const plan = { t0: T0, endMs, apiUrl: pathToFileURL(ctx.apiFile).href, paths, events: eventsOf(w, busyLeases) };
+  const plan = { t0: T0, endMs, apiUrl: pathToFileURL(ctx.apiFile).href, paths, events: eventsOf(w, site) };
   writeFileSync(planFile, JSON.stringify(plan));
   const leaseOut = join(dir, "lease.txt");
   const child = spawn(process.execPath, [join(ctx.distDir, "session.mjs"), "--cli", "claude", "--", "-p", "task"], {
@@ -883,6 +908,7 @@ function describeWorld({ mode, accounts }) {
       a.readAgo === null ? "never read" : `read ${a.readAgo}m ago`,
       a.toolCalls && `${a.toolCalls} tool calls since`,
       a.leftAgo !== null && `left ${a.leftAgo}m ago`,
+      a.addedAt !== null && `added at ${clockText(T0 + a.addedAt * MIN)}`,
       a.busyUntil && `at max_concurrency until ${clockText(T0 + a.busyUntil * MIN)}`,
       a.resetsEarlyAt !== null && `provider clears it at ${clockText(T0 + a.resetsEarlyAt * MIN)}`,
       a.budget && `paid budget $${a.budget.spent} of $${a.budget.cap} spent, renews ${clockText(Date.parse("2027-01-01T00:00:00Z"))}`,
