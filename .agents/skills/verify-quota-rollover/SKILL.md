@@ -1,13 +1,14 @@
 ---
 name: verify-quota-rollover
 description: >-
-  Formally verify Hungry Agents quota rollover, file-lock mutual exclusion, and paid-overflow
-  accounting (CeilingGate, RolloverContinuity, StateNoticeDelivery, LockMutualExclusion,
-  PaidOverageAccounting). Use when editing src/scheduler/rollover-*, src/scheduler/engine.ts,
+  Formally verify Hungry Agents quota rollover, file-lock mutual exclusion, paid-overflow
+  accounting, and mail delivery with parent wake-up (CeilingGate, RolloverContinuity, StateNoticeDelivery, LockMutualExclusion,
+  PaidOverageAccounting, ResultDeliveredOnce, NoSleepOnUnread, ConcurrentReaders, MailBacklog). Use when editing src/scheduler/rollover-*, src/scheduler/engine.ts,
   src/hooks/managed-pipeline.ts, src/hooks/adapters.ts, src/hooks/opencode-plugin.ts,
   src/handoff/fallback.ts, src/session/rotation.ts, src/launch/session-entry.ts, src/orchestration/close.ts,
-  src/files.ts, src/state/file-lock.ts, src/state/fs-store.ts, or src/overage/*, or when debugging dropped
-  handoffs, premature session exits, lock races, lost quota/lease writes, or overage spend leaks.
+  src/files.ts, src/state/file-lock.ts, src/state/fs-store.ts, src/overage/*, src/hooks/mail-watch.ts, src/hooks/hook-entry.ts,
+  src/hooks/normalize.ts, src/orchestration/hook-drain.ts or src/orchestration/db.ts, or when debugging
+  lost or repeated child results, parents that never wake, dropped handoffs, premature session exits, lock races, lost quota/lease writes, or overage spend leaks.
 ---
 
 # Verify Quota Rollover, File Locks & Paid Accounting
@@ -22,7 +23,7 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 
 ## Coverage & sync commit
 
-- **Sync commit:** `db3e4822903252a4ef7bf3f92841a34299d17cdf`
+- **Sync commit:** `699d82806bdf5c50b07e38e653b10e051476e77d`
 
 | File | Covered functions / logic | Rule(s) |
 | --- | --- | --- |
@@ -48,7 +49,7 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 Check whether your change or recent commits touched verified code:
 
 ```bash
-git diff db3e4822903252a4ef7bf3f92841a34299d17cdf -- \
+git diff 699d82806bdf5c50b07e38e653b10e051476e77d -- \
   src/scheduler/rollover-policy.ts \
   src/scheduler/rollover-engine.ts \
   src/scheduler/engine.ts \
@@ -102,7 +103,18 @@ All five pass at the sync commit.
 ## Scope, bounds, and exclusions
 
 - **Bounds checked:** All 5 required harnesses (`claude`, `agy`, `grok`, `opencode`, `codex`); `interactive` and `headless` modes; `root` and `child` roles (`none -> current -> stale` result lifecycle); `wrap_up_grace_calls = 2`; `2` account stints; `4` quota bands (`40%`, `86%`, `91%`, `95%`), optimistic `Stop` boundary crossing (`89.6% -> 90.1%`), and one mid-stint window reset back to `40%`; `2` concurrent OS worker threads across deterministic `node:fs` syscall schedules; `300` `fast-check` runs per continuous property.
-- **Not covered by `verify-rollover.mjs`:** `waitForAccount` sleep slicing in `src/scheduler/recovery.ts`, parent-child `agents.sqlite` mail-watcher races across cross-harness rotation (`src/hooks/mail-watch.ts`), Windows `EPERM` open-handle `replaceFile` retry loops beyond POSIX `renameSync`, and whether real installed CLI binaries load our hook configs (`npm run test:smoke:matrix`).
+- **Not covered by `verify-rollover.mjs`:** `waitForAccount` sleep slicing in `src/scheduler/recovery.ts`, Windows `EPERM` open-handle `replaceFile` retry loops beyond POSIX `renameSync`, and whether real installed CLI binaries load our hook configs (`npm run test:smoke:matrix`).
+
+## Mail delivery and parent wake-up
+
+`npm run verify` also runs `scripts/verify-mail.mjs`, which takes about a minute. It plays orderings of parent, child, watcher, rotation and resume events through the real hook pipeline, watcher and mail store, on all five harnesses, and replays each counterexample through real `hook.mjs`, `cli.mjs` and `session.mjs` processes.
+
+- **`ResultDeliveredOnce`:** a result marked as read was given once to the parent's own model, which then got to act on it.
+- **`NoSleepOnUnread`:** a parent never goes idle with an unread result that nothing will wake it for.
+- **`ConcurrentReaders`:** two hooks or watchers, stepped across every SQL statement and claim-file call, never both deliver a result, and leave one watcher running.
+- **`MailBacklog`:** whatever notes are waiting, each result and question still gets through once.
+
+Iterate with `--rule <Rule>` or `--harness <harness>`, and play one ordering with `--steps result,stop,result --harness agy`. `World` models only the harness around our code. It assumes that agy and grok run `agents wait` when told to, and start it again after each report it brings. When `holdTurnOpen` or the name of the claim file changes, update its copy in the script.
 
 ## Judging a failure: real bug vs. modeling error
 
