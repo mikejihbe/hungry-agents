@@ -134,3 +134,40 @@ setInterval(() => {}, 1000);`);
     }
   });
 }
+
+/** Has nobody able to read the session's lease from then on. */
+const holdLease = `const hold = () => fs.chmodSync(state + "/leases/" + lease + ".json", 0);`;
+
+for (const [what, rest, exit, accounts] of [
+  ["a harness's exit code is passed on", "hold(); setTimeout(() => process.exit(3), 3_500);", 3, 1],
+  [
+    "a session stopped to move says that it could not",
+    `store({ state: "ROLLING_OVER", turn_ended_at_ms: Date.now() - 60_000 });
+process.on("SIGTERM", () => { hold(); process.exit(0); });
+setTimeout(() => {}, 15_000);`,
+    75,
+    1,
+  ],
+  [
+    "a session stopped to move does so once it can",
+    `if (account === "claude:work") {
+  store({ state: "ROLLING_OVER", turn_ended_at_ms: Date.now() - 60_000 });
+  process.on("SIGTERM", () => {
+    hold();
+    require("node:child_process").spawn("sh", ["-c", "sleep 1.5; chmod 644 " + state + "/leases/" + lease + ".json"], { detached: true, stdio: "ignore" }).unref();
+    process.exit(0);
+  });
+  setTimeout(() => {}, 15_000);
+}`,
+    0,
+    2,
+  ],
+] as const) {
+  test(`while its lease cannot be read, ${what}`, { skip: process.platform === "win32", timeout: 40_000 }, () => {
+    const s = setup(`${holdLease}\n${rest}`);
+    const { status, stderr } = s.session(["hi"]);
+    assert.equal(status, exit, stderr);
+    assert.equal(s.ran().length, accounts);
+    assert.equal(stderr.match(/EACCES.*open/g)?.length, 1, stderr);
+  });
+}

@@ -26,7 +26,7 @@ export const EXIT_QUOTA_ROLLOVER = 75;
 
 /** Gives a Stop hook time to continue the turn before we call it over. */
 const SETTLE_MS = 3_000;
-/** A spent session that has gone this long without a hook is stuck. */
+/** A spent or handed-off session that has gone this long without a hook is stuck. */
 const IDLE_MS = 5 * 60_000;
 /** How long an account we just left stays out, whatever its meter says. */
 const LEFT_ACCOUNT_HOLD_MS = 15 * 60_000;
@@ -48,11 +48,11 @@ export function isHandedOff(lease: LeaseRecord, handoffFile: string): boolean {
 
 /** Whether a running harness should be stopped, so that the session can move, or end if its task is finished. */
 export function isRotationDue(lease: LeaseRecord, nowMs: number, handoffFile: string): boolean {
-  const spent = isQuotaSpent(lease.state);
-  if (!spent && !isHandedOff(lease, handoffFile)) return false;
+  if (!isQuotaSpent(lease.state) && !isHandedOff(lease, handoffFile)) return false;
   const ended = lease.turn_ended_at_ms;
   if (ended) return nowMs - ended >= SETTLE_MS;
-  return spent && nowMs - lease.heartbeat_at_ms >= IDLE_MS;
+  // An interrupted turn never says that it ended.
+  return nowMs - lease.heartbeat_at_ms >= IDLE_MS;
 }
 
 /** A child that has reported, and been given nothing since, has nothing to carry over. */
@@ -63,6 +63,21 @@ export function hasReported(paths: HungryPaths, leaseId: string): boolean {
 /** Whether the session has nothing to carry over: a child has reported, or a root has said so. */
 export function isFinished(paths: HungryPaths, lease: LeaseRecord): boolean {
   return lease.finished === true || hasReported(paths, lease.lease_id);
+}
+
+/** Whether a spent or handed-off session has something to carry over to another account. */
+export function hasWorkLeft(store: FsStateStore, lease: LeaseRecord): boolean {
+  return lease.move_requested === true || !isFinished(store.paths, lease);
+}
+
+/**
+ * Whether this session goes on from another account. Its harness is about to be
+ * stopped, and whatever that is told now is lost with it.
+ */
+export function isMoving(store: FsStateStore, lease: LeaseRecord): boolean {
+  if (lease.between_accounts) return true;
+  if (!isQuotaSpent(lease.state) && !isHandedOff(lease, store.handoffFilePath(lease.lease_id))) return false;
+  return hasWorkLeft(store, lease);
 }
 
 export function notifyParent(paths: HungryPaths, leaseId: string, body: string): void {
@@ -399,7 +414,11 @@ export function reopenLease(
     delete l.rex_block;
   });
   if (!reopened) throw new Error(`Lease "${leaseId}" no longer exists. See \`hungry-agents handoffs\`.`);
-  return moveLease(store, leaseId, to, grace_remaining)!;
+  moveLease(store, leaseId, to, grace_remaining);
+  // It opens at an idle prompt, unless a hook says that a turn is running.
+  return store.updateLease(leaseId, (l) => {
+    l.turn_ended_at_ms = Date.now();
+  })!;
 }
 
 const isUp = (lease: LeaseRecord): boolean => lease.state !== "EXITED" && livePid(lease) !== undefined;

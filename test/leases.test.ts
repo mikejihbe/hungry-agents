@@ -73,6 +73,8 @@ test("a spent session moves once its turn has settled, or once it is stuck", () 
   assert.equal(due({ state: "ROLLING_OVER" }), false);
   assert.equal(due({ state: "ROLLING_OVER", heartbeat_at_ms: now - 6 * MINUTE }), true);
   assert.equal(due({ state: "ACTIVE", heartbeat_at_ms: now - 6 * MINUTE }), false);
+  // Interrupted after it asked to move, so no hook says that the turn ended.
+  assert.equal(due({ state: "ACTIVE", move_requested: true, heartbeat_at_ms: now - 6 * MINUTE }), true);
 });
 
 test("a session does not go straight back to the account it left", () => {

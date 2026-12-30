@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { loadConfig } from "../config/schema.js";
+import { configRefresher, loadConfig } from "../config/schema.js";
 import { buildHeadlessArgs, buildInteractiveArgs } from "../harness/argv.js";
 import { namedPrompt } from "../harness/session-name.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
@@ -127,17 +127,19 @@ export async function runDispatch(
   const { prompt, sessionName } = readWork(config, store, opts);
 
   let emitScope = true;
+  const log = (line: string) => void process.stderr.write(`[hungry-agents] ${line}\n`);
+  const refresh = configRefresher(config, paths, log);
   const { candidate, routing } = await waitForAccount({
     config,
     route: () => {
-      const routed = routeWorkForTier(config, store, paths, { tier, cli: opts.cli, emitScope });
+      const routed = routeWorkForTier(refresh(), store, paths, { tier, cli: opts.cli, emitScope });
       emitScope = false;
       return routed;
     },
     pick: (eligible) =>
       eligible.find((c) => c.account_id === opts.preferredAccountId) ??
       eligible.find((c) => c.cli === opts.preferredCli),
-    log: (line) => process.stderr.write(`[hungry-agents] ${line}\n`),
+    log,
   });
   if (!candidate) {
     throw new Error(

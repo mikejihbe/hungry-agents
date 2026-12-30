@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { removeFile, writeFileAtomic } from "../files.js";
 import type { FsStateStore } from "../state/fs-store.js";
 import type { LeaseRecord } from "../types.js";
 
@@ -45,8 +45,7 @@ function writeHandoff(
     ...doc.blocks.map(([heading, output]) => `## ${heading}\n\n\`\`\`text\n${output}\n\`\`\``),
   ].join("\n\n");
   const file = store.handoffFilePath(lease.lease_id);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${text}\n`, "utf8");
+  writeFileAtomic(file, `${text}\n`);
   return file;
 }
 
@@ -101,7 +100,7 @@ export function markFinished(
     delete l.move_requested;
   });
   // Left there, it would pass for the handoff of whatever is asked next.
-  rmSync(store.handoffFilePath(lease.lease_id), { force: true });
+  removeFile(store.handoffFilePath(lease.lease_id));
   return "Saved. End your turn now. This session will end, not move, if its account runs out of quota. A new request reopens the task.";
 }
 

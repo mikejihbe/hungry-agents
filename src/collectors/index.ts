@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { applyAutoDiscoveryToAccount } from "./auto-discovery.js";
 import { probeStampPath } from "../scheduler/probe-stamp.js";
-import { saveConfig } from "../config/schema.js";
+import { updateConfig } from "../config/schema.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { AccountSpec, HungryConfig } from "../types.js";
@@ -63,7 +63,9 @@ export async function probeAndRecordAccounts(
       a.collector !== "manual",
   );
 
-  let anyConfigChanged = false;
+  const discover = (account: AccountSpec, probeResult: CollectorRunResult, { defaults }: HungryConfig) =>
+    applyAutoDiscoveryToAccount({ account, probeResult, defaults, explicitOverageFlagPassed: opts.keepOverageMode });
+  const discovered = new Map<string, CollectorRunResult>();
   const discoveryNotes: string[] = [];
 
   const results = await Promise.all(
@@ -91,14 +93,9 @@ export async function probeAndRecordAccounts(
       const res = await probeSingleAccount(acct, nowMs);
 
       if (res.ok) {
-        const disc = applyAutoDiscoveryToAccount({
-          account: acct,
-          probeResult: res,
-          defaults: config.defaults,
-          explicitOverageFlagPassed: opts.keepOverageMode,
-        });
+        const disc = discover(acct, res, config);
         if (disc.changed) {
-          anyConfigChanged = true;
+          discovered.set(acct.id, res);
           for (const note of disc.notes) {
             discoveryNotes.push(`${acct.id}: ${note}`);
           }
@@ -137,8 +134,14 @@ export async function probeAndRecordAccounts(
     }),
   );
 
-  if (anyConfigChanged && opts.persistDiscoveredConfig !== false) {
-    saveConfig(config, paths);
+  if (discovered.size > 0 && opts.persistDiscoveredConfig !== false) {
+    // Another process may have changed the file while we asked the providers.
+    updateConfig(paths, (stored) => {
+      for (const account of stored.accounts) {
+        const found = discovered.get(account.id);
+        if (found) discover(account, found, stored);
+      }
+    });
   }
 
   return { results, discoveryNotes };

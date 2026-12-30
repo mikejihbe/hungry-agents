@@ -24,6 +24,8 @@ export interface NormalizedHookInput {
   shellCommand?: string | undefined;
   targetPath?: string | undefined;
   transcriptPath?: string | undefined;
+  /** A subagent made this call, and reads the answer. */
+  inSubagent?: boolean;
   /** The turn is already running because a Stop hook continued it. */
   stopContinued?: boolean;
   /** Executor stop reason when provided by the harness (e.g. agy "ERROR"). */

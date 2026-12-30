@@ -73,7 +73,8 @@ function judgeManagedEvent(managed: ManagedEvent): HookVerdict {
       l.grace_remaining = verdict.graceRemaining;
       l.heartbeat_at_ms = nowMs;
       if (turnEnded) l.turn_ended_at_ms = nowMs;
-      else delete l.turn_ended_at_ms;
+      // Claude also sends SessionStart for /clear and /compact, with no turn to follow.
+      else if (input.event !== "SessionStart") delete l.turn_ended_at_ms;
     });
     return verdict;
   };
@@ -87,17 +88,21 @@ function judgeManagedEvent(managed: ManagedEvent): HookVerdict {
 
   const exhausted = detectHarnessQuotaExhaustion({ account, activeWindowIds: windowIds, input, nowMs });
   if (exhausted) {
-    if (exhausted.windowIds.length > 0) {
-      store.recordHarnessQuotaExhaustion({
-        account_id: account.id,
-        window_ids: exhausted.windowIds,
-        resets_at_ms: exhausted.resetsAtMs,
-        fallback_hold_ms: exhausted.fallbackHoldMs,
-        error_msg: exhausted.summary,
-        now_ms: nowMs,
-      });
+    // No event may follow this one, so neither write waits on the other. The lease goes first: it moves the session.
+    try {
+      return settle(withNotice({ nextState: "ROLLING_OVER", graceRemaining: 0 }, 1, exhausted.summary));
+    } finally {
+      if (exhausted.windowIds.length > 0) {
+        store.recordHarnessQuotaExhaustion({
+          account_id: account.id,
+          window_ids: exhausted.windowIds,
+          resets_at_ms: exhausted.resetsAtMs,
+          fallback_hold_ms: exhausted.fallbackHoldMs,
+          error_msg: exhausted.summary,
+          now_ms: nowMs,
+        });
+      }
     }
-    return settle(withNotice({ nextState: "ROLLING_OVER", graceRemaining: 0 }, 1, exhausted.summary));
   }
 
   if ((input.event === "PostToolUse" || input.event === "Stop") && modelSpec) {
