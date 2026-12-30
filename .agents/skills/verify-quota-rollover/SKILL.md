@@ -99,10 +99,20 @@ All five pass at the sync commit.
    - **Property:** Every completed transcript message while an account with `max_overage_usd` is in overage-spend state is billed once and never dropped—across multi-message turns and concurrent sessions on the same account—and once attributed spend reaches `max_overage_usd`, `selectAccount` stops routing paid fallback and `evaluateHookEvent` transitions the lease to `ROLLING_OVER`.
    - **Harm:** Skipped non-final transcript messages or unlocked concurrent `recordOverageTurnUsd` writes permanently drop paid API spend from `overage/<account>.json`, letting unattended sessions spend money past `--max-overage`.
 
+## Waiting for quota
+
+`scripts/verify-waiting.mjs` checks `waitForAccount` in `src/scheduler/recovery.ts` by running the real `moveSession` and `waitForAccount` on a fake clock against a fake provider on 127.0.0.1. It replays each wake failure on an unmodified `dist/session.mjs`. `npm run verify` runs it after the rollover check; run it alone when editing `recovery.ts` or how `session-entry.ts` and `dispatch.ts` route during a wait.
+
+- **`WakesWhenFree`:** a waiting session takes an account within 11 minutes of it becoming usable, and does not give up while one will become usable without anyone acting.
+- **`NeverPicksHeld`:** it never takes an account it left less than 15 minutes ago.
+- **`NeverBusyLoops`:** looks are at least 30s apart unless a hold ends between them, and one provider is asked at most every 10 minutes and never during its cooldown.
+
+Flags are `--rule`, `--family`, `--runs`, `--seed`, `--bound-minutes`, `--no-replay` and `--json` (`--help` explains them). `dispatch`'s own config reload is not covered.
+
 ## Scope, bounds, and exclusions
 
 - **Bounds checked:** All 5 required harnesses (`claude`, `agy`, `grok`, `opencode`, `codex`); `interactive` and `headless` modes; `root` and `child` roles (`none -> current -> stale` result lifecycle); `wrap_up_grace_calls = 2`; `2` account stints; `4` quota bands (`40%`, `86%`, `91%`, `95%`), optimistic `Stop` boundary crossing (`89.6% -> 90.1%`), and one mid-stint window reset back to `40%`; `2` concurrent OS worker threads across deterministic `node:fs` syscall schedules; `300` `fast-check` runs per continuous property.
-- **Not covered by `verify-rollover.mjs`:** `waitForAccount` sleep slicing in `src/scheduler/recovery.ts`, parent-child `agents.sqlite` mail-watcher races across cross-harness rotation (`src/hooks/mail-watch.ts`), Windows `EPERM` open-handle `replaceFile` retry loops beyond POSIX `renameSync`, and whether real installed CLI binaries load our hook configs (`npm run test:smoke:matrix`).
+- **Not covered by `verify-rollover.mjs`:** parent-child `agents.sqlite` mail-watcher races across cross-harness rotation (`src/hooks/mail-watch.ts`), Windows `EPERM` open-handle `replaceFile` retry loops beyond POSIX `renameSync`, and whether real installed CLI binaries load our hook configs (`npm run test:smoke:matrix`).
 
 ## Judging a failure: real bug vs. modeling error
 

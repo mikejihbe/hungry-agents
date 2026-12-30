@@ -14,7 +14,7 @@ It works with Claude Code (`claude`), Grok Build (`grok`), Antigravity (`agy`), 
 2. **Work.** You use the CLI as usual. At 85% used, the agent is told to commit and write a handoff.
 3. **Roll over.** At 90%, the session continues on the next account, in the same terminal, with the task, transcript and handoff. The next account can be on a different CLI.
 
-If every account is out, the session waits for the next reset. [How it works](docs/HOW-IT-WORKS.md) covers the scoring and limits.
+If every account is out, the session waits, looking again every 10 minutes until one frees up. [How it works](docs/HOW-IT-WORKS.md) covers the scoring and limits.
 
 ## Get started
 
