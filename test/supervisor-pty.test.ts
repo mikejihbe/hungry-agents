@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { mock, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { PtyRegistry } from "../src/orchestration/supervisor-pty.js";
+import { ignoreInputErrors, PtyRegistry } from "../src/orchestration/supervisor-pty.js";
 import { tailLogPath } from "../src/orchestration/db.js";
 import {
   clearSupervisorPid,
@@ -101,6 +102,15 @@ test("a long state path still gets a socket that fits, and a shared directory is
   mkdirSync(open);
   chmodSync(open, 0o777);
   assert.throws(() => ensurePrivateSocketDir(open), /Unsafe supervisor socket directory/);
+});
+
+test("a failed write to a child's terminal does not end the supervisor", () => {
+  const inSocket = new EventEmitter();
+  ignoreInputErrors({ _agent: { inSocket } });
+  // An emitter with no listener throws this.
+  inSocket.emit("error", new Error("write EAGAIN"));
+  // Elsewhere node-pty has no such pipe, and handles its own write errors.
+  ignoreInputErrors({});
 });
 
 // Plain pipes would report no terminal, so this only passes if node-pty really started the child.

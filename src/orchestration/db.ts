@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { DatabaseSync as DatabaseSyncType, SQLInputValue } from "node:sqlite";
+import { pause } from "../files.js";
 import type { HungryPaths } from "../paths.js";
 import type {
     AckType,
@@ -49,9 +50,21 @@ export class AgentsStore {
     this.db = new DatabaseSync(dbPath);
     // First, so that the pragmas below also wait for a lock instead of failing.
     this.db.exec(`PRAGMA busy_timeout = ${DEFAULT_BUSY_TIMEOUT_MS};`);
-    this.db.exec(`PRAGMA journal_mode = WAL;`);
+    this.useWal();
     this.db.exec(`PRAGMA synchronous = NORMAL;`);
     this.migrate();
+  }
+
+  /** The first to open a database turns WAL on, and SQLite refuses at once, rather than wait, if another is writing. */
+  private useWal(): void {
+    for (const deadline = Date.now() + DEFAULT_BUSY_TIMEOUT_MS; ; pause()) {
+      try {
+        this.db.exec(`PRAGMA journal_mode = WAL;`);
+        return;
+      } catch (err) {
+        if (Date.now() > deadline || !String(err).includes("database is locked")) throw err;
+      }
+    }
   }
 
   close(): void {

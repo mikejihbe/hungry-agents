@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import type { EventEmitter } from "node:events";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -38,6 +39,14 @@ function makeSpawnHelperExecutable(): void {
   }
 }
 
+/**
+ * On Windows node-pty does not listen for errors on the pipe it types into, so a
+ * write that fails as a child ends would take the supervisor and every child down.
+ */
+export function ignoreInputErrors(term: object): void {
+  (term as { _agent?: { inSocket?: EventEmitter } })._agent?.inSocket?.on("error", () => {});
+}
+
 /** A PTY when node-pty is installed, plain pipes when it is not. */
 async function openTerminal(params: PtySpawnParams): Promise<ChildTerminal> {
   const [file, ...args] = params.argv;
@@ -47,6 +56,7 @@ async function openTerminal(params: PtySpawnParams): Promise<ChildTerminal> {
   if (pty) {
     makeSpawnHelperExecutable();
     const term = pty.spawn(file, args, { ...options, name: "hungry-agents-child", cols: 120, rows: 40 });
+    ignoreInputErrors(term);
     return {
       pid: term.pid,
       write: (data) => term.write(data),

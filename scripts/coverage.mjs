@@ -125,7 +125,8 @@ try {
     }
   }
 } finally {
-  rmSync(rawDir, { recursive: true, force: true });
+  // A program a test left running may still be writing its counts here.
+  rmSync(rawDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   // `dist` goes back to what ships, after the report, which reads the files that ran.
   if (!run("npm run --silent build")) process.exitCode = 1;
 }
