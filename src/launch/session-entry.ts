@@ -5,6 +5,7 @@ import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { ATTACH_CHILD_ENV, attachChildSession } from "../orchestration/attach.js";
 import { resolveHungryPaths } from "../paths.js";
 import { describeCandidates, waitForAccount } from "../scheduler/recovery.js";
+import { claudeLaunchModel } from "../collectors/claude-model-access.js";
 import { refreshModelLists } from "../collectors/models.js";
 import { withCurrentModel } from "../config/models.js";
 import { routeWorkForTier } from "../session/routed-launcher.js";
@@ -304,7 +305,23 @@ async function runSession(): Promise<void> {
     userArgv: string[],
     headless: boolean,
   ): Promise<{ code: number | null; stopped: boolean }> => {
-    const { account, modelSpec } = placement;
+    const { account } = placement;
+    const selected = await claudeLaunchModel({ ...placement, tier, binary, userArgv }, paths);
+    if (!selected) {
+      log(
+        `"${account.id}" needs usage credits for ${placement.modelSpec.model} and has no usable lower tier. ` +
+          'Set one with "hungry-agents account model".',
+      );
+      return { code: 1, stopped: false };
+    }
+    const { modelSpec } = selected;
+    if (selected.tier !== tier) {
+      log(`"${account.id}" needs usage credits for ${placement.modelSpec.model}. Using ${modelSpec.model} (tier=${selected.tier}).`);
+      store.updateLease(leaseId, (l) => {
+        l.model_id = modelSpec.model ?? null;
+        l.model_tier = selected.tier;
+      });
+    }
     if (!process.env["HUNGRY_AGENTS_QUIET"]) {
       const model = modelSpec.model ? `, model=${modelSpec.model}` : "";
       log(`Leased "${account.id}" (${account.cli}, tier=${tier}${model}, lease=${leaseId.slice(0, 8)})`);

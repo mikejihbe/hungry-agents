@@ -7,6 +7,7 @@ import { computeRateLimitCooldownMs, parseRetryAfterMs } from "../src/state/rate
 import { evaluateHookEvent } from "../src/scheduler/rollover-engine.js";
 import { accountNeedsRoutingProbeRefresh, probeInBackgroundIfStale } from "../src/scheduler/probe-refresh.js";
 import { detectHarnessQuotaExhaustion, parseQuotaResetFromText } from "../src/scheduler/quota-signal.js";
+import { buildLeaseBudgetView } from "../src/session/lease-budget-view.js";
 import { isRotationDue, moveLease } from "../src/session/rotation.js";
 import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
 import { ensureGrokProfileHooks } from "../src/launch/profile-setup.js";
@@ -304,7 +305,13 @@ describe("Harness over-quota detection & quota state updates across claude, grok
       { type: "assistant", message: { content: [{ type: "text", text: "Back online and done!" }] } },
     ]);
 
+    const creditRefusal = writeJsonLines(join(s.tmp, "credits.jsonl"), [{
+      ...apiError("Insufficient credits"),
+      api_error: "model_requires_usage_credits",
+    }]);
     const signals = [
+      { event: "Stop", transcriptPath: creditRefusal },
+      { event: "StopFailure", failureError: "rate_limit_error", failureDetails: "credits_required: insufficient credits" },
       {
         event: "StopFailure",
         failureError: "rate_limit",
@@ -315,10 +322,38 @@ describe("Harness over-quota detection & quota state updates across claude, grok
       // Claude Code reports this as a 429, but the account's other models still work.
       { event: "StopFailure", failureError: "rate_limit", failureDetails: "Fable 5.2 requires usage credits." },
     ] as const;
+    s.save();
+    const hook = s.hook("claude", "StopFailure", lease.lease_id, {
+      error: { type: "rate_limit_error", code: "credits_required", message: "Insufficient credits" },
+      api_error_code: "credits_required",
+      api_error: "model_requires_usage_credits",
+    });
+    assert.equal(hook.status, 0, hook.stderr);
+    assert.equal(s.store.getLease(lease.lease_id)?.state, "ACTIVE");
     for (const signal of signals) {
       const input = { ...signal, leaseId: lease.lease_id, cwd: s.tmp };
       assert.equal(evaluateHookEvent(s.config, s.store, input, s.paths, now + 100).leaseState, "ACTIVE");
       assert.equal(s.store.getWindowQuote(account.id, "5h")?.utilization, 0.2);
     }
   });
+});
+
+
+it("a downgraded lease uses the lower tier's quota windows and optimistic cost", () => {
+  const s = sandbox();
+  const account = s.account("claude:personal");
+  account.models.max!.windows = ["5h"];
+  account.models.high!.windows = ["7d"];
+  s.quotaAll(account.id, 0.2, 3);
+  const lease = s.lease(account.id, { tier: "max", model_id: "opus" });
+  s.store.updateLease(lease.lease_id, (l) => { l.model_tier = "high"; });
+
+  const input = { event: "Stop", leaseId: lease.lease_id, cwd: s.tmp } as const;
+  evaluateHookEvent(s.config, s.store, input, s.paths);
+  const turn = s.store.getLease(lease.lease_id)?.turns.at(-1);
+  assert.deepEqual(turn?.window_ids, ["7d"]);
+  assert.equal(turn?.delta_utilization, account.models.high!.optimistic_turn_cost / 2);
+  const budget = buildLeaseBudgetView(s.config, s.store, lease.lease_id);
+  assert.equal(budget.tier, "max");
+  assert.deepEqual(budget.windows?.map((w) => w.window_id), ["7d"]);
 });

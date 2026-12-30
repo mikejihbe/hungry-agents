@@ -44,6 +44,9 @@ function readFailure(
   const nested = error && typeof error === "object" ? (error as Fields) : {};
   const details = [
     firstText(nested, "message"),
+    firstText(nested, "code"),
+    firstText(payload, "api_error_code"),
+    firstText(payload, "api_error"),
     firstText(payload, "error_details", "errorDetails", "error_message", "errorMessage"),
   ];
   return {

@@ -340,6 +340,7 @@ export function moveLease(
     l.account_id = to.account_id;
     l.cli = to.cli;
     l.model_id = to.model_spec.model ?? null;
+    delete l.model_tier;
     l.state = "ACTIVE";
     l.grace_remaining = graceCalls;
     l.started_at_ms = now;

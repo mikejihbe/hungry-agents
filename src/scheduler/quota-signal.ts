@@ -1,3 +1,4 @@
+import { requiresUsageCredits } from "../collectors/claude-model-access.js";
 import { readJsonLinesTail } from "../jsonl.js";
 import type { AccountSpec, WindowSpec } from "../types.js";
 import type { NormalizedHookInput } from "./rollover-types.js";
@@ -17,9 +18,6 @@ const NON_QUOTA_ERROR_CODES = new Set([
 
 const TRANSIENT_OR_CONTEXT_RE =
   /\b(requests? per (?:minute|second)|tokens? per (?:minute|second)|input tokens per minute|output tokens per minute|rpm|tpm|itpm|otpm|overloaded|529|context (?:length|window)|max[_\s-]?output[_\s-]?tokens|prompt is too long)\b/i;
-
-/** One model the account may not use. Claude Code sends it as a 429, but the other models still work. */
-const MODEL_REFUSED_RE = /requires usage credits/i;
 
 const QUOTA_EXHAUSTION_PATTERNS: RegExp[] = [
   /you(?:'ve| have) hit your (?:[\w-]+ )?limit/i,
@@ -52,9 +50,10 @@ function messageText(content: unknown): string {
 function readTerminalError(transcriptPath: string): { errorCode: string; detail: string } | null {
   let latest: { errorCode: string; detail: string } | null = null;
   for (const row of readJsonLinesTail(transcriptPath, 64_000)) {
+    const providerError = [text(row["api_error_code"]), text(row["api_error"])].filter(Boolean).join(" ");
     if (row["type"] === "assistant" && (row["isApiErrorMessage"] === true || text(row["error"]))) {
       const message = row["message"] as { content?: unknown } | undefined;
-      latest = { errorCode: text(row["error"]), detail: messageText(message?.content) };
+      latest = { errorCode: text(row["error"]), detail: [messageText(message?.content), providerError].join(" ").trim() };
     } else if (row["type"] === "assistant" || row["type"] === "PLANNER_RESPONSE") {
       latest = null;
     } else if (row["type"] === "error" || row["type"] === "ERROR") {
@@ -62,7 +61,7 @@ function readTerminalError(transcriptPath: string): { errorCode: string; detail:
       const nested = typeof error === "object" ? error : undefined;
       latest = {
         errorCode: text(nested ? nested.type : error),
-        detail: text(row["message"] ?? nested?.message ?? row["content"]),
+        detail: [text(row["message"] ?? nested?.message ?? row["content"]), providerError].join(" ").trim(),
       };
     }
   }
@@ -72,7 +71,7 @@ function readTerminalError(transcriptPath: string): { errorCode: string; detail:
 function isOverQuotaFailure(errorCode: string, detail: string): boolean {
   const code = errorCode.toLowerCase();
   const combined = `${errorCode} ${detail}`.trim();
-  if (NON_QUOTA_ERROR_CODES.has(code) || TRANSIENT_OR_CONTEXT_RE.test(combined) || MODEL_REFUSED_RE.test(combined)) {
+  if (NON_QUOTA_ERROR_CODES.has(code) || TRANSIENT_OR_CONTEXT_RE.test(combined) || requiresUsageCredits(combined)) {
     return false;
   }
   return (

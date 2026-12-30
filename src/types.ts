@@ -219,6 +219,8 @@ export interface LeaseRecord {
   cli: HarnessId;
   tier: CapabilityTier;
   model_id: string | null;
+  /** The model's tier on this account when it differs from the session's requested tier. */
+  model_tier?: CapabilityTier;
   pid: number;
   host: string;
   worktree_path: string;

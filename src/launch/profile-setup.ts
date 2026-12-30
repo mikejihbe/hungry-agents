@@ -12,6 +12,7 @@ import {
   signInVars,
   unsignedEnv,
 } from "../harness/account-home.js";
+import { hasFlag } from "../harness/argv.js";
 import { permissionBypassFlag } from "../harness/permissions.js";
 import { buildHungryAgentsSessionPreamble } from "../hooks/session-preamble.js";
 import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
@@ -172,12 +173,13 @@ interface Launch {
 }
 
 function userPassed(launch: Launch, ...flags: string[]): boolean {
-  return launch.userArgv.some((arg) => flags.some((flag) => arg === flag || arg.startsWith(`${flag}=`)));
+  return hasFlag(launch.userArgv, ...flags);
 }
 
 /** Passes `flag value` unless the user already chose one, under any of its names. */
 function injectDefault(launch: Launch, flag: string, value: string | undefined, ...aliases: string[]): void {
-  if (value && !userPassed(launch, flag, ...aliases)) launch.injected.push(flag, value);
+  const argv = flag === "--model" ? [...launch.account.extra_args, ...launch.userArgv] : launch.userArgv;
+  if (value && !hasFlag(argv, flag, ...aliases)) launch.injected.push(flag, value);
 }
 
 /** The user's real home, whatever config dirs the parent session was given. */
