@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { mock, test } from "node:test";
 import { watchForChildMail } from "../src/hooks/mail-watch.js";
-import { withAgentsStore } from "../src/orchestration/db.js";
+import { agentsDbPath, withAgentsStore } from "../src/orchestration/db.js";
 import { mail, sandbox } from "./helpers.js";
 
 test("a report that lands while the watcher is looking still reaches the parent", async () => {
@@ -28,4 +32,27 @@ test("a report that lands while the watcher is looking still reaches the parent"
     return read(id);
   });
   assert.match((await watchForChildMail({ leaseId: parent, store: s.store, paths: s.paths, pollMs: 10 })) ?? "", /poem done/);
+});
+
+test("a database another process is writing before WAL is on still opens", async () => {
+  const s = sandbox();
+  mkdirSync(join(agentsDbPath(s.paths), ".."), { recursive: true });
+  // Holds the write lock of a new database, as the first process to open one does.
+  const writer = spawn(
+    process.execPath,
+    [
+      "-e",
+      `const { DatabaseSync } = require("node:sqlite");
+       const db = new DatabaseSync(process.argv[1]);
+       db.exec("BEGIN IMMEDIATE; CREATE TABLE held (x)");
+       console.log("held");
+       setTimeout(() => db.exec("COMMIT"), 300);`,
+      agentsDbPath(s.paths),
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const exited = once(writer, "exit");
+  await once(writer.stdout, "data");
+  assert.equal(withAgentsStore(s.paths, (agents) => agents.countUnread("parent")), 0);
+  await exited;
 });
