@@ -95,7 +95,7 @@ test("any sequence of lease changes leaves the store as a plain map would be", a
           const old = [...model.values()].filter((l) => l.state === "EXITED" && now - l.ended_at_ms! > 7 * 24 * HOUR);
           for (const l of dead) Object.assign(l, { state: "EXITED", ended_at_ms: now, exit_code: -1 });
           for (const l of old) model.delete(l.lease_id);
-          assert.equal(store.reapDeadLeases(now, undefined, (pid) => op.alive.includes(pid)), dead.length);
+          assert.equal(store.reapDeadLeases(now, (pid) => op.alive.includes(pid)), dead.length);
         } else {
           const lease = pick(op.which);
           if (!lease) continue;

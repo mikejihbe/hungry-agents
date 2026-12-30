@@ -14,7 +14,7 @@ import { buildAgentsStatusReport } from "../src/orchestration/status.js";
 import { clearSupervisorPid, isSupervisorAlive, writeSupervisorPid } from "../src/orchestration/supervisor.js";
 import { DEFAULT_TERMINAL_BACKEND_ID, listTerminalBackends } from "../src/orchestration/terminal-backends/registry.js";
 import { buildChildIntrospectionBundle } from "../src/smoke/child-introspect.js";
-import { mail, sandbox, withEnv, writeJson, writeJsonLines, fakeProgram, tempDir } from "./helpers.js";
+import { mail, runBy, sandbox, withEnv, writeJson, writeJsonLines, fakeProgram, tempDir } from "./helpers.js";
 
 const fakeRex = fakeProgram(tempDir(), "rex", readFileSync(resolve("test/fixtures/fake-rex.mjs"), "utf8"));
 
@@ -120,7 +120,7 @@ test("only an ancestor closes a child, and only after its result unless forced",
   writeFileSync(script, "setInterval(() => {}, 1000);\n");
   const proc = spawn(process.execPath, [script], { stdio: "ignore" });
   const parent = s.lease().lease_id;
-  const child = s.lease("claude:work", { parent_lease_id: parent, pid: proc.pid! }).lease_id;
+  const child = s.lease("claude:work", { parent_lease_id: parent, ...runBy(proc) }).lease_id;
   const close = (actor_lease_id: string, child_lease_id: string, force = false) =>
     closeChild(s.store, s.paths, { actor_lease_id, child_lease_id, force });
   try {

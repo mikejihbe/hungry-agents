@@ -69,6 +69,7 @@ test("a resumed session takes over the handoff, and a child leaves its parent's 
   const waiting = () => s.store.listUnclaimedHandoffs(s.tmp).length;
   s.session(["-p", "hi"], { HUNGRY_AGENTS_PARENT_LEASE_ID: parent.lease_id });
   assert.equal(waiting(), 1);
+  s.store.updateLease(parent.lease_id, (l) => (l.state = "EXITED"));
   s.session(["-p", "hi"], { HUNGRY_AGENTS_RESUME_LEASE: parent.lease_id });
   assert.equal(waiting(), 0);
 });
@@ -97,27 +98,79 @@ test("a spent CLI that ignores being told to stop is killed, and the session mov
   assert.ok(killedAfter < 12_000, `took ${killedAfter} ms`);
 });
 
-test("a signal reaches the CLI and ends the session, even one due to move", { skip: process.platform === "win32" }, async () => {
-  const s = setup(`store({ state: "ROLLING_OVER" });
-process.on("SIGTERM", () => { fs.writeFileSync("signalled", ""); process.exit(0); });
-setInterval(() => {}, 1000);`);
-  const session = spawn(process.execPath, [resolve("dist/session.mjs"), "--cli", "claude", "--", "hi"], {
-    cwd: s.tmp,
-    env: s.env,
-    stdio: "ignore",
-  });
-  const exited = once(session, "exit");
-  try {
-    for (let i = 0; i < 200 && s.ran().length === 0; i++) await delay(50);
-    session.kill("SIGTERM");
-    await Promise.race([exited, delay(8_000)]);
-    assert.ok(existsSync(join(s.tmp, "signalled")));
-    assert.notEqual(session.exitCode, null);
-    assert.deepEqual(s.ran().map((r) => r.account), ["claude:work"]);
-  } finally {
-    session.kill("SIGKILL");
+test("a finished task ends the session on a spent account, and is not run again", { timeout: 30_000 }, () => {
+  const s = setup(`require("node:child_process").execFileSync(process.execPath, [${JSON.stringify(resolve("dist/cli.mjs"))}, "handoff", "--done"]);
+store({ state: "ROLLING_OVER", turn_ended_at_ms: Date.now() });
+if (!process.argv.includes("-p")) setTimeout(() => {}, 10_000);`);
+  for (const args of [["-p", "hi"], ["hi"]]) {
+    const res = s.session(args);
+    assert.equal(res.status, 0, res.stderr);
+    const lease = s.store.getLease(s.ran().at(-1)!.lease!)!;
+    assert.deepEqual([lease.state, lease.account_id, lease.handoff_path], ["EXITED", "claude:work", null]);
   }
+  assert.equal(s.ran().length, 2);
 });
+
+for (const [how, onTerm] of Object.entries({ "obeys it": "process.exit(0);", "ignores it": "" })) {
+  test(`a signal ends the session, even one due to move, when the CLI ${how}`, { skip: process.platform === "win32" }, async () => {
+    const s = setup(`store({ state: "ROLLING_OVER" });
+process.on("SIGTERM", () => { fs.writeFileSync("signalled", ""); ${onTerm} });
+setInterval(() => {}, 1000);`);
+    const session = spawn(process.execPath, [resolve("dist/session.mjs"), "--cli", "claude", "--", "hi"], {
+      cwd: s.tmp,
+      env: s.env,
+      stdio: "ignore",
+    });
+    const exited = once(session, "exit");
+    try {
+      for (let i = 0; i < 200 && s.ran().length === 0; i++) await delay(50);
+      session.kill("SIGTERM");
+      await Promise.race([exited, delay(8_000)]);
+      assert.ok(existsSync(join(s.tmp, "signalled")));
+      assert.notEqual(session.exitCode, null);
+      assert.deepEqual(s.ran().map((r) => r.account), ["claude:work"]);
+    } finally {
+      session.kill("SIGKILL");
+    }
+  });
+}
+
+/** Has nobody able to read the session's lease from then on. */
+const holdLease = `const hold = () => fs.chmodSync(state + "/leases/" + lease + ".json", 0);`;
+
+for (const [what, rest, exit, accounts] of [
+  ["a harness's exit code is passed on", "hold(); setTimeout(() => process.exit(3), 3_500);", 3, 1],
+  [
+    "a session stopped to move says that it could not",
+    `store({ state: "ROLLING_OVER", turn_ended_at_ms: Date.now() - 60_000 });
+process.on("SIGTERM", () => { hold(); process.exit(0); });
+setTimeout(() => {}, 15_000);`,
+    75,
+    1,
+  ],
+  [
+    "a session stopped to move does so once it can",
+    `if (account === "claude:work") {
+  store({ state: "ROLLING_OVER", turn_ended_at_ms: Date.now() - 60_000 });
+  process.on("SIGTERM", () => {
+    hold();
+    require("node:child_process").spawn("sh", ["-c", "sleep 1.5; chmod 644 " + state + "/leases/" + lease + ".json"], { detached: true, stdio: "ignore" }).unref();
+    process.exit(0);
+  });
+  setTimeout(() => {}, 15_000);
+}`,
+    0,
+    2,
+  ],
+] as const) {
+  test(`while its lease cannot be read, ${what}`, { skip: process.platform === "win32", timeout: 40_000 }, () => {
+    const s = setup(`${holdLease}\n${rest}`);
+    const { status, stderr } = s.session(["hi"]);
+    assert.equal(status, exit, stderr);
+    assert.equal(s.ran().length, accounts);
+    assert.equal(stderr.match(/EACCES.*open/g)?.length, 1, stderr);
+  });
+}
 
 function accessSetup(rest = "") {
   const s = setup(`

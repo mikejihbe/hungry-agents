@@ -111,6 +111,8 @@ export function parseStdinHookPayload(
     toolName,
     sessionId: firstText(payload, "session_id", "sessionId", "conversationId"),
     ...classifyTool(toolName, toolArgs),
+    // Claude's name for it, then Grok's. `agent_type` alone may be a main session run as an agent.
+    inSubagent: Boolean(payload["agent_id"] ?? payload["subagentType"]),
     transcriptPath: firstText(payload, "transcript_path", "transcriptPath")?.trim(),
     stopContinued: Boolean(payload["continuationActive"] ?? payload["stopHookActive"] ?? payload["stop_hook_active"]),
     ...readFailure(payload),

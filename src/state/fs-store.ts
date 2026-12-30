@@ -1,4 +1,4 @@
-import { writeFileAtomic } from "../files.js";
+import { whileHeld, writeFileAtomic } from "../files.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
@@ -9,6 +9,7 @@ import {
   DEFAULT_RATE_LIMIT_BACKOFF_MS,
 } from "./rate-limit.js";
 import { underLock } from "./file-lock.js";
+import { isOnThisMachine, isProcessAlive, livePid, machineId } from "./processes.js";
 import type {
     AccountQuotaFile,
     AccountRateLimitState,
@@ -20,28 +21,20 @@ import type {
 } from "../types.js";
 
 const LEASE_RETENTION_MS = 7 * 24 * 3600 * 1000;
-
-export function isProcessAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return false;
-  }
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException)?.code === "EPERM";
-  }
-}
+/** How long one listing tries again, whatever number of leases is refused: a hook makes several. */
+const LISTING_RETRY_MS = 250;
 
 export function atomicWriteJson(targetPath: string, data: unknown): void {
   writeFileAtomic(targetPath, JSON.stringify(data, null, 2) + "\n");
 }
 
-function safeReadJson<T>(filePath: string): T | null {
+/** Null when the file is missing or corrupt. One that cannot be read throws, since it may hold a lot. */
+export function readStored<T>(filePath: string, retryUntil?: number): T | null {
   try {
-    return JSON.parse(readFileSync(filePath, "utf8")) as T;
-  } catch {
-    return null;
+    return JSON.parse(whileHeld(() => readFileSync(filePath, "utf8"), retryUntil)) as T;
+  } catch (err) {
+    if (err instanceof SyntaxError || (err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
   }
 }
 
@@ -67,10 +60,14 @@ export interface CreateLeaseInput {
   tier: CapabilityTier;
   model_id?: string | null | undefined;
   pid: number;
+  pid_started?: string | undefined;
   host?: string;
   worktree_path: string;
   grace_remaining: number;
   now_ms?: number;
+  /** Set for a lease that no process runs. */
+  state?: "EXITED";
+  ended_at_ms?: number;
 }
 
 function nextRateLimit(
@@ -106,6 +103,7 @@ export function newLease({ now_ms: now = Date.now(), ...input }: CreateLeaseInpu
     parent_lease_id: input.parent_lease_id ?? null,
     model_id: input.model_id ?? null,
     host: input.host ?? hostname(),
+    machine: machineId(),
   };
 }
 
@@ -135,7 +133,7 @@ export class FsStateStore {
   }
 
   getAccountQuotaFile(accountId: string): AccountQuotaFile | null {
-    return safeReadJson<AccountQuotaFile>(this.quotaFilePath(accountId));
+    return readStored<AccountQuotaFile>(this.quotaFilePath(accountId));
   }
 
   getWindowQuote(accountId: string, windowId: string): StoredWindowQuote | null {
@@ -297,7 +295,7 @@ export class FsStateStore {
   }
 
   getLease(leaseId: string): LeaseRecord | null {
-    const lease = safeReadJson<LeaseRecord>(this.leaseFilePath(leaseId));
+    const lease = readStored<LeaseRecord>(this.leaseFilePath(leaseId));
     if (lease) lease.billed_message_ids ??= [];
     return lease;
   }
@@ -365,26 +363,34 @@ export class FsStateStore {
 
   listAllLeases(): LeaseRecord[] {
     if (!existsSync(this.paths.leasesDir)) return [];
+    const retryUntil = Date.now() + LISTING_RETRY_MS;
     return readdirSync(this.paths.leasesDir)
       .filter((entry) => entry.endsWith(".json"))
-      .map((entry) => safeReadJson<LeaseRecord>(join(this.paths.leasesDir, entry)))
-      .filter((lease) => lease !== null);
+      .flatMap((entry) => {
+        try {
+          return readStored<LeaseRecord>(join(this.paths.leasesDir, entry), retryUntil) ?? [];
+        } catch {
+          // One lease nobody can read must not hide the others.
+          return [];
+        }
+      });
   }
 
   reapDeadLeases(
     nowMs: number = Date.now(),
-    localHost: string = hostname(),
     livenessFn: (pid: number) => boolean = isProcessAlive,
   ): number {
     let reaped = 0;
     for (const lease of this.listAllLeases()) {
-      if (lease.state !== "EXITED" && lease.host === localHost && !livenessFn(lease.pid)) {
-        this.updateLease(lease.lease_id, (l) => {
+      if (lease.state !== "EXITED" && !livePid(lease, livenessFn) && isOnThisMachine(lease)) {
+        const now = this.updateLease(lease.lease_id, (l) => {
+          // Resumed since we read it.
+          if (l.pid !== lease.pid) return;
           l.state = "EXITED";
           l.ended_at_ms = nowMs;
           l.exit_code = -1;
         });
-        reaped += 1;
+        if (now?.pid === lease.pid) reaped += 1;
       } else if (
         lease.state === "EXITED" &&
         lease.ended_at_ms !== null &&

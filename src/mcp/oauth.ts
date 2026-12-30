@@ -4,9 +4,10 @@
  * that rotates refresh tokens would otherwise sign the losers out.
  */
 import { writeFileAtomic } from "../files.js";
+import { underSlowLock } from "../state/file-lock.js";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -14,7 +15,7 @@ import { auth, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client
 import type { OAuthClientInformationMixed, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 
 const REFRESH_MARGIN_MS = 60_000;
-const LOCK_STALE_MS = 30_000;
+const REFRESH_LOCK = { staleMs: 30_000, waitMs: 35_000 };
 
 interface Saved {
   client?: OAuthClientInformationMixed;
@@ -111,26 +112,10 @@ export class SharedOAuth implements OAuthClientProvider {
   /** Refreshes ahead of expiry, once across all processes. */
   async refreshIfExpiring(): Promise<void> {
     if (!this.expiring()) return;
-    const lock = `${this.file}.lock`;
-    for (;;) {
-      try {
-        mkdirSync(lock);
-        break;
-      } catch {
-        try {
-          if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmSync(lock, { recursive: true, force: true });
-        } catch {
-          // released while we looked
-        }
-        await new Promise((r) => setTimeout(r, 100));
-      }
-    }
-    try {
+    await underSlowLock(`${this.file}.lock`, REFRESH_LOCK, async () => {
       // Another process may have refreshed while we waited.
       if (this.expiring()) await auth(this, { serverUrl: this.serverUrl });
-    } finally {
-      rmSync(lock, { recursive: true, force: true });
-    }
+    });
   }
 }
 

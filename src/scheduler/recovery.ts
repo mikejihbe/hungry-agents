@@ -5,9 +5,10 @@ import type {
     RoutingResult,
     WindowEvaluation,
 } from "../types.js";
+import { ROUTING_PROBE_MIN_INTERVAL_SEC } from "./probe-refresh.js";
 
-/** How soon to look again when nothing says when an account will be usable. */
-const RETRY_MS = 5 * 60_000;
+/** Longest between looks: an account can free up before anything said it would. */
+const RETRY_MS = ROUTING_PROBE_MIN_INTERVAL_SEC * 1000;
 /** Providers reset a little after the time they report. */
 const RESET_PADDING_MS = 30_000;
 /** Longest single sleep, so a laptop that slept through the wake time notices. */
@@ -20,13 +21,22 @@ interface Recovery {
   expected: boolean;
 }
 
+/** One look at the accounts. */
+interface Look {
+  config: HungryConfig;
+  /** The time the routing was judged at. */
+  decidedAtMs: number;
+  nowMs: number;
+  waiting: boolean;
+}
+
 function windowRecovery(
   w: WindowEvaluation,
-  config: HungryConfig,
   accountId: string,
-  nowMs: number,
+  { config, decidedAtMs, nowMs, waiting }: Look,
 ): { atMs: number; expected: boolean } | null {
-  if (w.probe_status === "auth_err") return null;
+  // A refused sign-in can pass, so it ends no wait that has already started.
+  if (w.probe_status === "auth_err" && !waiting) return null;
   const spec = config.accounts
     .find((a) => a.id === accountId)
     ?.windows.find((s) => s.id === w.window_id);
@@ -34,9 +44,13 @@ function windowRecovery(
     w.probe_status !== "rate_limited" &&
     w.probe_age_sec !== null &&
     w.probe_age_sec > config.defaults.max_probe_staleness_sec;
+  // With no reset time from the provider, the engine counts a whole window from now.
+  const unknownReset =
+    spec?.kind === "rolling" && w.resets_at_ms === decidedAtMs + spec.duration_hours * 3_600_000;
   if (
     (w.probe_status !== "ok" && w.probe_status !== "rate_limited") ||
     stale ||
+    unknownReset ||
     !spec
   ) {
     return { atMs: nowMs + RETRY_MS, expected: false };
@@ -58,24 +72,19 @@ function windowRecovery(
   return { atMs: Math.max(atMs, nowMs + RESET_PADDING_MS), expected: true };
 }
 
-function accountRecovery(
-  c: CandidateEvaluation,
-  config: HungryConfig,
-  nowMs: number,
-): Recovery | null {
+function accountRecovery(c: CandidateEvaluation, look: Look): Recovery | null {
+  const { nowMs } = look;
   if (c.disqualify_reason?.startsWith("active leases") || c.windows.length === 0) {
-    // Scope rules never lift by waiting; a busy or unreachable account may.
-    const passing =
-      c.disqualify_reason?.startsWith("active leases") ||
-      c.disqualify_reason?.startsWith("local server");
-    return passing
+    // Scope rules never lift by waiting; a busy, unreachable or unreadable account may.
+    const passing = /^(active leases|local server|its quota could not be read)/;
+    return passing.test(c.disqualify_reason ?? "")
       ? { atMs: nowMs + RETRY_MS, accountId: c.account_id, expected: false }
       : null;
   }
   let latest: Recovery | null = null;
   for (const w of c.windows) {
     if (w.eligible) continue;
-    const at = windowRecovery(w, config, c.account_id, nowMs);
+    const at = windowRecovery(w, c.account_id, look);
     if (!at) return null;
     if (!latest || at.atMs > latest.atMs) {
       latest = { ...at, accountId: c.account_id };
@@ -85,25 +94,31 @@ function accountRecovery(
 }
 
 /**
- * The first moment some account should be usable again, or null if waiting
- * cannot help. `heldUntil` keeps an account out even if its meter looks fine.
+ * When some account should be usable again, and when to look next; null if
+ * waiting cannot help. `heldUntil` keeps an account out even if its meter looks fine.
  */
 function nextRecovery(
   routing: RoutingResult,
   config: HungryConfig,
   nowMs: number,
   heldUntil: Map<string, number> = new Map(),
-): Recovery | null {
-  let best: Recovery | null = null;
+  waiting: boolean,
+): { recovery: Recovery; lookAtMs: number } | null {
+  const look = { config, decidedAtMs: routing.decided_at_ms, nowMs, waiting };
+  const found: Recovery[] = [];
   for (const c of routing.candidates) {
     const held = heldUntil.get(c.account_id) ?? 0;
-    let at = c.eligible ? null : accountRecovery(c, config, nowMs);
+    let at = c.eligible ? null : accountRecovery(c, look);
     if (held > nowMs && (c.eligible || (at && at.atMs < held))) {
       at = { atMs: held, accountId: c.account_id, expected: false };
     }
-    if (at && (!best || at.atMs < best.atMs)) best = at;
+    if (at) found.push(at);
   }
-  return best;
+  found.sort((a, b) => a.atMs - b.atMs);
+  const soonest = found[0];
+  if (!soonest) return null;
+  // A time quota returns says more than another look at something that may never come back.
+  return { recovery: found.find((r) => r.expected) ?? soonest, lookAtMs: Math.min(soonest.atMs, nowMs + RETRY_MS) };
 }
 
 function formatDuration(ms: number): string {
@@ -128,11 +143,11 @@ function formatClock(atMs: number, nowMs: number, timeZone?: string): string {
     : `${format(atMs, { weekday: "short" })} ${time}`;
 }
 
-function waitMessage(recovery: Recovery, nowMs: number): string {
-  const when = `checking again in ${formatDuration(recovery.atMs - nowMs)} at ${formatClock(recovery.atMs, nowMs)}`;
-  return recovery.expected
-    ? `no quota available, ${when} when ${recovery.accountId} regains quota`
-    : `no quota available, ${when} to see whether ${recovery.accountId} is usable`;
+function waitMessage({ expected, atMs, accountId }: Recovery, lookAtMs: number, nowMs: number): string {
+  const until = (ms: number) => `in ${formatDuration(ms - nowMs)} at ${formatClock(ms, nowMs)}`;
+  return expected
+    ? `no quota available, ${accountId} regains quota ${until(atMs)}; checking every ${formatDuration(RETRY_MS)} until then`
+    : `no quota available, checking again ${until(lookAtMs)} to see whether ${accountId} is usable`;
 }
 
 export function describeCandidates(routing: RoutingResult): string {
@@ -150,10 +165,70 @@ export interface WaitForAccountParams {
   /** Accounts to leave alone until the given time. */
   heldUntil?: Map<string, number>;
   log: (line: string) => void;
-  /** Called once, before the first sleep. */
-  onWait?: (recovery: Recovery) => void;
+  /** Called before the first sleep, and when a sign-in is refused during the wait. */
+  onWait?: (message: string) => void;
   now?: () => number;
   sleep?: (ms: number) => Promise<unknown>;
+}
+
+/** What a wait has said so far. */
+interface Said {
+  /** What the last wait message was about; unset until the wait starts. */
+  recovery?: Recovery;
+  /** Accounts whose sign-in is refused. */
+  refused: Set<string>;
+}
+
+/** Names each sign-in refused during the wait; the first look's are listed with the rest. */
+function reportRefused(params: WaitForAccountParams, routing: RoutingResult, { recovery, refused }: Said): void {
+  for (const c of routing.candidates) {
+    const reason = c.windows.find((w) => w.probe_status === "auth_err")?.disqualify_reason;
+    if (!reason) {
+      if (c.windows.some((w) => w.probe_status === "ok")) refused.delete(c.account_id);
+      continue;
+    }
+    if (recovery && !refused.has(c.account_id)) {
+      const line = `${c.account_id}: ${reason}`;
+      params.log(line);
+      params.onWait?.(line);
+    }
+    refused.add(c.account_id);
+  }
+}
+
+/** Logs why the wait began, then only news, so that a long wait is not repeated at every look. */
+function report(
+  params: WaitForAccountParams,
+  routing: RoutingResult,
+  { recovery, lookAtMs }: { recovery: Recovery; lookAtMs: number },
+  nowMs: number,
+  said: Said,
+): void {
+  reportRefused(params, routing, said);
+  const before = said.recovery;
+  const message = waitMessage(recovery, lookAtMs, nowMs);
+  if (!before) {
+    params.log(`no account can take this now:${describeCandidates(routing)}`);
+    params.onWait?.(message);
+  }
+  // Reset times differ by a little from one reading to the next.
+  const news =
+    before?.accountId !== recovery.accountId ||
+    before.expected !== recovery.expected ||
+    (recovery.expected && Math.abs(recovery.atMs - before.atMs) >= 60_000);
+  if (!news) return;
+  params.log(message);
+  said.recovery = recovery;
+}
+
+async function sleepUntil(
+  untilMs: number,
+  now: () => number,
+  sleep: (ms: number) => Promise<unknown>,
+): Promise<void> {
+  for (let left = untilMs - now(); left > 0; left = untilMs - now()) {
+    await sleep(Math.min(SLICE_MS, left));
+  }
 }
 
 /** Routes until an account can take the work; null if none ever will by waiting. */
@@ -162,25 +237,19 @@ export async function waitForAccount(
 ): Promise<{ candidate: CandidateEvaluation | null; routing: RoutingResult }> {
   const now = params.now ?? Date.now;
   const sleep = params.sleep ?? delay;
-  let waited = false;
+  const said: Said = { refused: new Set() };
   for (;;) {
     const routing = await params.route();
+    const at = now();
     const eligible = routing.candidates.filter(
-      (c) => c.eligible && (params.heldUntil?.get(c.account_id) ?? 0) <= now(),
+      (c) => c.eligible && (params.heldUntil?.get(c.account_id) ?? 0) <= at,
     );
     const candidate = params.pick(eligible) ?? eligible[0];
     if (candidate) return { candidate, routing };
 
-    const recovery = nextRecovery(routing, params.config, now(), params.heldUntil);
-    if (!recovery) return { candidate: null, routing };
-    if (!waited) {
-      params.log(`no account can take this now:${describeCandidates(routing)}`);
-      params.onWait?.(recovery);
-      waited = true;
-    }
-    params.log(waitMessage(recovery, now()));
-    while (now() < recovery.atMs) {
-      await sleep(Math.min(SLICE_MS, recovery.atMs - now()));
-    }
+    const next = nextRecovery(routing, params.config, at, params.heldUntil, said.recovery !== undefined);
+    if (!next) return { candidate: null, routing };
+    report(params, routing, next, at, said);
+    await sleepUntil(next.lookAtMs, now, sleep);
   }
 }

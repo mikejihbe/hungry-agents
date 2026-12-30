@@ -222,7 +222,13 @@ export interface LeaseRecord {
   /** The model's tier on this account when it differs from the session's requested tier. */
   model_tier?: CapabilityTier;
   pid: number;
+  /** When `pid` started, from `startOf`. Missing on older leases, or if the system would not say. */
+  pid_started?: string | undefined;
   host: string;
+  /** Names the machine when its host name changes. */
+  machine?: string;
+  /** The CLI running now, which outlives the session's own process if that is killed. */
+  harness?: { pid: number; started: string | undefined };
   worktree_path: string;
   state: LeaseState;
   grace_remaining: number;
@@ -245,12 +251,16 @@ export interface LeaseRecord {
   window_name?: string;
   /** Rex block the session was started in, to say which window it is. */
   rex_block?: string;
-  /** When the harness last finished a turn; cleared by any later hook. */
+  /** When the harness last finished a turn, or was reopened without one; cleared by the first hook of the next. */
   turn_ended_at_ms?: number;
   /** The agent asked to move, whatever the quota meter says. */
   move_requested?: boolean;
+  /** The agent said its task is done, and has been given nothing since: it ends rather than moves. */
+  finished?: boolean;
   /** Already told once, on stopping while draining, to hand off. */
   handoff_nudged?: boolean;
+  /** The last Stop hook gave this parent a report, and left telling it to wait for that child to the next one. */
+  wait_postponed?: boolean;
   /** Set while the session is moving or waiting for quota, holding no account. */
   between_accounts?: boolean;
   /** Something to tell the agent at the next event that can carry text. */

@@ -10,7 +10,7 @@ import {
   resolveAccountLookup,
 } from "../../config/mutate.js";
 import { detectOpenCodeEndpoint, stripTrailingV1 } from "../../config/opencode-endpoint.js";
-import { saveConfig } from "../../config/schema.js";
+import { saveConfig, updateConfig } from "../../config/schema.js";
 import { type HungryPaths, toSafeFileSlug } from "../../paths.js";
 import { claudeConfigDir, codexHome, unsignedEnv } from "../../harness/account-home.js";
 import { type CursorIsolationPlan, ensureCursorIsolatedHome, planCursorIsolation } from "../../launch/cursor-isolation.js";
@@ -266,7 +266,8 @@ async function login(invocation: Invocation<typeof LOGIN_OPTIONS>): Promise<void
   if (signedIn) await signIn(account, profileDir, isolation);
 
   upsertAccount(config, account);
-  saveConfig(config, paths);
+  // Signing in takes minutes, in which another login may have added its account.
+  updateConfig(paths, (stored) => upsertAccount(stored, account));
   if (signedIn) store.forgetAuthFailure(account.id);
   const { results, discoveryNotes } = await probeAndRecordAccounts(config, store, paths, account.id, {
     persistDiscoveredConfig: false,
@@ -277,7 +278,7 @@ async function login(invocation: Invocation<typeof LOGIN_OPTIONS>): Promise<void
     ),
   });
   const probe = results[0];
-  if (discoveryNotes.length > 0 || probe?.ok) saveConfig(config, paths);
+  if (discoveryNotes.length > 0 || probe?.ok) updateConfig(paths, (stored) => upsertAccount(stored, account));
 
   if (values.json) return sayJson({ account, probe: probe ?? null, discovery_notes: discoveryNotes });
   say(

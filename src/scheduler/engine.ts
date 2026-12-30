@@ -181,8 +181,21 @@ export function selectAccount(
     const wanted = account.enabled && (!options.cli || account.cli === options.cli);
     return wanted && modelSpec ? [{ account, modelSpec }] : [];
   });
+  /** An account whose files nobody can read must not keep the others from being used. */
+  const orElse = <T>(judge: () => T, unreadable: (why: string) => T): T => {
+    try {
+      return judge();
+    } catch (err) {
+      return unreadable(err instanceof Error ? err.message : String(err));
+    }
+  };
   const byScore = (a: CandidateEvaluation, b: CandidateEvaluation) => b.score - a.score;
-  const evaluated = considered.map((c) => evaluate(c.account, c.modelSpec));
+  const evaluated = considered.map(({ account, modelSpec }) =>
+    orElse(
+      () => evaluate(account, modelSpec),
+      (why) => candidate(account, modelSpec, { disqualify_reason: `its quota could not be read (${why})` }),
+    ),
+  );
   const withRole = (role: string) => evaluated.filter((c) => c.eligible && c.role === role).sort(byScore);
   const primary = withRole("primary");
   const included = [...primary, ...withRole("overflow")];
@@ -190,7 +203,7 @@ export function selectAccount(
     included.length > 0
       ? []
       : considered
-          .map((c) => evaluatePaid(c.account, c.modelSpec))
+          .map((c) => orElse(() => evaluatePaid(c.account, c.modelSpec), () => null))
           .filter((c) => c !== null)
           .sort(byScore);
   const usable = [...included, ...paid];

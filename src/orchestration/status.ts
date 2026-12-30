@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { HungryPaths } from "../paths.js";
-import { type FsStateStore, isProcessAlive } from "../state/fs-store.js";
+import type { FsStateStore } from "../state/fs-store.js";
+import { livePid } from "../state/processes.js";
 import type { LeaseRecord } from "../types.js";
 import { type AgentsStore, agentsDbPath, tailLogPath } from "./db.js";
 import { listDescendantLeases, resolveRootLeaseId } from "./root-lease.js";
@@ -53,6 +54,7 @@ export function buildChildStatus(input: {
   const { lease, agents } = input;
   const spawn = agents.getSpawnByChild(lease.lease_id);
   const tailPath = spawn?.tail_log_path ?? tailLogPath(input.paths, input.root_lease_id, lease.lease_id);
+  const pid = livePid(lease);
   const child = {
     child_lease_id: lease.lease_id,
     parent_lease_id: lease.parent_lease_id,
@@ -62,8 +64,8 @@ export function buildChildStatus(input: {
     cli: lease.cli,
     tier: lease.tier,
     lease_state: lease.state,
-    pid: lease.pid,
-    process_alive: isProcessAlive(lease.pid),
+    pid: pid ?? lease.pid,
+    process_alive: pid !== undefined,
     last_heartbeat_ms: lease.heartbeat_at_ms,
     last_ipc_out_ms: agents.lastMessageAtMs(lease.lease_id, "from"),
     last_ipc_in_ms: agents.lastMessageAtMs(lease.lease_id, "to"),

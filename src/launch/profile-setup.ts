@@ -30,7 +30,7 @@ import { agentsDbPath } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import { type HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
-import type { AccountSpec, HarnessId, LeaseRecord, ModelTierSpec } from "../types.js";
+import type { AccountSpec, HarnessId, HungryConfig, LeaseRecord, ModelTierSpec } from "../types.js";
 import { buildAgySessionSettings, ensureAgyProfileIntegration, resolveAgyMcpConfigPath } from "./agy-hooks.js";
 import { CODEX_PROFILE, ensureCodexHooks, ensureCodexRules, writeCodexProfile } from "./codex.js";
 import {
@@ -166,6 +166,7 @@ interface Launch {
   bypass: string | null;
   /** Whether to open the session's folder without the harness's trust dialog. */
   trustFolder: boolean;
+  config: HungryConfig;
   env: NodeJS.ProcessEnv;
   /** Our flags, which go before the user's. */
   injected: string[];
@@ -203,8 +204,8 @@ function userConfigSource(launch: Launch, variable: "CLAUDE_CONFIG_DIR" | "GROK_
   return source;
 }
 
-function permissionFlag(account: AccountSpec, paths: HungryPaths, baseEnv: NodeJS.ProcessEnv, argv: string[]) {
-  const flag = permissionBypassFlag({ account, defaultMode: loadConfig(paths).defaults.permission_mode, argv });
+function permissionFlag(account: AccountSpec, config: HungryConfig, baseEnv: NodeJS.ProcessEnv, argv: string[]) {
+  const flag = permissionBypassFlag({ account, defaultMode: config.defaults.permission_mode, argv });
   if (flag && account.cli === "claude" && process.getuid?.() === 0 && !baseEnv["IS_SANDBOX"]) {
     // Claude Code refuses to start with its flag as root.
     process.stderr.write("[hungry-agents] running as root, so claude keeps its permission prompts\n");
@@ -291,7 +292,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     // Grok's SessionStart hook cannot reach the model, so the opening note
     // goes into the system prompt instead.
     if (!userPassed(launch, "--rules")) {
-      const rules = buildHungryAgentsSessionPreamble(launch.leaseId, loadConfig(paths), new FsStateStore(paths));
+      const rules = buildHungryAgentsSessionPreamble(launch.leaseId, launch.config, new FsStateStore(paths));
       if (rules) injected.push(`--rules=${rules}`);
     }
   },
@@ -397,6 +398,21 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
   },
 };
 
+/** Asks only about the parent, so that a session whose own lease is refused can still start. */
+function rootOf({ lease_id, parent_lease_id }: LeaseRecord, paths: HungryPaths): string {
+  return (parent_lease_id && resolveRootLeaseId(new FsStateStore(paths), parent_lease_id)) || lease_id;
+}
+
+function makePrivateDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform === "win32") return;
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    // Not ours to change.
+  }
+}
+
 export function prepareSessionLaunchConfig(params: {
   account: AccountSpec;
   modelSpec: ModelTierSpec;
@@ -405,17 +421,12 @@ export function prepareSessionLaunchConfig(params: {
   userArgv: string[];
   paths: HungryPaths;
   baseEnv?: NodeJS.ProcessEnv;
+  /** A session passes the one it holds, so that a move does not depend on the file reading now. */
+  config?: HungryConfig;
 }): { env: NodeJS.ProcessEnv; finalArgv: string[] } {
-  const { account, modelSpec, lease, paths, baseEnv = process.env } = params;
+  const { account, modelSpec, lease, paths, baseEnv = process.env, config = loadConfig(paths) } = params;
   const profileDir = account.profile_dir;
-  mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") {
-    try {
-      chmodSync(profileDir, 0o700);
-    } catch {
-      // Not ours to change.
-    }
-  }
+  makePrivateDir(profileDir);
 
   const env: NodeJS.ProcessEnv = {
     ...unsignedEnv(baseEnv),
@@ -426,7 +437,7 @@ export function prepareSessionLaunchConfig(params: {
     HUNGRY_AGENTS_TIER: lease.tier,
     HUNGRY_AGENTS_HANDOFF_FILE: params.handoffFilePath,
     HUNGRY_AGENTS_DIST: resolveDistBundlePaths().distDir,
-    HUNGRY_AGENTS_ROOT_LEASE_ID: resolveRootLeaseId(new FsStateStore(paths), lease.lease_id) ?? lease.lease_id,
+    HUNGRY_AGENTS_ROOT_LEASE_ID: rootOf(lease, paths),
     HUNGRY_AGENTS_AGENTS_DB: agentsDbPath(paths),
     ...(lease.parent_lease_id ? { HUNGRY_AGENTS_PARENT_LEASE_ID: lease.parent_lease_id } : {}),
   };
@@ -447,10 +458,11 @@ export function prepareSessionLaunchConfig(params: {
     leaseId: lease.lease_id,
     profileDir,
     paths,
+    config,
     sharedMcp,
     baseEnv,
-    bypass: permissionFlag(account, paths, baseEnv, [...account.extra_args, ...params.userArgv]),
-    trustFolder: (account.folder_trust ?? loadConfig(paths).defaults.folder_trust) === "trust",
+    bypass: permissionFlag(account, config, baseEnv, [...account.extra_args, ...params.userArgv]),
+    trustFolder: (account.folder_trust ?? config.defaults.folder_trust) === "trust",
     env,
     injected: [...account.extra_args],
     userArgv: [...params.userArgv],
