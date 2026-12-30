@@ -32,7 +32,10 @@ const fs = require("node:fs");
 const { HUNGRY_AGENTS_LEASE_ID: lease, HUNGRY_AGENTS_ACCOUNT_ID: account, HUNGRY_AGENTS_STATE_DIR: state } = process.env;
 const store = (change) => {
   const file = state + "/leases/" + lease + ".json";
-  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), ...change }));
+  const read = () => JSON.parse(fs.readFileSync(file, "utf8"));
+  // The session notes our pid just after starting us, and this write takes no lock, so it has to come second.
+  for (let i = 0; i < 500 && !read().harness; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  fs.writeFileSync(file, JSON.stringify({ ...read(), ...change }));
 };
 ${rest}
 fs.appendFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), lease, account }) + "\\n");
