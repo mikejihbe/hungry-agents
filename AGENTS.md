@@ -124,10 +124,10 @@ feature intact. These are the habits that had let it grow.
 
 ## Formal verification
 
-Changes to quota rollover, hooks, rotation, file locks or paid-overflow
+Changes to quota rollover, hooks, rotation, mail delivery, file locks or paid-overflow
 accounting (`src/scheduler/rollover-*`, `src/scheduler/engine.ts`, `src/hooks/`,
 `src/handoff/`, `src/session/rotation.ts`, `src/launch/session-entry.ts`,
-`src/state/`, `src/overage/`) are checked by
+`src/state/`, `src/overage/`, `src/orchestration/db.ts`) are checked by
 `.agents/skills/verify-quota-rollover/SKILL.md`. Read and run it when you touch
 those files, and advance its sync commit once the verification matches the code.
 CI runs it on every pull request, as `npm run verify`.

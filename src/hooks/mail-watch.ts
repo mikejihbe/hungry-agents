@@ -1,54 +1,59 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { HungryPaths } from "../paths.js";
-import { AgentsStore, openAgentsStore } from "../orchestration/db.js";
+import { type AgentsStore, openAgentsStore } from "../orchestration/db.js";
 import { agentsContextBlock } from "../orchestration/hook-drain.js";
-import { resolveRootLeaseId } from "../orchestration/root-lease.js";
-import { FsStateStore, isProcessAlive } from "../state/fs-store.js";
+import { isMoving, isQuotaSpent } from "../session/rotation.js";
+import { underLock } from "../state/file-lock.js";
+import { type FsStateStore, isProcessAlive } from "../state/fs-store.js";
+import type { LeaseRecord } from "../types.js";
 
-/** Messages that should not wait for the parent's next turn. */
-const WAKE_KINDS = new Set(["result", "question"]);
 /** A just-spawned child has no lease file until its session process starts. */
 const SPAWN_GRACE_MS = 120_000;
 
-function awaitingChildren(
-  store: FsStateStore,
-  agents: AgentsStore,
-  rootLeaseId: string,
-  leaseId: string,
-): boolean {
-  return agents.listSpawnsForRoot(rootLeaseId).some((spawn) => {
-    if (spawn.parent_lease_id !== leaseId || spawn.ended_at_ms) return false;
-    // A child that has reported owes nothing until the parent writes to it again.
-    const result = agents.getLatestResultForChild(spawn.child_lease_id);
-    const asked = agents.lastMessageAtMs(spawn.child_lease_id, "to");
-    if (result && (asked ?? 0) <= result.created_at_ms) return false;
+/** Whether a child has reported and stopped, so that it owes nothing until it is written to again. */
+function isDone(store: FsStateStore, agents: AgentsStore, child: LeaseRecord, above: string[]): boolean {
+  if (isMoving(store, child)) return false;
+  // It has reported, or it would be moving, and it may call no more tools.
+  if (child.state === "ROLLING_OVER") return true;
+  const reportedAt = agents.getLatestResultForChild(child.lease_id)?.created_at_ms;
+  if (!reportedAt || (agents.lastMessageAtMs(child.lease_id, "to") ?? 0) > reportedAt) return false;
+  // Until its turn ends and its own children are done, it may report again.
+  if (awaitedChildren(store, agents, child.lease_id, above).length > 0) return false;
+  // A harness without our hooks never says that a turn ended, so there a report from this stint is enough.
+  return child.turn_ended_at_ms !== undefined || (!child.harness_session_id && reportedAt >= child.started_at_ms);
+}
+
+/** The children that may still report. `above` holds the sessions being asked about, in case parents form a loop. */
+function awaitedChildren(store: FsStateStore, agents: AgentsStore, leaseId: string, above: string[] = []): string[] {
+  const path = [...above, leaseId];
+  const awaited = agents.listSpawnsForParent(leaseId).filter((spawn) => {
+    if (spawn.ended_at_ms || path.includes(spawn.child_lease_id)) return false;
     try {
       const child = store.getLease(spawn.child_lease_id);
       if (!child) return Date.now() - spawn.created_at_ms < SPAWN_GRACE_MS;
-      return isProcessAlive(child.pid);
+      return isProcessAlive(child.pid) && !isDone(store, agents, child, path);
     } catch {
-      // Its lease is refused, so it may well be running.
-      return true;
+      // Its lease is refused, so it may well be running unless it has reported.
+      return !agents.hasCurrentResult(spawn.child_lease_id);
     }
   });
+  return awaited.map((spawn) => spawn.child_lease_id);
 }
 
 /** Marks a child's report as read and returns it with any other mail; nothing if none has reported. */
 function takeReport(agents: AgentsStore, leaseId: string): string | undefined {
-  const pending = agents.listPendingForHook(leaseId);
-  if (!pending.some((m) => WAKE_KINDS.has(m.kind))) return undefined;
-  agents.markHookPresented(pending.map((m) => m.id));
-  return agentsContextBlock(pending);
+  return agentsContextBlock(agents.takeUnread(leaseId, true)) || undefined;
 }
 
-function watcherFile(paths: HungryPaths, leaseId: string): string {
-  return join(paths.orchestrationDir, "watchers", `${leaseId}.pid`);
+/** Names the stint on this account too: a watcher the last harness left behind can wake nobody here. */
+function watcherFile(paths: HungryPaths, lease: LeaseRecord): string {
+  return join(paths.orchestrationDir, "watchers", `${lease.lease_id}-${lease.started_at_ms}.pid`);
 }
 
-function watcherAlive(paths: HungryPaths, leaseId: string): boolean {
+function watcherAlive(file: string): boolean {
   try {
-    const owner = Number(readFileSync(watcherFile(paths, leaseId), "utf8"));
+    const owner = Number(readFileSync(file, "utf8"));
     return owner > 0 && isProcessAlive(owner);
   } catch {
     return false;
@@ -77,40 +82,43 @@ export function stopWakeDirective(input: {
   paths: HungryPaths;
 }): string | undefined {
   const { leaseId, store, paths } = input;
-  const root = resolveRootLeaseId(store, leaseId);
-  if (!root) return undefined;
+  const lease = store.getLease(leaseId);
+  if (!lease || isMoving(store, lease)) return undefined;
   const agents = openAgentsStore(paths);
   try {
+    // A spent session may not run the command.
+    const canWait = !isQuotaSpent(lease.state) && !watcherAlive(watcherFile(paths, lease));
     // Asked before the reports are read, as in `watchForChildMail`.
-    const waiting = awaitingChildren(store, agents, root, leaseId);
+    const awaited = canWait ? awaitedChildren(store, agents, leaseId) : [];
     const report = takeReport(agents, leaseId);
-    if (report) return report;
-    if (input.alreadyContinued || watcherAlive(paths, leaseId) || !waiting) return undefined;
-    return `[hungry-agents] Child sessions are still running and nothing will wake you. ${waitInstruction(leaseId)}`;
+    // A child that has just reported is likely ending its turn, so asking to wait for it is left to the next Stop.
+    const asks = report
+      ? awaited.some((child) => !agents.hasCurrentResult(child))
+      : awaited.length > 0 && (!input.alreadyContinued || lease.wait_postponed);
+    store.updateLease(leaseId, (l) => {
+      l.wait_postponed = Boolean(report) && !asks;
+    });
+    const request = asks && `[hungry-agents] Child sessions are still running and nothing will wake you. ${waitInstruction(leaseId)}`;
+    return [report, request].filter(Boolean).join("\n\n") || undefined;
   } finally {
     agents.close();
   }
 }
 
-/** One watcher per lease; returns the release function, or null if one is already running. */
-function claimWatch(paths: HungryPaths, leaseId: string): (() => void) | null {
-  const file = watcherFile(paths, leaseId);
+/** One watcher per stint; returns the release function, or null if one is already running. */
+function claimWatch(file: string): (() => void) | null {
   mkdirSync(dirname(file), { recursive: true });
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      writeFileSync(file, String(process.pid), { flag: "wx" });
-      return () => rmSync(file, { force: true });
-    } catch {
-      if (watcherAlive(paths, leaseId)) return null;
-      rmSync(file, { force: true });
-    }
-  }
-  return null;
+  return underLock(file, () => {
+    if (watcherAlive(file)) return null;
+    writeFileSync(file, String(process.pid));
+    return () => rmSync(file, { force: true });
+  });
 }
 
 /**
  * Blocks until a child reports back, then returns the text to wake the parent with.
- * Returns undefined when there is nothing left to wait for.
+ * Returns undefined when there is nothing left to wait for, or the harness that
+ * asked is gone or about to be.
  */
 export async function watchForChildMail(input: {
   leaseId: string;
@@ -119,7 +127,8 @@ export async function watchForChildMail(input: {
   pollMs?: number;
 }): Promise<string | undefined> {
   const { leaseId, store, paths } = input;
-  const release = claimWatch(paths, leaseId);
+  const stint = store.getLease(leaseId);
+  const release = stint && claimWatch(watcherFile(paths, stint));
   if (!release) return undefined;
   process.once("exit", release);
 
@@ -128,11 +137,11 @@ export async function watchForChildMail(input: {
     for (;;) {
       const lease = store.getLease(leaseId);
       if (!lease || !isProcessAlive(lease.pid)) return undefined;
+      if (lease.started_at_ms !== stint.started_at_ms || isMoving(store, lease)) return undefined;
 
       // Asked before the reports are read: one that lands in between would otherwise
       // leave nobody to wait for and nothing to say.
-      const root = resolveRootLeaseId(store, leaseId);
-      const waiting = root && awaitingChildren(store, agents, root, leaseId);
+      const waiting = awaitedChildren(store, agents, leaseId).length > 0;
 
       const report = takeReport(agents, leaseId);
       if (report) return report;

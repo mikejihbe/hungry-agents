@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { loadConfig } from "../config/schema.js";
+import { configRefresher, loadConfig } from "../config/schema.js";
 import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { ATTACH_CHILD_ENV, attachChildSession } from "../orchestration/attach.js";
 import { resolveHungryPaths } from "../paths.js";
@@ -12,6 +12,7 @@ import {
   EXIT_QUOTA_ROLLOVER,
   exportSession,
   hasReported,
+  hasWorkLeft,
   isHandedOff,
   heldAccounts,
   isQuotaSpent,
@@ -185,7 +186,7 @@ function hasMoreToDo(lease: LeaseRecord, stopped: boolean, task: SessionTask, st
   // A headless run exits as its turn ends, usually before the watch can stop it.
   const handedOff = task.headless && isHandedOff(lease, store.handoffFilePath(lease.lease_id));
   if (!stopped && !isQuotaSpent(lease.state) && !handedOff) return false;
-  return lease.move_requested === true || !hasReported(store.paths, lease.lease_id);
+  return hasWorkLeft(store, lease);
 }
 
 /** A session whose harness has exited, and the task it was given. */
@@ -217,7 +218,8 @@ async function moveSession({ config, store, tier, task, lease, graceCalls }: Mov
   const left = attempt(() => leaveAccount(store, leaseId)) ?? lease;
   log(`Handing off from "${left.account_id}"; moving this session to another account.`);
 
-  const route = () => routeWorkForTier(config, store, paths, { tier, emitScope: false });
+  const refresh = configRefresher(config, paths, log);
+  const route = () => routeWorkForTier(refresh(), store, paths, { tier, emitScope: false });
   const waitForQuota = () =>
     waitForAccount({
       config,
@@ -225,12 +227,7 @@ async function moveSession({ config, store, tier, task, lease, graceCalls }: Mov
       pick: (eligible) => eligible.find((c) => c.cli === left.cli),
       heldUntil: heldAccounts(left),
       log,
-      onWait: (recovery) =>
-        notifyParent(
-          paths,
-          leaseId,
-          `Out of quota and waiting; next check at ${new Date(recovery.atMs).toISOString()}. Not finished and not hung.`,
-        ),
+      onWait: (message) => notifyParent(paths, leaseId, `Waiting, not finished and not hung: ${message}.`),
     });
   const candidate =
     lease.move_requested === true && !spent
@@ -348,6 +345,7 @@ async function runSession(): Promise<void> {
       userArgv: [...userArgv, ...nameArgs(account.cli, current.session_name, headless)],
       paths,
       baseEnv: sessionEnv,
+      config,
     });
     if (account.cli === "codex") {
       await trustCodexHooks(binary, env).catch((err: Error) =>

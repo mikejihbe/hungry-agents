@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { runDispatch } from "../src/cli/dispatch.js";
+import { configRefresher } from "../src/config/schema.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import { waitForAccount } from "../src/scheduler/recovery.js";
 import { droppedFlags, readSessionTask, rotatedArgs, withDroppedFlags } from "../src/session/rotation.js";
+import type { RoutingResult } from "../src/types.js";
 import { HOUR, sandbox } from "./helpers.js";
 
 function workspace() {
@@ -105,6 +107,16 @@ describe("a session that runs out of quota", () => {
     }
   });
 
+  it("is carried on although config.toml stopped reading while it ran", () => {
+    const t = workspace();
+    const breakConfig = `fs.appendFileSync(${JSON.stringify(t.paths.configFile)}, "\\n[defaults\\n");`;
+    t.fakeCli("agy", agyScript(SPEND_QUOTA, breakConfig));
+    t.fakeCli("claude", "#!/bin/sh\nexit 9\n");
+    const res = t.run("session", ["--cli", "agy", "--", "-p", "fix the bug"]);
+    assert.equal(res.status, 9, res.stderr);
+    assert.match(res.stderr, /Keeping the config read earlier/);
+  });
+
   it("moves before that when the agent runs handoff --move", () => {
     const t = workspace();
     const { leaseId, next } = runAgy(t, "fix the bug", {}, ASK_TO_MOVE);
@@ -156,7 +168,146 @@ execFileSync(process.execPath, [${JSON.stringify(resolve("dist/cli.mjs"))}, "han
       },
     });
     assert.equal(candidate?.account_id, "agy:default");
-    assert.match(lines.join("\n"), /checking again in 2h0\dm at .* when agy:default regains quota/);
+    assert.match(lines.join("\n"), /agy:default regains quota in 2h0\dm at /);
+  });
+
+  it("does not start a wait that only a refused sign-in could end", async () => {
+    const t = workspace();
+    const window = { window_id: "5h", eligible: false, probe_status: "auth_err" };
+    const routing = { candidates: [{ account_id: "agy:default", eligible: false, windows: [window] }] };
+    const { candidate } = await waitForAccount({
+      config: t.config,
+      route: async () => routing as unknown as RoutingResult,
+      pick: () => undefined,
+      log: () => {},
+      sleep: async () => assert.fail("slept"),
+    });
+    assert.equal(candidate, null);
+  });
+});
+
+/** Waits on a fake clock for `minutes`, unless an account takes the work first. */
+async function waitFor(
+  t: ReturnType<typeof workspace>,
+  minutes: number,
+  read: (now: number, minute: number) => void,
+  heldUntil?: (start: number) => Map<string, number>,
+) {
+  const start = Date.now();
+  let now = start;
+  const logged: string[] = [];
+  const told: string[] = [];
+  const over = new Error("time is up");
+  const found = await waitForAccount({
+    config: t.config,
+    route: async () => {
+      read(now, Math.round((now - start) / 60_000));
+      return t.pick({ nowMs: now, worktreePath: t.tmp });
+    },
+    pick: () => undefined,
+    ...(heldUntil ? { heldUntil: heldUntil(start) } : {}),
+    log: (line) => logged.push(line),
+    onWait: (message) => told.push(message),
+    now: () => now,
+    sleep: async (ms) => {
+      now += ms;
+      if (now > start + minutes * 60_000) throw over;
+    },
+  }).catch((err: unknown) => {
+    if (err !== over) throw err;
+    return null;
+  });
+  /** Wait messages, without the list of accounts that opens a wait. */
+  const said = logged.filter((line) => !line.startsWith("no account can take this"));
+  return { said, told, taken: found?.candidate?.account_id };
+}
+
+/** Every window of an account spent, with these resets and probe results. */
+function spend(
+  t: ReturnType<typeof workspace>,
+  accountId: string,
+  resetsAtMs: number | null,
+  now: number,
+  status: "ok" | "auth_err" = "ok",
+) {
+  const hours = resetsAtMs === null ? null : (resetsAtMs - now) / HOUR;
+  const ids = t.config.accounts.find((a) => a.id === accountId)!.windows.map((w) => w.id);
+  const windows = Object.fromEntries(ids.map((id) => [id, [0.99, hours] as [number, number | null]]));
+  t.quota(accountId, windows, { now, status, ...(status === "ok" ? {} : { error: "401" }) });
+}
+
+describe("what a wait says", () => {
+  it("names a sign-in refused after it started, once each time, to the log and the parent", async () => {
+    const t = workspace();
+    const reset = Date.now() + 2 * HOUR;
+    const { said, told } = await waitFor(t, 60, (now, minute) => {
+      const refused = (minute >= 10 && minute < 25) || minute >= 40;
+      spend(t, "agy:default", reset, now, refused ? "auth_err" : "ok");
+      spend(t, "claude:default", reset + HOUR, now);
+    });
+    const refusals = told.filter((line) => /^agy:default: auth error: 401 — run "hungry-agents login agy:default"$/.test(line));
+    assert.equal(refusals.length, 2);
+    assert.equal(said.filter((line) => line === refusals[0]).length, 2);
+    assert.equal(told.length, 3);
+  });
+
+  it("gives the time quota returns rather than a look at a signed-out account", async () => {
+    const t = workspace();
+    const reset = Date.now() + 3 * HOUR;
+    const { said } = await waitFor(t, 30, (now) => {
+      spend(t, "claude:default", reset, now);
+      spend(t, "agy:default", reset, now, "auth_err");
+    });
+    assert.equal(said.length, 1);
+    assert.match(said[0]!, /claude:default regains quota in 3h0\dm /);
+  });
+
+  it("names the next look for a held account, and takes it when the hold ends", async () => {
+    const t = workspace();
+    const { said, taken } = await waitFor(
+      t,
+      30,
+      (now) => {
+        t.use("agy:default", 0.1, 1, now);
+        spend(t, "claude:default", null, now, "auth_err");
+      },
+      (start) => new Map([["agy:default", start + 15 * 60_000]]),
+    );
+    assert.match(said[0]!, /checking again in 10m at .* to see whether agy:default is usable/);
+    assert.equal(taken, "agy:default");
+  });
+
+  it("is not repeated for a reset time that is unknown or moves by less than a minute", async () => {
+    for (const resetsAt of [() => null, (start: number, minute: number) => start + 2 * HOUR + ((minute * 7) % 900)]) {
+      const t = workspace();
+      const start = Date.now();
+      const { said, told } = await waitFor(t, 30, (now, minute) => {
+        for (const id of ["agy:default", "claude:default"]) spend(t, id, resetsAt(start, minute), now);
+      });
+      assert.equal(said.length, 1, said.join("\n"));
+      assert.equal(told.length, 1);
+    }
+  });
+});
+
+describe("the config during a wait", () => {
+  it("stays as last read while the file is broken or missing, and is followed once it reads again", () => {
+    const t = workspace();
+    const good = readFileSync(t.paths.configFile, "utf8");
+    const logged: string[] = [];
+    const refresh = configRefresher(t.config, t.paths, (line) => logged.push(line));
+    for (const breakIt of [() => writeFileSync(t.paths.configFile, `${good}\n[defaults\n`), () => rmSync(t.paths.configFile)]) {
+      breakIt();
+      assert.equal(refresh().accounts.length, 2);
+      assert.equal(refresh().accounts.length, 2);
+      writeFileSync(t.paths.configFile, good.replace("claude:default", "claude:renamed"));
+      assert.deepEqual(refresh().accounts.map((a) => a.id), ["agy:default", "claude:renamed"]);
+      writeFileSync(t.paths.configFile, good);
+      refresh();
+    }
+    assert.equal(logged.length, 2);
+    assert.match(logged[0]!, /^Keeping the config read earlier: Invalid TOML/);
+    assert.match(logged[1]!, /is missing$/);
   });
 });
 

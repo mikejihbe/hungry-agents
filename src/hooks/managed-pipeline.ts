@@ -5,7 +5,7 @@ import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { evaluateHookEvent } from "../scheduler/rollover-engine.js";
 import type { HookVerdict, NormalizedHookInput } from "../scheduler/rollover-types.js";
 import { importContextHookNotice } from "../session/import-context.js";
-import { hasFreshHandoff, hasReported, isQuotaSpent } from "../session/rotation.js";
+import { hasFreshHandoff, hasReported, isMoving } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { HungryConfig, LeaseState } from "../types.js";
 import { canaryNote } from "./canary.js";
@@ -67,8 +67,6 @@ function atStop(params: ManagedHookPipelineInput, verdict: HookVerdict, store: F
     // agy and grok take Stop output only as a reason to keep going.
     case "agy":
     case "grok": {
-      // A spent session is about to move; its mail waits for the next account.
-      if (isQuotaSpent(verdict.leaseState)) return verdict;
       const alreadyContinued = input.stopContinued === true;
       const continueWith = stopWakeDirective({ leaseId, alreadyContinued, store, paths });
       return continueWith ? { ...verdict, continueWith } : verdict;
@@ -89,6 +87,22 @@ function markTold(store: FsStateStore, leaseId: string, pending?: string, state?
   } catch {
     // told again on the next event
   }
+}
+
+/**
+ * The notice and mail left for this session, noting `told` along the way. Both stay
+ * where they are when this answer cannot carry them to its model, or the session is
+ * about to leave it.
+ */
+function takeNews({ leaseId, input }: ManagedHookPipelineInput, verdict: HookVerdict, store: FsStateStore, told?: LeaseState): string | undefined {
+  const { event, inSubagent } = input;
+  const lease = store.getLease(leaseId);
+  const held = (event === "PreToolUse" && !verdict.allow) || inSubagent || (lease && isMoving(store, lease));
+  const pending = held ? undefined : lease?.pending_notice;
+  markTold(store, leaseId, pending, told);
+  if (held) return undefined;
+  // Last, since it marks the mail as read: a hook killed while it waits for the lease would lose it.
+  return joinNotes(pending, drainAgentsForHook({ leaseId, event, store, paths: store.paths }));
 }
 
 function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
@@ -115,11 +129,9 @@ function runPipeline(params: ManagedHookPipelineInput): HookVerdict {
 
   // These hooks run around every model call, so say a quota notice once per state.
   const repeats = (harness === "agy" || harness === "opencode") && !opens;
-  const { pending_notice, notified_state } = store.getLease(leaseId) ?? {};
+  const { notified_state } = store.getLease(leaseId) ?? {};
   const quotaNotice = repeats && notified_state === verdict.leaseState ? undefined : verdict.systemNotice;
   const opening = opens ? [buildHungryAgentsSessionPreamble(leaseId, config, store), importContextHookNotice()] : [];
-  markTold(store, leaseId, pending_notice, repeats && quotaNotice ? verdict.leaseState : undefined);
-  // Last, since it marks the mail as read: a hook killed while it waits for the lease would lose it.
-  const mail = drainAgentsForHook({ leaseId, event, store, paths });
-  return { ...verdict, systemNotice: joinNotes(...opening, quotaNotice, pending_notice, mail) };
+  const news = takeNews(params, verdict, store, repeats && quotaNotice ? verdict.leaseState : undefined);
+  return { ...verdict, systemNotice: joinNotes(...opening, quotaNotice, news) };
 }
