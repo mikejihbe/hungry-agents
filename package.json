@@ -52,7 +52,7 @@
     "test:smoke:live": "npm run build && node dist/cli.mjs smoke --live --json",
     "test:smoke:matrix": "npm run build && node dist/cli.mjs smoke --matrix --json",
     "coverage": "node scripts/coverage.mjs",
-    "verify": "node --disable-warning=ExperimentalWarning .agents/skills/verify-quota-rollover/scripts/verify-rollover.mjs && node --disable-warning=ExperimentalWarning .agents/skills/verify-quota-rollover/scripts/verify-mail.mjs && node --disable-warning=ExperimentalWarning .agents/skills/verify-quota-rollover/scripts/verify-waiting.mjs",
+    "verify": "node --disable-warning=ExperimentalWarning .agents/skills/verify-quota-rollover/scripts/verify-rollover.mjs && node --disable-warning=ExperimentalWarning .agents/skills/verify-quota-rollover/scripts/verify-mail.mjs && node --disable-warning=ExperimentalWarning .agents/skills/verify-quota-rollover/scripts/verify-waiting.mjs && node --disable-warning=ExperimentalWarning .agents/skills/verify-quota-rollover/scripts/verify-replace.mjs",
     "check": "npm run typecheck && npm run lint && npm run knip && npm run layers && npm run coverage",
     "install-global": "npm install && npm run build && npm install -g . --force --allow-scripts=hungry-agents,node-pty"
   },

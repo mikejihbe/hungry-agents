@@ -59,6 +59,26 @@ const log = (line: string): void => {
   process.stderr.write(`[hungry-agents] ${line}\n`);
 };
 
+const logged = new Set<string>();
+
+/** Says what went wrong, once: a timer may run into it every second. */
+function logOnce(err: unknown): void {
+  // Each try to replace a file names a temporary file of its own.
+  const problem = (err instanceof Error ? err.message : String(err)).replace(/\.\d+\.[0-9a-f]{8}\.tmp/g, "");
+  if (!logged.has(problem)) log(problem);
+  logged.add(problem);
+}
+
+/** For work whose failure must not end this process, which would leave its harness running or lose its exit code. */
+function attempt<T>(work: () => T): T | undefined {
+  try {
+    return work();
+  } catch (err) {
+    logOnce(err);
+    return undefined;
+  }
+}
+
 /** Puts a terminal back after we stop a full-screen harness under it. */
 function restoreTerminal(): void {
   if (!process.stdin.isTTY) return;
@@ -180,6 +200,7 @@ interface MovingSession {
 }
 
 interface NextRun {
+  lease: LeaseRecord;
   placement: Placement;
   binary: string;
   argv: string[];
@@ -194,7 +215,7 @@ async function moveSession({ config, store, tier, task, lease, graceCalls }: Mov
   const spent = isQuotaSpent(lease.state);
   const { transcript, name } = exportSession(config, paths, lease);
   const prompt = namedPrompt(name, rotationPrompt(task, handoffPath, transcript, spent));
-  const left = leaveAccount(store, leaseId) ?? lease;
+  const left = attempt(() => leaveAccount(store, leaseId)) ?? lease;
   log(`Handing off from "${left.account_id}"; moving this session to another account.`);
 
   const refresh = configRefresher(config, paths, log);
@@ -213,17 +234,16 @@ async function moveSession({ config, store, tier, task, lease, graceCalls }: Mov
       ? pickRequestedMove((await route()).candidates, left, heldAccounts(left))
       : (await waitForQuota()).candidate;
   const binary = candidate && findBinary(HARNESS_BINARY_NAMES[candidate.cli]);
-  if (!binary) {
-    log(`Cannot move this session; the handoff is at ${handoffPath}. Run "hungry-agents status" to see why.`);
-    return null;
-  }
+  if (!binary) return null;
 
   const account = config.accounts.find((a) => a.id === candidate.account_id)!;
-  moveLease(store, leaseId, candidate, graceCalls);
+  const moved = moveLease(store, leaseId, candidate, graceCalls) ?? lease;
   if (name) {
-    store.updateLease(leaseId, (l) => {
-      l.session_name = name;
-    });
+    attempt(() =>
+      store.updateLease(leaseId, (l) => {
+        l.session_name = name;
+      }),
+    );
   }
   const dropped = droppedFlags(task, candidate.cli);
   const warning = dropped.length
@@ -232,6 +252,7 @@ async function moveSession({ config, store, tier, task, lease, graceCalls }: Mov
   if (warning) log(warning.trim());
   notifyParent(paths, leaseId, `Moved to ${account.id}.${warning}`);
   return {
+    lease: moved,
     placement: { account, modelSpec: candidate.model_spec },
     binary,
     argv: rotatedArgs(task, candidate.cli, withDroppedFlags(prompt, task, candidate.cli)),
@@ -274,12 +295,21 @@ async function runSession(): Promise<void> {
   const leaseId = lease.lease_id;
   const handoffPath = store.handoffFilePath(leaseId);
 
+  let lastRead = lease;
+  const readLease = (): LeaseRecord | null => {
+    const current = store.getLease(leaseId);
+    if (current) lastRead = current;
+    return current;
+  };
+
   const finish = (exitCode: number, recordedCode = exitCode): never => {
-    store.updateLease(leaseId, (l) => {
-      l.state = "EXITED";
-      l.ended_at_ms = Date.now();
-      l.exit_code = recordedCode;
-    });
+    attempt(() =>
+      store.updateLease(leaseId, (l) => {
+        l.state = "EXITED";
+        l.ended_at_ms = Date.now();
+        l.exit_code = recordedCode;
+      }),
+    );
     process.exit(exitCode);
   };
 
@@ -306,12 +336,13 @@ async function runSession(): Promise<void> {
       const model = modelSpec.model ? `, model=${modelSpec.model}` : "";
       log(`Leased "${account.id}" (${account.cli}, tier=${tier}${model}, lease=${leaseId.slice(0, 8)})`);
     }
+    const current = attempt(readLease) ?? lastRead;
     const { env, finalArgv } = prepareSessionLaunchConfig({
       account,
       modelSpec,
-      lease: store.getLease(leaseId) ?? lease,
+      lease: current,
       handoffFilePath: handoffPath,
-      userArgv: [...userArgv, ...nameArgs(account.cli, store.getLease(leaseId)?.session_name, headless)],
+      userArgv: [...userArgv, ...nameArgs(account.cli, current.session_name, headless)],
       paths,
       baseEnv: sessionEnv,
       config,
@@ -327,8 +358,8 @@ async function runSession(): Promise<void> {
       let stopped = false;
       let killTimer: NodeJS.Timeout | undefined;
       let recheckAt = 0;
-      const watch = setInterval(() => {
-        const current = store.getLease(leaseId);
+      const look = (): void => {
+        const current = readLease();
         if (stopped || !current || !isRotationDue(current, Date.now(), handoffPath)) return;
         // A headless run ends by itself when its turn does; only unstick it.
         if (headless && current.turn_ended_at_ms) return;
@@ -342,8 +373,9 @@ async function runSession(): Promise<void> {
         stopped = true;
         running.kill("SIGTERM");
         killTimer = setTimeout(() => running.kill("SIGKILL"), KILL_AFTER_MS);
-      }, WATCH_MS);
-      const naming = setInterval(() => syncWindowName(store, leaseId), NAME_MS);
+      };
+      const watch = setInterval(() => attempt(look), WATCH_MS);
+      const naming = setInterval(() => attempt(() => syncWindowName(store, leaseId)), NAME_MS);
       const done = (): void => {
         clearInterval(naming);
         clearInterval(watch);
@@ -371,14 +403,18 @@ async function runSession(): Promise<void> {
   for (let moves = 0; ; moves++) {
     const { code, stopped } = await runHarness(binary, argv, task.headless);
     if (stopped) restoreTerminal();
-    const latest = store.getLease(leaseId) ?? lease;
+    const latest = attempt(readLease) ?? lastRead;
     const move = !stoppedBySignal && hasMoreToDo(latest, stopped, task, store);
-    ensureFallbackHandoffOnExit(store, latest);
+    attempt(() => ensureFallbackHandoffOnExit(store, latest));
     if (!move) return finish(code ?? 0);
     if (moves >= maxMoves) return finish(EXIT_QUOTA_ROLLOVER);
 
-    const next = await moveSession({ config, store, tier, task, lease: latest, graceCalls });
-    if (!next) return finish(EXIT_QUOTA_ROLLOVER);
+    const next = await moveSession({ config, store, tier, task, lease: latest, graceCalls }).catch(logOnce);
+    if (!next) {
+      log(`Cannot move this session; the handoff is at ${handoffPath}. Run "hungry-agents status" to see why.`);
+      return finish(EXIT_QUOTA_ROLLOVER);
+    }
+    lastRead = next.lease;
     ({ placement, binary, argv } = next);
     if (next.transcript) sessionEnv["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"] = next.transcript;
     else delete sessionEnv["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"];

@@ -1,8 +1,9 @@
 import type { HookHarness } from "../hooks/adapters.js";
 import { VERSION } from "../types.js";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeFileAtomic } from "../files.js";
 import type { HungryPaths } from "../paths.js";
 import { ensureRunner, type Runner } from "./runner.js";
 
@@ -32,8 +33,7 @@ export function resolveDistBundlePaths(): DistBundlePaths {
 }
 
 export function writeJsonFile(file: string, value: unknown): void {
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(value, null, 2) + "\n", "utf8");
+  writeFileAtomic(file, JSON.stringify(value, null, 2) + "\n");
 }
 
 /** A JSON object from disk; empty when the file is missing or not readable as one. */
@@ -115,8 +115,7 @@ export function ensureHarnessPluginArtifacts(
   // agy hooks live in ~/.gemini/config/hooks.json (see agy-hooks.ts), not here.
 
   // OpenCode ignores `.mjs` files in its plugins folder.
-  mkdirSync(dirname(artifacts.opencodePluginStub), { recursive: true });
-  writeFileSync(
+  writeFileAtomic(
     artifacts.opencodePluginStub,
     `import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -127,7 +126,6 @@ const name = "opencode-plugin.mjs";
 const plugin = join(own && existsSync(join(own, name)) ? own : ${JSON.stringify(runner.installed)}, name);
 export default (await import(pathToFileURL(plugin).href)).default;
 `,
-    "utf8",
   );
   return artifacts;
 }

@@ -1,8 +1,7 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type HungryPaths, toSafeFileSlug } from "../paths.js";
 import { underLock } from "../state/file-lock.js";
-import { atomicWriteJson } from "../state/fs-store.js";
+import { atomicWriteJson, readStored } from "../state/fs-store.js";
 
 interface OverageLedgerFile {
   version: 1;
@@ -25,13 +24,8 @@ export function loadOverageLedger(
   nowMs: number = Date.now(),
 ): OverageLedgerFile {
   const period = new Date(nowMs).toISOString().slice(0, 7);
-  let saved: Partial<OverageLedgerFile> = {};
-  try {
-    const parsed = JSON.parse(readFileSync(ledgerPath(paths, accountId), "utf8")) as OverageLedgerFile;
-    if (parsed.period === period) saved = parsed;
-  } catch {
-    // nothing spent yet
-  }
+  const stored = readStored<OverageLedgerFile>(ledgerPath(paths, accountId));
+  const saved: Partial<OverageLedgerFile> = stored?.period === period ? stored : {};
   return {
     version: 1,
     account_id: accountId,

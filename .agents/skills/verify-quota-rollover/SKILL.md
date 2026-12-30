@@ -3,7 +3,7 @@ name: verify-quota-rollover
 description: >-
   Formally verify Hungry Agents quota rollover, file-lock mutual exclusion, paid-overflow
   accounting, and mail delivery with parent wake-up (CeilingGate, RolloverContinuity, StateNoticeDelivery, LockMutualExclusion,
-  PaidOverageAccounting, ResultDeliveredOnce, NoSleepOnUnread, ConcurrentReaders, MailBacklog). Use when editing src/scheduler/rollover-*, src/scheduler/engine.ts,
+  PaidOverageAccounting, ResultDeliveredOnce, NoSleepOnUnread, ConcurrentReaders, MailBacklog), and file replacement as Windows does it. Use when editing src/scheduler/rollover-*, src/scheduler/engine.ts,
   src/hooks/managed-pipeline.ts, src/hooks/adapters.ts, src/hooks/opencode-plugin.ts,
   src/handoff/fallback.ts, src/session/rotation.ts, src/launch/session-entry.ts, src/orchestration/close.ts,
   src/files.ts, src/state/file-lock.ts, src/state/fs-store.ts, src/overage/*, src/hooks/mail-watch.ts, src/hooks/hook-entry.ts,
@@ -23,7 +23,7 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 
 ## Coverage & sync commit
 
-- **Sync commit:** `15e8894a61a1c82db8870300e81b3bd98a29dc5e`
+- **Sync commit:** `538360798bc88dc57669f7f5a6ffbf35dc8f73d6`
 
 | File | Covered functions / logic | Rule(s) |
 | --- | --- | --- |
@@ -41,8 +41,8 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 | `src/session/rotation.ts` | `isQuotaSpent`, `hasFreshHandoff`, `isHandedOff`, `isRotationDue`, `hasReported`, `hasWorkLeft`, `isMoving`, `leaveAccount`, `moveLease`, `reopenLease`, `readSessionTask` | `CeilingGate`, `RolloverContinuity`, `LockMutualExclusion`, `ResultDeliveredOnce`, `NoSleepOnUnread` |
 | `src/launch/session-entry.ts` | `hasMoreToDo`, `runHarness` watch interval (`SETTLE_MS` / `IDLE_MS`), `runSession` rollover loop | `RolloverContinuity` |
 | `src/orchestration/close.ts` | `isRunning`, as `reopenLease` uses it | `LockMutualExclusion` |
-| `src/files.ts` | `writeFileAtomic`, `replaceFile` | `LockMutualExclusion`, `PaidOverageAccounting` |
-| `src/state/file-lock.ts` | `underLock`, `awaitLock` (`LOCK_STALE_MS` reclamation) | `LockMutualExclusion` |
+| `src/files.ts` | `writeFileAtomic`, `replaceFile`, `removeFile`, `whileHeld` | `LockMutualExclusion`, `PaidOverageAccounting` |
+| `src/state/file-lock.ts` | `underLock`, `take`, `release`, `clearStale` (`LOCK_STALE_MS` reclamation) | `LockMutualExclusion` |
 | `src/state/fs-store.ts` | `atomicWriteJson`, `updateQuotaFile`, `recordAccountRateLimit`, `updateLease`, `recordOptimisticTurnOnLease` | `LockMutualExclusion` |
 | `src/overage/account.ts` | `accountMaxOverageUsd` | `PaidOverageAccounting` |
 | `src/overage/classify.ts` | `isOverageSpendState` | `PaidOverageAccounting` |
@@ -54,7 +54,7 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 Check whether your change or recent commits touched verified code:
 
 ```bash
-git diff 5b96dcaa100ca3c23a338b9f6a2013cdf5b41ec8 -- \
+git diff 538360798bc88dc57669f7f5a6ffbf35dc8f73d6 -- \
   src/scheduler/rollover-policy.ts \
   src/scheduler/rollover-engine.ts \
   src/scheduler/engine.ts \
@@ -123,7 +123,22 @@ Flags are `--rule`, `--family`, `--runs`, `--seed`, `--bound-minutes`, `--no-rep
 ## Scope, bounds, and exclusions
 
 - **Bounds checked:** All 5 required harnesses (`claude`, `agy`, `grok`, `opencode`, `codex`); `interactive` and `headless` modes; `root` and `child` roles (`none -> current -> stale` result lifecycle); `wrap_up_grace_calls = 2`; `2` account stints; `4` quota bands (`40%`, `86%`, `91%`, `95%`), optimistic `Stop` boundary crossing (`89.6% -> 90.1%`), and one mid-stint window reset back to `40%`; `2` concurrent OS worker threads across deterministic `node:fs` syscall schedules; `300` `fast-check` runs per continuous property.
-- **Not covered by `verify-rollover.mjs`:** Windows `EPERM` open-handle `replaceFile` retry loops beyond POSIX `renameSync`, and whether real installed CLI binaries load our hook configs (`npm run test:smoke:matrix`).
+- **Not covered by `verify-rollover.mjs`:** files that Windows refuses to open, replace or delete (`verify-replace.mjs`, below), and whether real installed CLI binaries load our hook configs (`npm run test:smoke:matrix`).
+
+## File replacement on Windows
+
+`scripts/verify-replace.mjs` checks what happens when another process holds a file and Windows refuses to open, replace or delete it. `npm run verify` runs it after `verify-rollover.mjs`; it needs no Windows machine.
+
+```bash
+node --disable-warning=ExperimentalWarning .agents/skills/verify-quota-rollover/scripts/verify-replace.mjs [--rule <name>] [--json]
+```
+
+It bundles live `src/` with `node:fs` behind a simulated machine, which refuses chosen calls and keeps a fake clock. It refuses each filesystem call of a store write in turn, alone and beside a rename that never succeeds, and lets a second writer cut in at each retry. It also covers the callers that swallow a failed write, and the shared files that need a lock or an atomic replacement. Each kind of violation is replayed on an unmodified build in processes of its own.
+
+- `--help` lists the eight rules with `--rule`. The exit codes are the ones above.
+- Notices, hook times and session exits are compared with a clean run. If that run fails, the script exits `2` and checks nothing.
+- Each finding names what it assumes of Windows (`ASSUMPTIONS` in the script). Findings that assume `none` happen on any platform.
+- The retry, stale-lock and lock-wait times in `src/files.ts` and `src/state/file-lock.ts` depend on each other and on the hook timeout in `src/launch/harness-artifacts.ts`. `RetryFitsLockAndHook` checks that they still fit, so run it after changing any of them.
 
 ## Mail delivery and parent wake-up
 

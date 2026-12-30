@@ -1,8 +1,9 @@
 /** What Codex CLI needs written into an account's `CODEX_HOME`. */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { stringify } from "smol-toml";
+import { writeFileAtomic } from "../files.js";
 import { withCodexAppServer } from "../harness/codex-app-server.js";
 import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
 import type { SharedMcpServer, SharedMcpServers } from "../mcp/shared.js";
@@ -79,8 +80,7 @@ export function ensureCodexHooks(home: string, dataDir: string, source: string |
 
 /** Lets `hungry-agents` run without a prompt, and outside the sandbox that would block its state. */
 export function ensureCodexRules(home: string): void {
-  mkdirSync(join(home, "rules"), { recursive: true });
-  writeFileSync(join(home, "rules", "hungry-agents.rules"), 'prefix_rule(pattern=["hungry-agents"], decision="allow")\n');
+  writeFileAtomic(join(home, "rules", "hungry-agents.rules"), 'prefix_rule(pattern=["hungry-agents"], decision="allow")\n');
 }
 
 const codexServer = ({ url, headers, command, args, env }: SharedMcpServer) =>
@@ -121,7 +121,7 @@ export function writeCodexProfile(params: {
   const file = join(home, `${CODEX_PROFILE}.config.toml`);
   mkdirSync(home, { recursive: true, mode: 0o700 });
   // Headers and env often hold tokens.
-  writeFileSync(file, stringify(config), { mode: 0o600 });
+  writeFileAtomic(file, stringify(config), { mode: 0o600 });
   return file;
 }
 

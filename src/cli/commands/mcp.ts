@@ -5,6 +5,7 @@ import { addSharedServer, authDirFor, defaultTags, scopeLabel, type SharedEntry,
 import { loadSharedMcp, saveSharedMcp, type SharedMcpServer, sharedMcpPath } from "../../mcp/shared.js";
 import type { HungryPaths } from "../../paths.js";
 import { parseTagList } from "../../project/scope.js";
+import { underLock } from "../../state/file-lock.js";
 import { type Command, command, flag, JSON_FLAG, option, say, sayJson } from "../command.js";
 
 const ADD_EXAMPLES = MCP_ADD_EXAMPLES.split("\n").map((l) => l.trim());
@@ -153,8 +154,10 @@ export const MCP_COMMANDS: Record<string, Command> = {
       const entry = findEntry(paths, name, values.tags);
       if (!entry) return say(`unchanged: ${name} is not a shared server`);
       if (!values["dry-run"]) {
-        const { [entry.key]: _removed, ...kept } = loadSharedMcp(paths);
-        saveSharedMcp(paths, kept);
+        underLock(sharedMcpPath(paths), () => {
+          const { [entry.key]: _removed, ...kept } = loadSharedMcp(paths);
+          saveSharedMcp(paths, kept);
+        });
       }
       say(`${values["dry-run"] ? "would remove" : "removed"}: ${name} (${scopeLabel(entry.tags)})`);
     },

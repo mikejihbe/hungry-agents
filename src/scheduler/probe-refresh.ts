@@ -51,12 +51,15 @@ export async function ensureFreshProbesForRouting(
 ): Promise<{ refreshed: string[]; failed: string[] }> {
   const { cli, nowMs = Date.now(), maxAgeSec = config.defaults.max_probe_staleness_sec } = options;
   const minGapSec = Math.min(maxAgeSec, ROUTING_PROBE_MIN_INTERVAL_SEC);
-  const stale = config.accounts.filter(
-    (account) =>
-      (!cli || account.cli === cli) &&
-      !probeAttemptedWithin(paths, account.id, minGapSec, nowMs) &&
-      accountNeedsRoutingProbeRefresh(account, config.defaults, store, nowMs, maxAgeSec),
-  );
+  const stale = config.accounts.filter((account) => {
+    if ((cli && account.cli !== cli) || probeAttemptedWithin(paths, account.id, minGapSec, nowMs)) return false;
+    try {
+      return accountNeedsRoutingProbeRefresh(account, config.defaults, store, nowMs, maxAgeSec);
+    } catch {
+      // Its quota file is refused, so a probe could not store what it learns either.
+      return false;
+    }
+  });
   const modelLists = refreshModelLists(config.accounts.filter((a) => !cli || a.cli === cli), paths);
   const outcome = { refreshed: [] as string[], failed: [] as string[] };
   const probed = await Promise.all(

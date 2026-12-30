@@ -29,9 +29,14 @@ function awaitedChildren(store: FsStateStore, agents: AgentsStore, leaseId: stri
   const path = [...above, leaseId];
   const awaited = agents.listSpawnsForParent(leaseId).filter((spawn) => {
     if (spawn.ended_at_ms || path.includes(spawn.child_lease_id)) return false;
-    const child = store.getLease(spawn.child_lease_id);
-    if (!child) return Date.now() - spawn.created_at_ms < SPAWN_GRACE_MS;
-    return isProcessAlive(child.pid) && !isDone(store, agents, child, path);
+    try {
+      const child = store.getLease(spawn.child_lease_id);
+      if (!child) return Date.now() - spawn.created_at_ms < SPAWN_GRACE_MS;
+      return isProcessAlive(child.pid) && !isDone(store, agents, child, path);
+    } catch {
+      // Its lease is refused, so it may well be running unless it has reported.
+      return !agents.hasCurrentResult(spawn.child_lease_id);
+    }
   });
   return awaited.map((spawn) => spawn.child_lease_id);
 }

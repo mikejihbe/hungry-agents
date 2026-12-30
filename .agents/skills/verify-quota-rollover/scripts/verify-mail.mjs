@@ -52,8 +52,8 @@ function keepInMemory() {
     existsSync: (path) => files.has(path) || within(path).length > 0,
     readFileSync: (path) => at(path).data,
     writeFileSync: (path, data, options) => (options?.flag === "wx" && files.has(path) ? fail("EEXIST") : put(path, data)),
-    openSync: (path, flag) => (flag === "wx" && files.has(path) ? fail("EEXIST") : (put(path, ""), "in memory")),
-    statSync: at,
+    openSync: (path, flag) => (flag === "wx" && files.has(path) ? fail("EEXIST") : (put(path, ""), { memory: path })),
+    statSync: (path, options) => (options?.throwIfNoEntry === false ? files.get(path) : at(path)),
     renameSync: (from, to) => void (files.set(to, at(from)), files.delete(from)),
     rmSync: (path) => [path, ...within(path)].forEach((file) => files.delete(file)),
     readdirSync: (dir) => within(dir).map((path) => path.slice(dir.length + 1)).filter((name) => !name.includes("/")),
@@ -64,8 +64,9 @@ function keepInMemory() {
     const real = fs[name];
     fs[name] = (path, ...rest) => (String(path).startsWith(MEMORY) ? call(path, ...rest) : real(path, ...rest));
   }
-  const { closeSync } = fs;
-  fs.closeSync = (fd) => fd === "in memory" || closeSync(fd);
+  const { closeSync, writeSync } = fs;
+  fs.closeSync = (fd) => fd.memory !== undefined || closeSync(fd);
+  fs.writeSync = (fd, ...rest) => (fd.memory !== undefined ? put(fd.memory, rest[0]) : writeSync(fd, ...rest));
   syncBuiltinESMExports();
   const sqlite = createRequire(import.meta.url)("node:sqlite");
   const { DatabaseSync } = sqlite;
