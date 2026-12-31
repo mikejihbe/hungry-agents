@@ -6,7 +6,7 @@ import { KILL_AFTER_MS, isProcessAlive, type LiveProcess, liveProcess } from "..
 import type { LeaseRecord } from "../types.js";
 import { AgentsStore, openAgentsStore } from "./db.js";
 import { listDescendantLeases } from "./root-lease.js";
-import { execRex, rexServerTarget } from "./terminal-backends/rex-cli.js";
+import { resolveTerminalBackend } from "./terminal-backends/registry.js";
 import { parseHandle } from "./terminal-backends/types.js";
 
 interface ClosedSession {
@@ -81,28 +81,21 @@ async function closeOne(
   agents: AgentsStore,
   lease: LeaseRecord,
 ): Promise<ClosedSession> {
-  const notes: string[] = [];
-  let windowClosed = false;
   const spawn = agents.getSpawnByChild(lease.lease_id);
-  const { block_id: block, borrowed } = parseHandle(spawn?.backend_handle_json ?? null);
+  const handle = parseHandle(spawn?.backend_handle_json ?? null);
   // A resumed session runs in the user's own shell; don't close that.
-  if (spawn?.terminal_backend === "rex" && block && !borrowed) {
-    const res = execRex([...rexServerTarget(process.env), "block", "close", block]);
-    windowClosed = res.status === 0;
-    notes.push(
-      windowClosed ? "closed Rex block" : `rex block close: ${res.stderr.trim() || `exit ${res.status}`}`,
-    );
-  }
+  const window = spawn && !handle.borrowed ? resolveTerminalBackend(spawn.terminal_backend).close?.(handle) : undefined;
+  const windowClosed = window?.closed ?? false;
 
   const left = await endProcesses(lease, windowClosed);
   const stopped = !left && recordEnd(store, lease);
   if (stopped) agents.endSpawn(lease.lease_id, Date.now());
-  notes.push(stopped ? "session stopped" : whyNotStopped(lease, left));
+  const outcome = stopped ? "session stopped" : whyNotStopped(lease, left);
   return {
     child_lease_id: lease.lease_id,
     stopped,
     window_closed: windowClosed,
-    detail: notes.join("; "),
+    detail: window ? `${window.detail}; ${outcome}` : outcome,
   };
 }
 

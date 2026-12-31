@@ -11,7 +11,7 @@ import {
   rexServerReachable,
   writeRexEnvFile,
 } from "../src/orchestration/terminal-backends/rex-cli.js";
-import { nameRexWindow, rexBackend, spawnChildInRex } from "../src/orchestration/terminal-backends/rex.js";
+import { rexBackend, spawnChildInRex } from "../src/orchestration/terminal-backends/rex.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import type { SpawnRow } from "../src/orchestration/types.js";
 import { runSpawn } from "../src/orchestration/spawn.js";
@@ -171,7 +171,7 @@ test("a session's name goes on its window, unless someone else named it or it is
     const windows = [{ window_id: "window:1", label, layers: [{ blocks: blocks.map((block_id) => ({ block_id })) }] }];
     writeFileSync(log, "");
     await withEnv({ FAKE_REX_LOG: log, FAKE_REX_WINDOWS_JSON: JSON.stringify(windows) }, () =>
-      nameRexWindow({ ...process.env, ...useFakeRex, REX_BLOCK: "block:me" }, "Fix login", "Old name"),
+      rexBackend.name!({ ...process.env, ...useFakeRex, REX_BLOCK: "block:me" }, "Fix login", "Old name"),
     );
     const renamed = readFileSync(log, "utf8").split("\n").find((line) => line.includes('"rename"'));
     assert.equal(renamed ? (JSON.parse(renamed) as string[]).at(-1) : null, expected, label);

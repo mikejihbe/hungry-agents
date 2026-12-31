@@ -51,6 +51,15 @@ if (cmd === "block" && args[0] === "ls") {
   process.exit(0);
 }
 
+if (cmd === "block" && args[0] === "close") {
+  process.exit(0);
+}
+
+if (cmd === "session" && args[0] === "ls") {
+  process.stdout.write(JSON.stringify({ sessions: [{ session_id: "session:fake", label: "work" }] }) + "\n");
+  process.exit(0);
+}
+
 if (cmd === "window" && args[0] === "ls") {
   process.stdout.write(JSON.stringify({ windows: JSON.parse(process.env.FAKE_REX_WINDOWS_JSON ?? "[]") }) + "\n");
   process.exit(0);

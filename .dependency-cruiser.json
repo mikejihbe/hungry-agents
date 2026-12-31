@@ -55,6 +55,13 @@
       "to": { "path": "^src/smoke/" }
     },
     {
+      "name": "rex-stays-behind-its-backend",
+      "comment": "Agent features work with no terminal backend. Call TerminalBackend through terminal-backends/registry.ts, and add an optional method there if Rex must do something new. The preamble only asks whether it is inside Rex, and hooks must not load every backend to do so.",
+      "severity": "error",
+      "from": { "path": "^src/", "pathNot": "^src/(orchestration/terminal-backends/|hooks/session-preamble[.]ts$)" },
+      "to": { "path": "^src/orchestration/terminal-backends/rex" }
+    },
+    {
       "name": "src-does-not-import-test",
       "comment": "Tests are not shipped. Move the helper into src if the product needs it.",
       "severity": "error",
