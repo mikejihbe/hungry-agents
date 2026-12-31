@@ -42,7 +42,7 @@ See `src/orchestration/terminal-backends/types.ts`:
 - **`prepare(paths, rootLeaseId, detach)`** — runs before an account is chosen; throws why a child can't start, else says whether it will be detached
 - **`start(plan)`** — starts the child and returns its pid, handle and log path, as far as the backend knows them
 - **`abandon(handle)`**, **`close(handle)`** (optional) — end what `start` opened
-- **`hostId`**, **`adopt`**, **`name`**, **`locator`** (optional) — for a host whose windows the user's own sessions run in: which terminal this is, show it as a child's, name it, and find it for `sessions`
+- **`hostId`**, **`adopt`**, **`name`**, **`locator`** (optional) — for a host whose windows the user's own sessions run in: which terminal this is, show it as a child's, name it, and find it for `agents status`
 - **`deliverNudge(paths, handle, { body, submit })`** — must fail closed with `{ delivered: false, detail }` when not installed
 - **`handle_json`** — stored in `spawns.backend_handle_json`; core HA never parses vendor-specific fields except for status display
 
