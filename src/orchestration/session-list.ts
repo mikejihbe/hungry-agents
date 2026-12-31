@@ -13,6 +13,7 @@ import { readClaudeSessionTitle } from "../session/cross-provider-resume.js";
 import { buildChildStatus } from "./status.js";
 import {
   execRex,
+  type RexWindow,
   resolveRexBinary,
   rexServerTarget,
 } from "./terminal-backends/rex-cli.js";
@@ -51,10 +52,10 @@ function claudeSessionTitle(sessionId: string, projectDirs: string[]): string | 
 }
 
 /** What a session is called now, without asking its harness to export it. */
-export function leaseName(lease: LeaseRecord, paths: HungryPaths, projectDirs = claudeProjectDirs(paths)): string | null {
+export function leaseName(lease: LeaseRecord, paths: HungryPaths, projectDirs = () => claudeProjectDirs(paths)): string | null {
   const shown =
     lease.cli === "claude" && lease.harness_session_id
-      ? claudeSessionTitle(lease.harness_session_id, projectDirs)
+      ? claudeSessionTitle(lease.harness_session_id, projectDirs())
       : null;
   return preferredName(lease.cli, shown, lease.session_name);
 }
@@ -87,11 +88,6 @@ function terminalOf(sessionPid: number): string | null {
   const tty = ps(["-o", "tty=", "-p", String(sessionPid)]).trim();
   if (!tty) return null;
   return /^\?+$/.test(tty) ? "headless" : tty;
-}
-
-interface RexWindow {
-  label: string;
-  layers?: { blocks?: { block_id: string }[] }[];
 }
 
 /** block id → "<rex session> › window <position> <name>" */
@@ -178,7 +174,7 @@ export function buildSessionTree(
         warning:
           health && health.suspicion !== "ok" ? health.suspicion_detail : null,
         unread: health?.unread_to_child ?? 0,
-        title: leaseName(lease, paths, (projectDirs ??= claudeProjectDirs(paths))),
+        title: leaseName(lease, paths, () => (projectDirs ??= claudeProjectDirs(paths))),
         where,
         directory: lease.worktree_path,
         started_at_ms: lease.started_at_ms,

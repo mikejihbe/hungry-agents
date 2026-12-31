@@ -27,11 +27,10 @@ import {
   ensureHarnessPluginArtifacts,
   readJsonObject,
   resolveDistBundlePaths,
-  writeJsonFile,
 } from "../launch/harness-artifacts.js";
 import { agyManagedPath, sharedMcpPath, syncAgyMcp, syncGrokMcp, withoutGrokMcp } from "../mcp/shared.js";
 import { type HungryPaths, oldShimsDir, resolveHungryPaths } from "../paths.js";
-import { FsStateStore } from "../state/fs-store.js";
+import { atomicWriteJson, FsStateStore } from "../state/fs-store.js";
 import type { AccountSpec } from "../types.js";
 
 interface InstallManifest {
@@ -227,7 +226,7 @@ export function runInstall(
       opts.installDaemon && platform === "darwin" ? installLaunchdDaemon(home, paths.daemonLogFile) : null,
     systemd_unit_dir: opts.installDaemon && platform === "linux" ? installSystemdDaemon(home) : null,
   };
-  writeJsonFile(paths.installManifestFile, manifest);
+  atomicWriteJson(paths.installManifestFile, manifest);
   return { ...manifest, removed };
 }
 
@@ -238,7 +237,7 @@ function editJson(change: Change, file: string, edit: (root: Record<string, unkn
   edit(root);
   if (JSON.stringify(root) === before) return;
   const rest = Object.values(root).some((value) => Object.keys(Object(value)).length > 0 || Object(value) !== value);
-  change(`hungry-agents entries in ${file}`, () => (rest ? writeJsonFile(file, root) : rmSync(file)));
+  change(`hungry-agents entries in ${file}`, () => (rest ? atomicWriteJson(file, root) : rmSync(file)));
 }
 
 /** What launching a session leaves in the folders its harness reads. */

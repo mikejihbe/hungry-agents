@@ -3,6 +3,7 @@ import { VERSION } from "../types.js";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { atomicWriteJson } from "../state/fs-store.js";
 import { writeFileAtomic } from "../files.js";
 import type { HungryPaths } from "../paths.js";
 import { ensureRunner, type Runner } from "./runner.js";
@@ -30,10 +31,6 @@ export function resolveDistBundlePaths(): DistBundlePaths {
     mcpMjs: join(distDir, "mcp.mjs"),
     rexLaunchMjs: join(distDir, "rex-launch.mjs"),
   };
-}
-
-export function writeJsonFile(file: string, value: unknown): void {
-  writeFileAtomic(file, JSON.stringify(value, null, 2) + "\n");
 }
 
 /** A JSON object from disk; empty when the file is missing or not readable as one. */
@@ -90,25 +87,25 @@ export function ensureHarnessPluginArtifacts(
 ): ReturnType<typeof harnessArtifactPaths> {
   const runner = currentRunner(paths.dataDir, options);
   const artifacts = harnessArtifactPaths(paths);
-  writeJsonFile(join(artifacts.claudePluginDir, ".claude-plugin", "plugin.json"), {
+  atomicWriteJson(join(artifacts.claudePluginDir, ".claude-plugin", "plugin.json"), {
     name: "hungry-agents",
     version: VERSION,
     description: "Quota-paced 85% drain warning, 90% rollover, and budget MCP tools",
   });
   // Stays running while the session is idle, so a child's result can start a turn.
   const mailWatch = { ...hookCommand(runner, "claude", "MailWatch", 86_400), asyncRewake: true };
-  writeJsonFile(join(artifacts.claudePluginDir, "hooks", "hooks.json"), {
+  atomicWriteJson(join(artifacts.claudePluginDir, "hooks", "hooks.json"), {
     hooks: {
       ...claudeFormatHooks(runner, "claude"),
       Stop: [{ hooks: [hookCommand(runner, "claude", "Stop"), mailWatch] }],
       SessionStart: [{ hooks: [hookCommand(runner, "claude", "SessionStart"), mailWatch] }],
     },
   });
-  writeJsonFile(join(artifacts.claudePluginDir, ".mcp.json"), {
+  atomicWriteJson(join(artifacts.claudePluginDir, ".mcp.json"), {
     mcpServers: { "hungry-agents": hungryMcpServer(runner) },
   });
 
-  writeJsonFile(join(artifacts.grokCompatConfigDir, "settings.json"), {
+  atomicWriteJson(join(artifacts.grokCompatConfigDir, "settings.json"), {
     hooks: claudeFormatHooks(runner, "grok", 4),
   });
 

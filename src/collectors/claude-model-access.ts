@@ -1,21 +1,20 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { withCurrentModel } from "../config/models.js";
-import { claudeConfigDir, unsignedEnv } from "../harness/account-home.js";
+import { claudeConfigDir, accountEnv } from "../harness/account-home.js";
 import { hasFlag } from "../harness/argv.js";
 import { commandFor } from "../harness/find-binary.js";
 import { parseJsonLines } from "../jsonl.js";
+import { resolveClaudeConfigDir } from "./claude-oauth-refresh.js";
 import type { HungryPaths } from "../paths.js";
-import { underLock } from "../state/file-lock.js";
+import { underSlowLock } from "../state/file-lock.js";
 import { atomicWriteJson } from "../state/fs-store.js";
 import { type AccountSpec, CAPABILITY_TIERS, type CapabilityTier, type ModelTierSpec } from "../types.js";
 
 const PROBE_TIMEOUT_MS = 10_000;
-const CHECKING_MS = PROBE_TIMEOUT_MS + 2_000;
 const CACHE_MS = 4 * 60 * 60_000;
 const RETRY_MS = 5 * 60_000;
 
@@ -24,16 +23,14 @@ export const requiresUsageCredits = (text: string): boolean =>
   /\b(credits_required|(?:model_)?requires[ _]usage[ _]credits)\b/i.test(text);
 
 type Access = "allowed" | "credits_required" | "unknown";
-type AccessEntry = { status: Access | "checking"; expiresAt: number };
 
-function readAccess(file: string): AccessEntry | null {
+/** The cached answer, or null when there is none or it has expired. */
+function readAccess(file: string): Access | null {
   try {
-    const entry = JSON.parse(readFileSync(file, "utf8")) as Partial<AccessEntry> | null;
+    const entry = JSON.parse(readFileSync(file, "utf8")) as { status?: unknown; expiresAt?: unknown } | null;
     if (typeof entry?.expiresAt !== "number" || entry.expiresAt <= Date.now()) return null;
-    const { status, expiresAt } = entry;
-    if (status === "allowed" || status === "credits_required" || status === "unknown" || status === "checking") {
-      return { status, expiresAt };
-    }
+    const { status } = entry;
+    if (status === "allowed" || status === "credits_required" || status === "unknown") return status;
   } catch {
     // A missing or damaged cache can be refreshed.
   }
@@ -42,7 +39,7 @@ function readAccess(file: string): AccessEntry | null {
 
 async function probe(account: AccountSpec, model: string, binary: string): Promise<Access> {
   const env: NodeJS.ProcessEnv = {
-    ...unsignedEnv(), ...account.env, CLAUDE_CONFIG_DIR: claudeConfigDir(account), DISABLE_PROMPT_CACHING: "1",
+    ...accountEnv(account, { CLAUDE_CONFIG_DIR: claudeConfigDir(account), DISABLE_PROMPT_CACHING: "1" }),
   };
   delete env["CLAUDECODE"];
   delete env["HUNGRY_AGENTS_LEASE_ID"];
@@ -72,37 +69,22 @@ function readProbeResult(result: Record<string, unknown>): Access {
 
 async function cachedAccess(account: AccountSpec, model: string, binary: string, paths: HungryPaths): Promise<Access> {
   const dir = join(paths.stateDir, "model-access");
-  const key = createHash("sha256").update(JSON.stringify([account.id, resolve(claudeConfigDir(account)), model])).digest("hex");
+  const key = createHash("sha256").update(JSON.stringify([account.id, resolveClaudeConfigDir(account), model])).digest("hex");
   const file = join(dir, key + ".json");
   mkdirSync(dir, { recursive: true });
-  for (;;) {
-    const checking: AccessEntry = { status: "checking", expiresAt: Date.now() + CHECKING_MS };
-    const entry = readAccess(file) ?? underLock(file, () => {
-      const cached = readAccess(file);
-      if (cached) return cached;
-      atomicWriteJson(file, checking);
-      return null;
-    });
-    if (!entry) return completeProbe(account, model, binary, file, checking);
-    if (entry.status !== "checking") return entry.status;
-    await delay(100);
-  }
-}
+  // One launcher asks; the rest wait for its answer.
+  const times = { staleMs: PROBE_TIMEOUT_MS + 2_000, waitMs: PROBE_TIMEOUT_MS + 3_000 };
+  return readAccess(file) ?? underSlowLock(`${file}.lock`, times, async () => readAccess(file) ?? askAndRecord());
 
-async function completeProbe(
-  account: AccountSpec, model: string, binary: string, file: string, checking: AccessEntry,
-): Promise<Access> {
-  // The reservation expires if the launcher dies. The lock only covers file I/O.
-  const status = await probe(account, model, binary).catch((): Access => "unknown");
-  try {
-    underLock(file, () => {
-      if (readAccess(file)?.expiresAt !== checking.expiresAt) return;
+  async function askAndRecord(): Promise<Access> {
+    const status = await probe(account, model, binary).catch((): Access => "unknown");
+    try {
       atomicWriteJson(file, { status, expiresAt: Date.now() + (status === "unknown" ? RETRY_MS : CACHE_MS) });
-    });
-  } catch {
-    // A failed cache update does not make the answer unusable for this launch.
+    } catch {
+      // A failed cache update does not make the answer unusable for this launch.
+    }
+    return status;
   }
-  return status;
 }
 
 interface LaunchModel {

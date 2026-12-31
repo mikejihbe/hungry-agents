@@ -34,11 +34,15 @@ export const opencodeConfigDir = (account: AccountSpec): string =>
 export const codexHome = (account: AccountSpec): string =>
   account.env["CODEX_HOME"] ?? join(account.profile_dir, "codex");
 
-export const codexEnv = (account: AccountSpec): NodeJS.ProcessEnv => ({
+/** The environment to run this account's CLI in: ours unsigned, then the account's, then `extra`. */
+export const accountEnv = (account: AccountSpec, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
   ...unsignedEnv(),
   ...account.env,
-  CODEX_HOME: codexHome(account),
+  ...extra,
 });
+
+export const codexEnv = (account: AccountSpec): NodeJS.ProcessEnv =>
+  accountEnv(account, { CODEX_HOME: codexHome(account) });
 
 /** GROK_HOME isolates sign-in and sessions while HOME keeps ~/.gitconfig and ~/.ssh. */
 export function grokEnv(account: AccountSpec) {

@@ -1,5 +1,5 @@
 import type { AccountQuotaFile, LeaseRecord, StoredWindowQuote } from "../types.js";
-import { FsStateStore } from "../state/fs-store.js";
+import { type FsStateStore, isActiveLease } from "../state/fs-store.js";
 
 /**
  * Batches lease listings and per-account quota file reads for one routing or hook pass.
@@ -14,10 +14,10 @@ export class StoreEvaluationContext {
     return (this.leases ??= this.store.listAllLeases());
   }
 
-  /** As `FsStateStore.getActiveLeases` counts them, from this pass's one listing. */
+  /** From this pass's one listing. */
   activeLeaseCount(accountId: string): number {
     return this.allLeases().filter(
-      (l) => l.account_id === accountId && l.state !== "EXITED" && !l.between_accounts,
+      (l) => l.account_id === accountId && isActiveLease(l),
     ).length;
   }
 

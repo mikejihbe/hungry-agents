@@ -12,7 +12,7 @@ import {
 import { detectOpenCodeEndpoint, stripTrailingV1 } from "../../config/opencode-endpoint.js";
 import { saveConfig, updateConfig } from "../../config/schema.js";
 import { type HungryPaths, toSafeFileSlug } from "../../paths.js";
-import { claudeConfigDir, codexHome, unsignedEnv } from "../../harness/account-home.js";
+import { claudeConfigDir, codexHome, accountEnv } from "../../harness/account-home.js";
 import { type CursorIsolationPlan, ensureCursorIsolatedHome, planCursorIsolation } from "../../launch/cursor-isolation.js";
 import { ensureGrokProfileHooks, ensureOpenCodeProviderConfig } from "../../launch/profile-setup.js";
 import { commandFor, findBinary } from "../../harness/find-binary.js";
@@ -179,7 +179,7 @@ function signInCommand(account: AccountSpec) {
   const own = SIGN_IN[account.cli]?.(account) ?? {};
   return {
     args: own.args ?? ["login"],
-    env: { ...unsignedEnv(), ...account.env, ...own.env },
+    env: accountEnv(account, own.env),
     cwd: "cwd" in own ? own.cwd : account.profile_dir,
   };
 }

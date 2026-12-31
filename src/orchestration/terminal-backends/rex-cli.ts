@@ -38,6 +38,12 @@ export function isInsideRexTerminal(
   return block.startsWith("block:") || block.length >= 4;
 }
 
+export interface RexWindow {
+  window_id: string;
+  label: string;
+  layers?: { blocks?: { block_id: string }[] }[];
+}
+
 /** `rex ls -q` — quick reachability probe. */
 export function rexServerReachable(env: NodeJS.ProcessEnv = process.env): boolean {
   return execRex(["ls", "-q"], { env }).status === 0;

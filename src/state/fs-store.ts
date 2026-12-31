@@ -24,6 +24,9 @@ const LEASE_RETENTION_MS = 7 * 24 * 3600 * 1000;
 /** How long one listing tries again, whatever number of leases is refused: a hook makes several. */
 const LISTING_RETRY_MS = 250;
 
+/** Whether a lease counts against its account's concurrency. */
+export const isActiveLease = (lease: LeaseRecord): boolean => lease.state !== "EXITED" && !lease.between_accounts;
+
 export function atomicWriteJson(targetPath: string, data: unknown): void {
   writeFileAtomic(targetPath, JSON.stringify(data, null, 2) + "\n");
 }
@@ -406,11 +409,7 @@ export class FsStateStore {
   getActiveLeases(accountId?: string): LeaseRecord[] {
     return this.listAllLeases()
       .filter(
-        (l) =>
-          l.state !== "EXITED" &&
-          !l.between_accounts &&
-          (accountId === undefined || l.account_id === accountId),
-      )
+(l) => isActiveLease(l) && (accountId === undefined || l.account_id === accountId))
       .sort((a, b) => b.started_at_ms - a.started_at_ms);
   }
 
