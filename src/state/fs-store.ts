@@ -62,6 +62,7 @@ export interface CreateLeaseInput {
   cli: HarnessId;
   tier: CapabilityTier;
   model_id?: string | null | undefined;
+  model_tier?: CapabilityTier | undefined;
   pid: number;
   pid_started?: string | undefined;
   host?: string;

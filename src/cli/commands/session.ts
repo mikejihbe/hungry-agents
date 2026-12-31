@@ -4,8 +4,7 @@ import { namedPrompt, preferredName } from "../../harness/session-name.js";
 import { leaseForSession, resolveResumeParent } from "../../orchestration/attach.js";
 import { markFinished, NOT_MANAGED, writeExplicitHandoff } from "../../handoff/fallback.js";
 import type { HungryPaths } from "../../paths.js";
-import { selectAccount } from "../../scheduler/engine.js";
-import { ensureFreshProbesForRouting } from "../../scheduler/probe-refresh.js";
+import { modelAccessOverride } from "../../collectors/claude-model-access.js";
 import {
   buildImportedSessionMarkdown,
   isLikelyHungryLeaseId,
@@ -51,9 +50,8 @@ import { leaseNotFound } from "../errors.js";
 export async function routeFresh(
   { config, store, paths, tier, cli }: Invocation,
   only: HarnessId | undefined = cli,
-): Promise<ReturnType<typeof selectAccount>> {
-  await ensureFreshProbesForRouting(config, store, paths, { cli: only });
-  return selectAccount(config, store, { tier, cli: only, worktreePath: process.cwd() });
+) {
+  return routeWorkForTier(config, store, paths, { tier, cli: only, emitScope: false });
 }
 
 export async function runOpen(
@@ -68,6 +66,7 @@ export async function runOpen(
     tier,
     cli: opts.cli,
     worktreePath: opts.worktreePath,
+    keepModel: modelAccessOverride(opts.extraArgs),
   });
   if (!chosen) {
     throw new Error(
@@ -79,6 +78,7 @@ export async function runOpen(
     cli: chosen.cli,
     accountId: chosen.account_id,
     tier,
+    modelChoice: chosen,
     cliArgs: opts.extraArgs ?? [],
   });
   return {
@@ -97,7 +97,7 @@ function previewLaunch(
   store: FsStateStore,
   paths: HungryPaths,
   tier: CapabilityTier,
-  chosen: NonNullable<ReturnType<typeof selectAccount>["chosen"]>,
+  chosen: NonNullable<Awaited<ReturnType<typeof routeFresh>>["chosen"]>,
 ) {
   const account = config.accounts.find((a) => a.id === chosen.account_id)!;
   const lease = newLease({
@@ -106,6 +106,7 @@ function previewLaunch(
     cli: account.cli,
     tier,
     model_id: chosen.model_spec.model,
+    model_tier: chosen.model_tier,
     pid: process.pid,
     host: hostname(),
     worktree_path: process.cwd(),

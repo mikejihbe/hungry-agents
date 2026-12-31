@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { removeFile } from "../files.js";
 import { unsignedEnv } from "../harness/account-home.js";
 import { buildHeadlessArgs, buildInteractiveArgs, HEADLESS } from "../harness/argv.js";
-import { CAPABILITY_TIERS, type CapabilityTier, HARNESS_IDS, type HarnessId } from "../types.js";
+import { type CandidateEvaluation, CAPABILITY_TIERS, type CapabilityTier, HARNESS_IDS, type HarnessId } from "../types.js";
 import type { DistBundlePaths } from "../launch/harness-artifacts.js";
 import { IMPORT_CONTEXT_FILE_ENV } from "./import-context.js";
 
@@ -12,6 +12,8 @@ export interface SessionLaunchRequest {
   cli: HarnessId;
   accountId?: string | undefined;
   tier?: CapabilityTier | undefined;
+  /** The model the launcher chose with the account. */
+  modelChoice?: Pick<CandidateEvaluation, "model_tier" | "model_spec"> | undefined;
   cliArgs: string[];
   /** Present when we built the argv. Raw harness args need to be interpreted. */
   task?: Pick<SessionTask, "promptAt" | "headless"> | undefined;
@@ -73,6 +75,13 @@ function validTask(task: unknown, args: string[]): boolean {
     Number.isInteger(promptAt) && promptAt >= -1 && promptAt < args.length;
 }
 
+function validModelChoice(choice: unknown): boolean {
+  if (choice === undefined) return true;
+  if (!choice || typeof choice !== "object") return false;
+  const { model_tier: tier, model_spec: spec } = choice as Record<string, unknown>;
+  return (tier === undefined || CAPABILITY_TIERS.some((t) => t === tier)) && Boolean(spec) && typeof spec === "object";
+}
+
 function validOptions(req: Record<string, unknown>): boolean {
   const { accountId, resumeLeaseId, parentLeaseId, importContextFile, leaseOutFile, sessionName, attachAsChild, maxRollovers } = req;
   const texts = [accountId, resumeLeaseId, parentLeaseId, importContextFile, leaseOutFile, sessionName];
@@ -87,7 +96,7 @@ function readRequestFile(file: string): SessionLaunchRequest {
   const req = json as Record<string, unknown>;
   const { cli, tier, cliArgs, task } = req;
   if (!HARNESS_IDS.some((id) => id === cli) || (tier !== undefined && !CAPABILITY_TIERS.some((t) => t === tier))
-    || !validArgs(cliArgs) || !validTask(task, cliArgs) || !validOptions(req)) {
+    || !validArgs(cliArgs) || !validTask(task, cliArgs) || !validOptions(req) || !validModelChoice(req["modelChoice"])) {
     throw new Error("Invalid session launch request");
   }
   return req as unknown as SessionLaunchRequest;

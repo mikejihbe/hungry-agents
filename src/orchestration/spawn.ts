@@ -1,3 +1,4 @@
+import { modelAccessOverride } from "../collectors/claude-model-access.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { loadConfig } from "../config/schema.js";
@@ -124,7 +125,9 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
   const backend = resolveTerminalBackend(backendId);
   const detached = await backend.prepare(paths, rootLeaseId, opts.detach);
 
-  const { chosen } = await routeWorkForTier(config, store, paths, { tier, cli: opts.cli });
+  const { chosen } = await routeWorkForTier(config, store, paths, {
+    tier, cli: opts.cli, keepModel: modelAccessOverride(opts.extraArgs),
+  });
   if (!chosen) {
     throw new Error(
       `No eligible account for tier "${tier}"${opts.cli ? ` cli=${opts.cli}` : ""}. Run hungry-agents status.`,
@@ -139,6 +142,7 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
     cli,
     accountId: account_id,
     tier,
+    modelChoice: chosen,
     ...args,
     parentLeaseId,
     maxRollovers: opts.maxRollovers,
