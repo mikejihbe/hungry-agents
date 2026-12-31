@@ -1,3 +1,4 @@
+import { HARNESS_FOOTPRINT } from "../src/launch/harness-footprint.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,25 +8,21 @@ import {
   buildAgySessionSettings,
   ensureAgyProfileIntegration,
   HUNGRY_AGY_HOOK_SET_ID,
-  resolveAgyHooksJsonPath,
-  resolveAgyMcpConfigPath,
 } from "../src/launch/agy-hooks.js";
-import { tempDir, writeJson } from "./helpers.js";
+import { sandbox, tempDir, writeJson } from "./helpers.js";
 
 test("ensureAgyProfileHooks merges into gemini config hooks.json and mcp_config.json", () => {
-  const tmp = tempDir();
+  const { paths, tmp } = sandbox();
   const file = writeJson(join(tmp, ".gemini", "config", "hooks.json"), { "other-tool": { enabled: true } });
   // agy ignores GEMINI_CONFIG_DIR, so we must too.
   const env = { HOME: tmp, GEMINI_CONFIG_DIR: join(tmp, "elsewhere") };
-  assert.equal(resolveAgyHooksJsonPath(env), file);
-
-  const { hooksFile, mcpFile } = ensureAgyProfileIntegration(env);
-  const hooks = JSON.parse(readFileSync(hooksFile, "utf8"));
+  ensureAgyProfileIntegration(env, HARNESS_FOOTPRINT.agy.user(paths, env));
+  const hooks = JSON.parse(readFileSync(file, "utf8"));
   const ours = hooks[HUNGRY_AGY_HOOK_SET_ID];
   assert.equal(ours.enabled, true);
   assert.ok(ours.PreToolUse && ours.PreInvocation);
   assert.ok(hooks["other-tool"]);
-  assert.equal(resolveAgyMcpConfigPath(env), mcpFile);
+  const mcpFile = join(tmp, ".gemini", "config", "mcp_config.json");
   assert.ok(JSON.parse(readFileSync(mcpFile, "utf8")).mcpServers["hungry-agents"].command);
 });
 
