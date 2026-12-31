@@ -42,7 +42,7 @@ import { trustCodexHooks } from "./codex.js";
 import { prepareSessionLaunchConfig } from "./profile-setup.js";
 import { namedPrompt, nameArgs } from "../harness/session-name.js";
 import { leaseName } from "../orchestration/session-list.js";
-import { nameRexWindow } from "../orchestration/terminal-backends/rex.js";
+import { hostTerminalId, nameHostWindow } from "../orchestration/terminal-backends/registry.js";
 import { commandFor, findBinary } from "../harness/find-binary.js";
 
 const WATCH_MS = 1_000;
@@ -156,7 +156,7 @@ function openLease(
         model_id: model_spec.model ?? null,
         model_tier,
       });
-  const rexBlock = process.env["REX_BLOCK"]?.trim();
+  const rexBlock = hostTerminalId();
   store.updateLease(lease.lease_id, (l) => {
     if (rexBlock) l.rex_block = rexBlock;
     if (sessionName) l.session_name = sessionName;
@@ -269,7 +269,7 @@ function syncWindowName(store: FsStateStore, leaseId: string): void {
   if (parent && parent.state !== "EXITED" && parent.rex_block === lease.rex_block) return;
   const name = leaseName(lease, store.paths);
   if (!name || name === lease.window_name) return;
-  nameRexWindow(process.env, name, lease.window_name);
+  nameHostWindow(name, lease.window_name);
   store.updateLease(leaseId, (l) => {
     l.window_name = name;
   });

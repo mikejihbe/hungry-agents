@@ -149,14 +149,9 @@
       "count": 1
     }
   },
-  "src/orchestration/session-list.ts": {
-    "complexity": {
-      "count": 1
-    }
-  },
   "src/orchestration/spawn.ts": {
     "complexity": {
-      "count": 2
+      "count": 1
     }
   },
   "src/orchestration/status.ts": {
