@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { IMPORT_CONTEXT_FILE_ENV } from "../session/import-context.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { stripTrailingV1 } from "../config/opencode-endpoint.js";
@@ -247,7 +248,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     if (mcpFile) injected.push(`--mcp-config=${mcpFile}`);
     if (!userPassed(launch, "--allowedTools", "--allowed-tools")) {
       // An imported transcript lives outside the worktree; let claude read that one file.
-      const importFile = env["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"]?.trim();
+      const importFile = env[IMPORT_CONTEXT_FILE_ENV]?.trim();
       const allowed = [
         // Plugin-provided MCP tools are namespaced `mcp__plugin_<plugin>_<server>__`.
         ...PREAPPROVED_TOOLS.map((tool) => `mcp__plugin_hungry-agents_hungry-agents__${tool}`),
