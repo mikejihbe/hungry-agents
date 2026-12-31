@@ -6,24 +6,24 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { HungryPaths } from "../paths.js";
 import { emitScopeWarning } from "../project/scope.js";
-import { selectAccount } from "../scheduler/engine.js";
+import { selectAccountWithAccess } from "../scheduler/engine.js";
 import { ensureFreshProbesForRouting, ROUTING_PROBE_MIN_INTERVAL_SEC } from "../scheduler/probe-refresh.js";
 import { type DistBundlePaths, resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import type { FsStateStore } from "../state/fs-store.js";
-import type { CapabilityTier, HarnessId, HungryConfig, RoutingResult } from "../types.js";
+import type { CandidateEvaluation, CapabilityTier, HarnessId, HungryConfig, RoutingResult } from "../types.js";
 
 /** Refreshes stale meters, then picks an account to launch a session on. */
 export async function routeWorkForTier(
   config: HungryConfig,
   store: FsStateStore,
   paths: HungryPaths,
-  opts: { tier: CapabilityTier; cli?: HarnessId | undefined; worktreePath?: string | undefined; emitScope?: boolean },
+  opts: { tier: CapabilityTier; cli?: HarnessId | undefined; worktreePath?: string | undefined; emitScope?: boolean; keepModel?: HarnessId | true | undefined },
 ): Promise<RoutingResult> {
   const { tier, cli, worktreePath = process.cwd() } = opts;
   // A launch takes no reading older than one a provider may be asked to replace.
   const maxAgeSec = Math.min(ROUTING_PROBE_MIN_INTERVAL_SEC, config.defaults.max_probe_staleness_sec);
   await ensureFreshProbesForRouting(config, store, paths, { cli, maxAgeSec });
-  const routing = selectAccount(config, store, { tier, cli, worktreePath });
+  const routing = await selectAccountWithAccess(config, store, { tier, cli, worktreePath, keepModel: opts.keepModel });
   if (opts.emitScope !== false) {
     emitScopeWarning((line) => process.stderr.write(line), routing.scope_warning);
   }
@@ -56,6 +56,7 @@ export interface SessionLaunchRequest {
   cli: HarnessId;
   accountId: string;
   tier: CapabilityTier;
+  modelChoice?: Pick<CandidateEvaluation, "model_tier" | "model_spec">;
   cliArgs: string[];
   resumeLeaseId?: string | null | undefined;
   parentLeaseId?: string | null | undefined;
@@ -69,9 +70,17 @@ export interface SessionLaunchRequest {
   sessionName?: string | undefined;
 }
 
+function routedModelEnv({ modelChoice, tier }: SessionLaunchRequest): NodeJS.ProcessEnv {
+  return {
+    HUNGRY_AGENTS_MODEL_TIER: modelChoice && (modelChoice.model_tier ?? tier),
+    HUNGRY_AGENTS_MODEL_ID: modelChoice?.model_spec.model,
+  };
+}
+
 export function buildSessionLaunchEnv(req: SessionLaunchRequest): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    ...routedModelEnv(req),
     HUNGRY_AGENTS_FORCE_ACCOUNT: req.accountId,
     HUNGRY_AGENTS_TIER: req.tier,
     HUNGRY_AGENTS_LEASE_OUT_FILE: req.leaseOutFile ?? newLeaseOutFilePath(),

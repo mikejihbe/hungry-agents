@@ -1,8 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
-import { claudeLaunchModel } from "../collectors/claude-model-access.js";
+import { modelAccessOverride } from "../collectors/claude-model-access.js";
 import { configRefresher, loadConfig } from "../config/schema.js";
 import { buildHeadlessArgs, buildInteractiveArgs } from "../harness/argv.js";
-import { findBinary } from "../harness/find-binary.js";
 import { namedPrompt } from "../harness/session-name.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { describeCandidates, waitForAccount } from "../scheduler/recovery.js";
@@ -10,7 +9,7 @@ import { buildImportSeedPrompt } from "../session/import-context.js";
 import { routeWorkForTier, runSessionSync } from "../session/routed-launcher.js";
 import { EXIT_QUOTA_ROLLOVER, exportSession } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
-import type { CandidateEvaluation, CapabilityTier, HarnessId, HungryConfig, RoutingResult } from "../types.js";
+import type { CandidateEvaluation, CapabilityTier, HarnessId, HungryConfig } from "../types.js";
 import { leaseNotFound } from "./errors.js";
 
 export interface DispatchOptions {
@@ -118,27 +117,6 @@ function readWork(config: HungryConfig, store: FsStateStore, opts: DispatchOptio
   return { prompt: given && namedPrompt(name, given), sessionName: name };
 }
 
-/** Give another account a chance to run the requested tier before accepting a downgrade. */
-async function preferRequestedModel(
-  routing: RoutingResult,
-  config: HungryConfig,
-  paths: HungryPaths,
-  opts: DispatchOptions,
-): Promise<RoutingResult> {
-  const binary = findBinary("claude");
-  if (!binary || opts.modelOverride?.cli === "claude") return routing;
-  const candidates = await Promise.all(routing.candidates.map(async (c) => {
-    if (!c.eligible || c.cli !== "claude") return c;
-    const account = config.accounts.find((a) => a.id === c.account_id)!;
-    const selection = await claudeLaunchModel({
-      account, binary, tier: c.tier, modelSpec: c.model_spec, userArgv: opts.extraArgs ?? [],
-    }, paths);
-    return selection?.tier === c.tier ? c : { ...c, eligible: false };
-  }));
-  const chosen = candidates.find((c) => c.eligible);
-  return chosen ? { ...routing, candidates, chosen } : routing;
-}
-
 export async function runDispatch(
   opts: DispatchOptions,
   paths: HungryPaths = resolveHungryPaths(),
@@ -150,15 +128,15 @@ export async function runDispatch(
   const { prompt, sessionName } = readWork(config, store, opts);
 
   let emitScope = true;
+  const keepModel = modelAccessOverride(opts.extraArgs) ?? opts.modelOverride?.cli;
   const log = (line: string) => void process.stderr.write(`[hungry-agents] ${line}\n`);
   const refresh = configRefresher(config, paths, log);
   const { candidate, routing } = await waitForAccount({
     config,
-    route: async () => {
-      const current = refresh();
-      const routed = await routeWorkForTier(current, store, paths, { tier, cli: opts.cli, emitScope });
+    route: () => {
+      const routed = routeWorkForTier(refresh(), store, paths, { tier, cli: opts.cli, emitScope, keepModel });
       emitScope = false;
-      return preferRequestedModel(routed, current, paths, opts);
+      return routed;
     },
     pick: (eligible) =>
       eligible.find((c) => c.account_id === opts.preferredAccountId) ??
@@ -182,6 +160,7 @@ export async function runDispatch(
     cli: candidate.cli,
     accountId: candidate.account_id,
     tier,
+    modelChoice: candidate,
     cliArgs,
     resumeLeaseId: opts.resumeLeaseId,
     parentLeaseId: opts.parentLeaseId,

@@ -268,6 +268,17 @@ for (const hasLowerTier of [true, false]) {
     const dispatch = s.cli("dispatch", "--cli", "claude", "--tier", "max", "--prompt", "hi");
     assert.equal(dispatch.status, 0, dispatch.stderr);
     assert.deepEqual([s.ran().map((r) => r.account), s.models()], [["claude:work"], ["fable"]]);
+
+    const explanation = s.cli("explain", "--cli", "claude", "--tier", "max", "--json");
+    assert.equal(explanation.status, 0, explanation.stderr);
+    const { chosen, candidates } = JSON.parse(explanation.stdout);
+    assert.deepEqual([chosen.account_id, chosen.model_spec.model], ["claude:work", "fable"]);
+    const refused = candidates.find((c: { account_id: string }) => c.account_id === s.personal);
+    if (hasLowerTier) {
+      assert.deepEqual([refused.tier, refused.model_tier, refused.model_spec.model], ["max", "high", "opus"]);
+    } else {
+      assert.match(refused.disqualify_reason, /needs usage credits for fable/);
+    }
   });
 }
 
@@ -282,6 +293,29 @@ test("dispatch and a child without a terminal backend use the same access check"
   const child = s.cli("spawn", ...args, "--parent-lease", parent.lease_id, "--terminal-backend", "hooks_only");
   assert.equal(child.status, 0, child.stderr);
   assert.deepEqual(s.models(), ["opus", "opus"]);
+  for (const { lease } of s.ran()) assert.equal(s.store.getLease(lease!)?.model_tier, "high");
+  assert.equal(s.checks().length, 1);
+});
+
+test("routing uses the fallback model's quota windows and respects an explicit model", () => {
+  const s = accessSetup();
+  const account = s.config.accounts.find((a) => a.id === s.personal)!;
+  s.config.accounts.find((a) => a.id === "claude:work")!.enabled = false;
+  account.models.max!.windows = ["5h"];
+  account.models.high!.windows = ["7d"];
+  s.save();
+  s.quota(s.personal, { "5h": [0.1, 1], "7d": [1, 80] });
+
+  const explanation = s.cli("explain", "--cli", "claude", "--tier", "max", "--json");
+  assert.equal(explanation.status, 1, explanation.stderr);
+  const { chosen, candidates } = JSON.parse(explanation.stdout);
+  assert.equal(chosen, null);
+  assert.deepEqual(candidates[0].windows.map((w: { window_id: string }) => w.window_id), ["7d"]);
+  assert.equal(candidates[0].model_tier, "high");
+
+  const explicit = s.cli("open", "--cli", "claude", "--tier", "max", "--", "--model", "fable");
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.deepEqual(s.models(), ["fable"]);
   assert.equal(s.checks().length, 1);
 });
 
