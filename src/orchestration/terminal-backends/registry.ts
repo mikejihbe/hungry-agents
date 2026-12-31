@@ -130,13 +130,7 @@ export function nameHostWindow(name: string, previous: string | undefined): void
 /** Asks each backend where a running session is; null when none can say. */
 export function terminalLocator(env: NodeJS.ProcessEnv): (lease: LeaseRecord, pid: number) => string | null {
   const locators = [...byId.values()].flatMap((backend) => backend.locator?.(env) ?? []);
-  return (lease, pid) => {
-    for (const locate of locators) {
-      const where = locate(lease, pid);
-      if (where) return where;
-    }
-    return null;
-  };
+  return (lease, pid) => locators.reduce<string | null>((found, locate) => found ?? locate(lease, pid), null);
 }
 
 /**

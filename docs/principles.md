@@ -24,8 +24,8 @@ Four more rules:
 - `src` never imports `test`.
 - No import cycles between files.
 - Only `terminal-backends` imports the Rex files, apart from one check in the
-  session preamble. The rest calls `TerminalBackend`,
-  so that it works with no backend.
+  session preamble. The rest calls `TerminalBackend`, so that it works with no
+  backend.
 
 The five session folders import each other, so they are one layer. Launching a
 session writes its hooks and MCP config, and a hook or an MCP tool can launch
