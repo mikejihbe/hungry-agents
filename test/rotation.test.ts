@@ -6,7 +6,8 @@ import { runDispatch } from "../src/cli/dispatch.js";
 import { configRefresher } from "../src/config/schema.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import { waitForAccount } from "../src/scheduler/recovery.js";
-import { droppedFlags, readSessionTask, rotatedArgs, rotationPrompt, withDroppedFlags } from "../src/session/rotation.js";
+import { droppedFlags, readSessionTask, rotatedArgs, withDroppedFlags } from "../src/session/launch-request.js";
+import { rotationPrompt } from "../src/session/rotation.js";
 import type { RoutingResult } from "../src/types.js";
 import { HOUR, sandbox } from "./helpers.js";
 

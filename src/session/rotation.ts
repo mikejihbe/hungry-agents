@@ -1,6 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { hostname } from "node:os";
-import { buildHeadlessArgs, buildInteractiveArgs, HEADLESS } from "../harness/argv.js";
 import { preferredName } from "../harness/session-name.js";
 import { withAgentsStore } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
@@ -11,7 +10,6 @@ import { livePid, type LiveProcess, liveProcess, machineId, startOf } from "../s
 import type {
     CandidateEvaluation,
     CapabilityTier,
-    HarnessId,
     HungryConfig,
     LeaseRecord,
 } from "../types.js";
@@ -20,6 +18,7 @@ import {
   locateProviderSession,
   writeImportedSessionHandoff,
 } from "./cross-provider-resume.js";
+import type { SessionTask } from "./launch-request.js";
 
 /** A launch or session that ended because no account had quota for it. */
 export const EXIT_QUOTA_ROLLOVER = 75;
@@ -93,159 +92,6 @@ export function notifyParent(paths: HungryPaths, leaseId: string, body: string):
       body,
     });
   });
-}
-
-export interface SessionTask {
-  cli: HarnessId;
-  args: string[];
-  headless: boolean;
-  /** Index of the prompt in `args`, or -1 for a session started without one. */
-  promptAt: number;
-}
-
-/** Flags that reopen a conversation the next account does not have. */
-const RESUME_FLAGS = new Set(["-c", "--continue"]);
-const RESUME_VALUE_FLAGS = new Set(["-r", "--resume", "--conversation", "--session"]);
-
-function withoutResumeFlags(cli: HarnessId, args: string[]): string[] {
-  const kept: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    // `-s` reopens a session on opencode only; elsewhere it means something else.
-    if (RESUME_VALUE_FLAGS.has(arg) || (cli === "opencode" && arg === "-s")) {
-      if (args[i + 1] && !args[i + 1]!.startsWith("-")) i++;
-    } else if (!RESUME_FLAGS.has(arg) && !/^--(resume|conversation|session)=/.test(arg)) {
-      kept.push(arg);
-    }
-  }
-  return kept;
-}
-
-/** Harnesses that take an interactive prompt as their first argument. */
-const PROMPT_FIRST: readonly HarnessId[] = ["claude", "grok", "cursor"];
-
-const PROMPT_FLAGS = ["-p", "--print", "-i", "--prompt"];
-
-/**
- * Flags that take no value, so the word after one can be the prompt. A flag
- * missing here is taken to have one. Codex lists the others instead.
- */
-const VALUELESS_FLAGS: Partial<Record<HarnessId, readonly string[]>> = {
-  claude: [
-    "-p", "--print", "--verbose", "--debug", "--bare", "--brief", "--chrome", "--no-chrome", "--ide",
-    "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--disable-slash-commands",
-    "--strict-mcp-config", "--fork-session", "--no-session-persistence", "--include-partial-messages",
-    "--include-hook-events", "--safe-mode", "--restricted", "--exclude-dynamic-system-prompt-sections",
-  ],
-  grok: [
-    "--always-approve", "--debug", "--disable-web-search", "--fork-session", "--minimal", "--no-memory",
-    "--no-plan", "--no-subagents", "--no-alt-screen", "--fullscreen", "--verbatim",
-  ],
-  agy: ["--dangerously-skip-permissions", "--sandbox", "--disable-slash-commands", "--new-project"],
-  opencode: ["--auto", "--standalone", "--print-logs"],
-  cursor: ["-p", "--print", "-f", "--force", "--yolo", "--auto-review", "--approve-mcps", "--trust", "--plan"],
-};
-
-const isWord = (arg: string | undefined): boolean => Boolean(arg) && !arg!.startsWith("-");
-
-/** Whether the flag before a word claims it as its value. */
-function takesNext(cli: HarnessId, flag: string | undefined): boolean {
-  return Boolean(flag?.startsWith("-")) && !flag!.includes("=") && !VALUELESS_FLAGS[cli]?.includes(flag!);
-}
-
-function findPrompt(cli: HarnessId, args: string[]): number {
-  const flagAt = args.findIndex((a) => PROMPT_FLAGS.includes(a));
-  if (flagAt !== -1) {
-    // Claude's and cursor's `-p` take no value: a flag there is just the next flag.
-    if (isWord(args[flagAt + 1])) return flagAt + 1;
-  }
-  if (PROMPT_FIRST.includes(cli) && isWord(args[0])) return 0;
-  // A trailing bare print switch can follow the positional prompt.
-  const barePrint = (cli === "claude" || cli === "cursor") && /^(?:-p|--print)$/.test(args.at(-1) ?? "");
-  const last = args.length - (barePrint ? 2 : 1);
-  // opencode's first word is a subcommand or folder.
-  if (cli === "agy" || !isWord(args[last]) || takesNext(cli, args[last - 1])) return -1;
-  return cli === "opencode" && last === 0 ? -1 : last;
-}
-
-/** Codex flags that take a value, so the word after one is not the prompt. */
-const CODEX_VALUE_FLAGS = new Set([
-  "-c", "--config", "-m", "--model", "-s", "--sandbox", "-a", "--ask-for-approval", "-p", "--profile",
-  "-C", "--cd", "-i", "--image", "-o", "--output-last-message", "--add-dir", "--enable", "--disable",
-  "--effort", "--color", "--output-schema",
-]);
-
-/** `resume <id>` and `fork <id>` reopen a conversation the next account does not have. */
-function codexTask(args: string[]): SessionTask {
-  const kept = [...args];
-  const at = kept.findIndex((a) => a === "resume" || a === "fork");
-  if (at !== -1) {
-    const named = kept[at + 1] !== undefined && !kept[at + 1]!.startsWith("-");
-    kept.splice(at, named ? 2 : 1);
-  }
-  const reopened = kept.filter((a) => a !== "--last");
-  // The last bare word: we put the prompt first, and a caller usually puts it last.
-  const promptAt = reopened.findLastIndex(
-    (a, i) => !/^(-|exec$|e$)/.test(a) && !CODEX_VALUE_FLAGS.has(reopened[i - 1] ?? ""),
-  );
-  return { cli: "codex", args: reopened, headless: reopened.includes(HEADLESS.codex!), promptAt };
-}
-
-export function readSessionTask(cli: HarnessId, args: string[]): SessionTask {
-  if (cli === "codex") return codexTask(args);
-  const kept = withoutResumeFlags(cli, args);
-  const headless = cli === "opencode" ? kept[0] === HEADLESS.opencode : kept.includes("-p") || kept.includes("--print");
-  return { cli, args: kept, headless, promptAt: findPrompt(cli, kept) };
-}
-
-/** Argv that carries `task` on with `prompt`, on the same harness or another. */
-export function rotatedArgs(
-  task: SessionTask,
-  cli: HarnessId,
-  prompt: string,
-): string[] {
-  if (cli !== task.cli) {
-    return task.headless
-      ? buildHeadlessArgs(cli, prompt)
-      : buildInteractiveArgs(cli, prompt);
-  }
-  if (task.promptAt !== -1) {
-    return task.args.map((a, i) => (i === task.promptAt ? prompt : a));
-  }
-  return [...task.args, ...buildInteractiveArgs(cli, prompt)];
-}
-
-/** Whether the argument is the prompt, or only says to run it. The next harness has its own way to. */
-function isPromptOrRun({ cli, args, promptAt }: SessionTask, at: number): boolean {
-  const arg = args[at]!;
-  if (at === promptAt) return true;
-  // On codex `-p` names a profile and `-i` an image, which are the caller's to hear about.
-  if (cli === "codex") return arg === HEADLESS.codex;
-  return PROMPT_FLAGS.includes(arg) || (cli === "opencode" && at === 0 && arg === HEADLESS.opencode);
-}
-
-/**
- * The caller's flags that a move to `cli` leaves behind. They are not translated,
- * so any limit they set is no longer enforced.
- */
-export function droppedFlags(task: SessionTask, cli: HarnessId): string[] {
-  if (cli === task.cli) return [];
-  const flags: string[] = [];
-  for (let i = 0; i < task.args.length; i++) {
-    const arg = task.args[i]!;
-    if (isPromptOrRun(task, i)) continue;
-    // The new account brings its own model.
-    if (["--model", "-m", "--effort"].includes(arg)) i++;
-    else if (!/^--(model|effort)=/.test(arg)) flags.push(arg);
-  }
-  return flags;
-}
-
-/** Tells the next harness what the last one was started with. */
-export function withDroppedFlags(prompt: string, task: SessionTask, cli: HarnessId): string {
-  const flags = droppedFlags(task, cli);
-  if (flags.length === 0) return prompt;
-  return `${prompt}\n\n## Flags not carried over\n\nThis session was started on ${task.cli} with \`${flags.join(" ")}\`. They do not apply on ${cli}, and nothing enforces them. If they were meant to limit what you do, keep to that limit yourself.`;
 }
 
 export function rotationPrompt(

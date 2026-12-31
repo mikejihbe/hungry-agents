@@ -7,7 +7,7 @@ import { helpRequest } from "../src/cli/help.js";
 import { buildHeadlessArgs, buildInteractiveArgs } from "../src/harness/argv.js";
 import { prepareSessionLaunchConfig } from "../src/launch/profile-setup.js";
 import { parseMcpAdd } from "../src/mcp/add-args.js";
-import { droppedFlags, readSessionTask, rotatedArgs } from "../src/session/rotation.js";
+import { droppedFlags, readSessionTask, rotatedArgs } from "../src/session/launch-request.js";
 import { HARNESS_IDS } from "../src/types.js";
 import { sandbox } from "./helpers.js";
 

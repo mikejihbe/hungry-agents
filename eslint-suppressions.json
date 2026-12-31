@@ -204,11 +204,6 @@
       "count": 2
     }
   },
-  "src/session/rotation.ts": {
-    "complexity": {
-      "count": 1
-    }
-  },
   "src/smoke/doctor.ts": {
     "complexity": {
       "count": 1
