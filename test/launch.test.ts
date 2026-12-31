@@ -11,7 +11,7 @@ import { readSessionTask, rotatedArgs } from "../src/session/rotation.js";
 import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
 import { prepareSessionLaunchConfig } from "../src/launch/profile-setup.js";
 import type { AccountSpec, ModelTierSpec } from "../src/types.js";
-import { type Sandbox, sandbox, writeJson } from "./helpers.js";
+import { type Sandbox, sandbox, withEnv, writeJson } from "./helpers.js";
 
 function launch(
   accountId: string,
@@ -184,6 +184,14 @@ describe("starting a child", () => {
     const env = buildSessionLaunchEnv({ cli: "claude", accountId: "a", tier: "medium", cliArgs: [], parentLeaseId: "parent" });
     assert.equal(env["HUNGRY_AGENTS_PARENT_LEASE_ID"], "parent");
     assert.equal(env["HUNGRY_AGENTS_RESUME_LEASE"], undefined);
+  });
+
+  it("imports only a transcript requested for this launch", async () => {
+    await withEnv({ HUNGRY_AGENTS_IMPORT_CONTEXT_FILE: "/parent/transcript.md" }, () => {
+      const req = { cli: "claude" as const, accountId: "a", tier: "medium" as const, cliArgs: [], parentLeaseId: "parent" };
+      assert.equal(buildSessionLaunchEnv(req)["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"], undefined);
+      assert.equal(buildSessionLaunchEnv({ ...req, importContextFile: " /child/transcript.md " })["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"], "/child/transcript.md");
+    });
   });
 
   it("tells only grok children not to chain hungry-agents commands", () => {

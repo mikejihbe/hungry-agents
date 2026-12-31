@@ -135,7 +135,7 @@ const VALUELESS_FLAGS: Partial<Record<HarnessId, readonly string[]>> = {
     "-p", "--print", "--verbose", "--debug", "--bare", "--brief", "--chrome", "--no-chrome", "--ide",
     "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--disable-slash-commands",
     "--strict-mcp-config", "--fork-session", "--no-session-persistence", "--include-partial-messages",
-    "--include-hook-events", "--safe-mode", "--restricted",
+    "--include-hook-events", "--safe-mode", "--restricted", "--exclude-dynamic-system-prompt-sections",
   ],
   grok: [
     "--always-approve", "--debug", "--disable-web-search", "--fork-session", "--minimal", "--no-memory",
@@ -156,12 +156,13 @@ function takesNext(cli: HarnessId, flag: string | undefined): boolean {
 function findPrompt(cli: HarnessId, args: string[]): number {
   const flagAt = args.findIndex((a) => PROMPT_FLAGS.includes(a));
   if (flagAt !== -1) {
-    if (args[flagAt + 1] === undefined) return -1;
     // Claude's and cursor's `-p` take no value: a flag there is just the next flag.
     if (isWord(args[flagAt + 1])) return flagAt + 1;
   }
   if (PROMPT_FIRST.includes(cli) && isWord(args[0])) return 0;
-  const last = args.length - 1;
+  // A trailing bare print switch can follow the positional prompt.
+  const barePrint = (cli === "claude" || cli === "cursor") && /^(?:-p|--print)$/.test(args.at(-1) ?? "");
+  const last = args.length - (barePrint ? 2 : 1);
   // opencode's first word is a subcommand or folder.
   if (cli === "agy" || !isWord(args[last]) || takesNext(cli, args[last - 1])) return -1;
   return cli === "opencode" && last === 0 ? -1 : last;

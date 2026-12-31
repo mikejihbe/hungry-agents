@@ -83,6 +83,7 @@ export function buildSessionLaunchEnv(req: SessionLaunchRequest): NodeJS.Process
   if (req.parentLeaseId) env["HUNGRY_AGENTS_PARENT_LEASE_ID"] = req.parentLeaseId;
   if (req.attachAsChild) env["HUNGRY_AGENTS_ATTACH_CHILD"] = "1";
   if (req.importContextFile?.trim()) env["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"] = req.importContextFile.trim();
+  else delete env["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"];
   if (req.maxRollovers !== undefined) env["HUNGRY_AGENTS_MAX_ROLLOVERS"] = String(req.maxRollovers);
   if (req.sessionName) env["HUNGRY_AGENTS_SESSION_NAME"] = req.sessionName;
   return env;
