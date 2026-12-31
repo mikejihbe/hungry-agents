@@ -15,6 +15,7 @@ import {
   readJsonObject,
 } from "./harness-artifacts.js";
 import { readJson } from "../mcp/shared.js";
+import { runnerPath } from "./runner.js";
 import { readUserToml } from "./user-config.js";
 import { atomicWriteJson } from "../state/fs-store.js";
 
@@ -43,7 +44,23 @@ function userHooks(source: string): HookEvents {
   return events;
 }
 
-const OURS = /" hook --harness codex /;
+const CODEX_HOOK = '" hook --harness codex ';
+
+export function removeCodexHooks(root: Record<string, unknown>, dataDir: string): void {
+  const hooks = (root["hooks"] ?? {}) as HookEvents;
+  const signature = `"${runnerPath(dataDir)}${CODEX_HOOK}`;
+  for (const [event, groups] of Object.entries(hooks)) {
+    if (!Array.isArray(groups)) continue;
+    const kept = groups.flatMap((group) => {
+      if (!Array.isArray(group?.hooks)) return [group];
+      const others = group.hooks.filter((hook) => !String(hook?.command ?? "").includes(signature));
+      if (others.length === group.hooks.length) return [group];
+      return others.length ? [{ ...group, hooks: others }] : [];
+    });
+    if (kept.length) hooks[event] = kept;
+    else if (groups.length) delete hooks[event];
+  }
+}
 
 /**
  * Writes `$CODEX_HOME/hooks.json`: what the account already holds, the user's
@@ -69,7 +86,7 @@ export function ensureCodexHooks(home: string, dataDir: string, source: string |
   const theirs = source && source !== home ? userHooks(source) : {};
   for (const event of new Set([...Object.keys(hooks), ...Object.keys(theirs), ...Object.keys(ours)])) {
     const kept = (hooks[event] ?? []).filter(
-      (g) => !g.hooks?.some((h) => OURS.test(h.command ?? "")) && !copied[event]?.some((c) => isDeepStrictEqual(c, g)),
+      (g) => !g.hooks?.some((h) => h.command?.includes(CODEX_HOOK)) && !copied[event]?.some((c) => isDeepStrictEqual(c, g)),
     );
     hooks[event] = [...kept, ...(theirs[event] ?? []), ...(ours[event] ?? [])];
   }
@@ -149,7 +166,7 @@ export async function trustCodexHooks(binary: string, env: NodeJS.ProcessEnv): P
     const untrusted = listed.data
       .flatMap((entry) => entry.hooks)
       .filter(
-        (h) => h.source === "user" && h.trustStatus !== "trusted" && (OURS.test(h.command ?? "") || approved.has(h.currentHash)),
+        (h) => h.source === "user" && h.trustStatus !== "trusted" && (h.command?.includes(CODEX_HOOK) || approved.has(h.currentHash)),
       );
     if (untrusted.length === 0) return;
     await call("config/batchWrite", {

@@ -63,9 +63,11 @@ function mapServers(
   return Object.fromEntries(Object.entries(servers).map(([name, s]) => [name, render(s)]));
 }
 
+export const claudeMcpConfigPath = (profileDir: string): string => join(profileDir, "hungry-mcp.json");
+
 /** Returns the file to pass to `claude --mcp-config`, or null with nothing to add. */
 export function writeClaudeMcpConfig(servers: SharedMcpServers, profileDir: string): string | null {
-  const file = join(profileDir, "hungry-mcp.json");
+  const file = claudeMcpConfigPath(profileDir);
   if (Object.keys(servers).length === 0) {
     rmSync(file, { force: true });
     return null;

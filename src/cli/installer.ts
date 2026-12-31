@@ -1,4 +1,4 @@
-import { grokEnv, opencodeConfigDir } from "../harness/account-home.js";
+import { claudeConfigDir, codexHome, grokEnv, opencodeConfigDir } from "../harness/account-home.js";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -28,7 +28,9 @@ import {
   readJsonObject,
   resolveDistBundlePaths,
 } from "../launch/harness-artifacts.js";
-import { agyManagedPath, sharedMcpPath, syncAgyMcp, syncGrokMcp, withoutGrokMcp } from "../mcp/shared.js";
+import { removeCodexHooks } from "../launch/codex.js";
+import { runnerPath } from "../launch/runner.js";
+import { agyManagedPath, claudeMcpConfigPath, sharedMcpPath, syncAgyMcp, syncGrokMcp, withoutGrokMcp } from "../mcp/shared.js";
 import { type HungryPaths, oldShimsDir, resolveHungryPaths } from "../paths.js";
 import { atomicWriteJson, FsStateStore } from "../state/fs-store.js";
 import type { AccountSpec } from "../types.js";
@@ -259,6 +261,12 @@ function removeHarnessEntries(change: Change, paths: HungryPaths, accounts: Acco
     });
   }
 
+  for (const account of accounts.filter((a) => a.cli === "claude")) {
+    removeIfPresent(change, claudeMcpConfigPath(claudeConfigDir(account)));
+  }
+  for (const account of accounts.filter((a) => a.cli === "codex")) {
+    editJson(change, join(codexHome(account), "hooks.json"), (root) => removeCodexHooks(root, paths.dataDir));
+  }
   for (const account of accounts.filter((a) => a.cli === "grok")) {
     const grokHome = grokEnv(account).GROK_HOME;
     removeIfPresent(change, join(grokHome, "hooks", "hungry-agents.json"));
@@ -316,7 +324,7 @@ export function runUninstall(
     if (isSymlink(link)) remove(link);
   }
   remove(paths.pluginsDir);
-  remove(join(paths.dataDir, "run.mjs"));
+  remove(runnerPath(paths.dataDir));
   remove(paths.installManifestFile);
 
   if (opts.purgeState) remove(paths.stateDir);

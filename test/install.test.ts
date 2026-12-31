@@ -232,3 +232,36 @@ test("uninstall takes our entries out of files that are the user's, and keeps th
   assert.ok(existsSync(join(s.paths.profilesDir, "claude__a")));
   assert.ok(existsSync(s.paths.configFile));
 });
+
+for (const { cli, variable, artifact } of [
+  { cli: "codex", variable: "CODEX_HOME", artifact: "hooks.json" },
+  { cli: "claude", variable: "CLAUDE_CONFIG_DIR", artifact: "hungry-mcp.json" },
+] as const) {
+  test(`uninstall cleans ${cli} integration from a custom ${variable}`, () => {
+    const s = sandbox();
+    const home = join(s.tmp, "custom profile");
+    const file = join(home, artifact);
+    const mine = { hooks: { Stop: [{ hooks: [{ command: "my-hook" }] }] } };
+    const env = { [variable]: home };
+    s.account(`${cli}:a`, { collector: "manual", windows: [], env });
+    s.save();
+    s.fakeCli(cli, `#!${process.execPath}\nprocess.exit(0);\n`);
+    saveSharedMcp(s.paths, { files: { command: "npx", args: ["files"] } });
+    const auth = writeJson(join(home, "sign-in.json"), { user: "me" });
+    if (cli === "codex") writeJson(file, mine);
+    const started = s.run("session", ["--cli", cli, "--", "hi"], { env });
+    assert.equal(started.status, 0, started.stderr);
+    const before = readFileSync(file, "utf8");
+    assert.match(before, cli === "codex" ? /run\.mjs.*hook --harness codex/ : /"files"/);
+
+    const dry = s.run("cli", ["uninstall", "--dry-run"], { env });
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.equal(readFileSync(file, "utf8"), before);
+    const removed = s.run("cli", ["uninstall"], { env });
+    assert.equal(removed.status, 0, removed.stderr);
+    assert.ok(!existsSync(join(s.paths.dataDir, "run.mjs")));
+    if (cli === "codex") assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), mine);
+    else assert.ok(!existsSync(file), file);
+    assert.ok(existsSync(auth));
+  });
+}
