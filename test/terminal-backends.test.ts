@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { tailLogPath, withAgentsStore } from "../src/orchestration/db.js";
 import { buildSessionTree } from "../src/orchestration/session-list.js";
 import { runSpawn } from "../src/orchestration/spawn.js";
-import { resolveTerminalBackend } from "../src/orchestration/terminal-backends/registry.js";
+import { nameHostWindow, resolveSpawnTerminalBackend, resolveTerminalBackend } from "../src/orchestration/terminal-backends/registry.js";
 import { parseHandle } from "../src/orchestration/terminal-backends/types.js";
 import { isProcessAlive } from "../src/state/processes.js";
 import { fakeProgram, sandbox, tempDir, until, withEnv } from "./helpers.js";
@@ -61,5 +61,23 @@ test("a running session is listed with its Rex window", () => {
   ] as const) {
     const env = { ...process.env, HUNGRY_AGENTS_REX_BIN: fakeRex, FAKE_REX_WINDOWS_JSON: JSON.stringify([window(label)]) };
     assert.equal(buildSessionTree(store, paths, env)[0]!.where, where);
+  }
+});
+
+test("inside Rex, a session names only a window that is unnamed or that we named", async () => {
+  const log = join(tempDir(), "rex.log");
+  const env = { HUNGRY_AGENTS_REX_BIN: fakeRex, REX_BLOCK: "block:me", REX_SERVER: "unix:///fake", FAKE_REX_LOG: log };
+  assert.equal(resolveSpawnTerminalBackend(undefined, { ...process.env, ...env, HUNGRY_AGENTS_TERMINAL_BACKEND: "" }), "rex");
+  for (const [label, renamedTo] of [
+    ["Window 4be59274", "fix login"],
+    ["before", "fix login"],
+    ["\u2800\u2800↳ #2 eng-1", "\u2800\u2800↳ #2 fix login"],
+    ["my own name", undefined],
+  ] as const) {
+    const windows = [{ window_id: "window:1", label, layers: [{ blocks: [{ block_id: "block:me" }] }] }];
+    writeFileSync(log, "");
+    await withEnv({ ...env, FAKE_REX_WINDOWS_JSON: JSON.stringify(windows) }, async () => nameHostWindow("fix login", "before"));
+    const renames = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]).filter((args) => args.includes("rename"));
+    assert.deepEqual(renames.map((args) => args.at(-1)), renamedTo ? [renamedTo] : [], label);
   }
 });
