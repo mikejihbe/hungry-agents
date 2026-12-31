@@ -6,7 +6,7 @@ import { parseOpenCodeHookPayload } from "../src/hooks/normalize.js";
 import { waitInstruction } from "../src/hooks/mail-watch.js";
 import { withPrivateOpenCodeServer } from "../src/launch/profile-setup.js";
 import plugin from "../src/hooks/opencode-plugin.js";
-import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
+import { ensureHarnessPluginArtifacts, HARNESS_FOOTPRINT } from "../src/launch/harness-footprint.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import type { WindowSpec } from "../src/types.js";
 import { mail, sandbox, withEnv } from "./helpers.js";
@@ -40,7 +40,9 @@ describe("opencode", () => {
   });
 
   it("is loaded by the stub that install writes into OpenCode's plugins", async () => {
-    const stub = ensureHarnessPluginArtifacts(sandbox().paths).opencodePluginStub;
+    const { paths } = sandbox();
+    ensureHarnessPluginArtifacts(paths);
+    const stub = HARNESS_FOOTPRINT.opencode.installed(paths).stub.path;
     const loaded = await withEnv({ HUNGRY_AGENTS_DIST: resolve("dist") }, () => import(pathToFileURL(stub).href));
     assert.equal((loaded as { default: typeof plugin }).default.id, "hungry-agents");
   });

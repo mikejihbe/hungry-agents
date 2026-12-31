@@ -4,14 +4,14 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { launchMcp, MCP_EXTRA_ENV } from "../mcp/registry.js";
 import {
-  agyManagedPath,
+  grokMcpFiles,
   openCodeConfigContent,
   syncAgyMcp,
   syncGrokMcp,
   writeClaudeMcpConfig,
 } from "../mcp/shared.js";
 import type { HungryPaths } from "../paths.js";
-import { resolveAgyMcpConfigPath } from "../launch/agy-hooks.js";
+import { HARNESS_FOOTPRINT } from "../launch/harness-footprint.js";
 import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import type { HarnessId } from "../types.js";
 import { checksAbout, errorText, type SmokeCheck } from "./types.js";
@@ -24,14 +24,14 @@ export function checkMcpRendering(harnesses: HarnessId[]): SmokeCheck[] {
   const dir = mkdtempSync(join(tmpdir(), "ha-smoke-mcp-"));
   const servers = { [PROBE]: { url: "https://example.invalid/mcp" } };
   const render: Partial<Record<HarnessId, () => string>> = {
-    claude: () => readFileSync(writeClaudeMcpConfig(servers, dir)!, "utf8"),
-    grok: () => (syncGrokMcp(servers, dir), readFileSync(join(dir, "config.toml"), "utf8")),
+    claude: () => readFileSync(writeClaudeMcpConfig(servers, join(dir, "claude-mcp.json"))!, "utf8"),
+    grok: () => (syncGrokMcp(servers, dir), readFileSync(grokMcpFiles(dir).config, "utf8")),
     agy: () => {
       syncAgyMcp(servers, join(dir, "mcp_config.json"), join(dir, "managed.json"));
       return readFileSync(join(dir, "mcp_config.json"), "utf8");
     },
     opencode: () => openCodeConfigContent(servers, undefined)!,
-    codex: () => readFileSync(writeCodexProfile({ home: dir, dataDir: dir, sharedMcp: servers, envNames: [] }), "utf8"),
+    codex: () => readFileSync(writeCodexProfile({ file: join(dir, "codex-profile.toml"), dataDir: dir, sharedMcp: servers, envNames: [] }), "utf8"),
   };
   try {
     return harnesses.flatMap((harness): SmokeCheck[] => {
@@ -87,7 +87,8 @@ export function startMcpProbe(paths: HungryPaths) {
       if (previous === undefined) delete process.env[MCP_EXTRA_ENV];
       else process.env[MCP_EXTRA_ENV] = previous;
       // agy keeps one config per user, so take the probe back out of it.
-      syncAgyMcp(launchMcp(paths, {}), resolveAgyMcpConfigPath(), agyManagedPath(paths));
+      const { mcp, managed } = HARNESS_FOOTPRINT.agy.user(paths, process.env);
+      syncAgyMcp(launchMcp(paths, {}), mcp.path, managed.path);
       rmSync(dir, { recursive: true, force: true });
     },
   };

@@ -16,6 +16,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse, stringify } from "smol-toml";
 import { writeFileAtomic } from "../files.js";
+import { grokMcpFiles } from "../mcp/shared.js";
 
 /**
  * Pointing a harness at an account profile hides the user's own global config.
@@ -259,8 +260,8 @@ function mergeSettings(params: {
 export function mergeGrokConfig(source: string, grokHome: string, keep: (toml: string) => string): void {
   if (!isSeparate(source, grokHome)) return;
   mergeSettings({
-    user: readUserToml(join(source, "config.toml")),
-    file: join(grokHome, "config.toml"),
+    user: readUserToml(grokMcpFiles(source).config),
+    file: grokMcpFiles(grokHome).config,
     parse: (text) => parseToml(keep(text)),
     stringify,
     perAccount: ["consent"],
@@ -300,19 +301,18 @@ function bestEffort(target: string, action: () => void): void {
  */
 export function writeClaudeSessionSettings(
   source: string,
-  profileDir: string,
+  out: string,
   extra: Record<string, unknown>,
 ): string | null {
   let user: Record<string, unknown> = {};
   const file = join(source, "settings.json");
-  if (isSeparate(source, profileDir) && existsSync(file)) {
+  if (isSeparate(source, dirname(out)) && existsSync(file)) {
     bestEffort(file, () => {
       user = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
     });
   }
   const merged = { ...user, ...extra };
   if (Object.keys(merged).length === 0) return null;
-  const out = join(profileDir, "hungry-agents-settings.json");
   bestEffort(out, () => {
     // Settings can carry credentials in `env`.
     writeFileAtomic(out, JSON.stringify(merged, null, 2) + "\n", { mode: 0o600 });

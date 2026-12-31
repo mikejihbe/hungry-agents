@@ -87,9 +87,9 @@ describe("cursor isolation", () => {
 describe("grok isolation", () => {
   it("writes Claude-format hooks under $GROK_HOME/hooks, however often it runs", () => {
     const home = join(tempDir(), "grok-home");
-    ensureGrokProfileHooks(home, tempDir());
-    const file = ensureGrokProfileHooks(home, tempDir());
-    assert.equal(file, join(home, "hooks", "hungry-agents.json"));
+    const file = join(home, "hooks", "hungry-agents.json");
+    ensureGrokProfileHooks(file, tempDir());
+    ensureGrokProfileHooks(file, tempDir());
     const { hooks } = JSON.parse(readFileSync(file, "utf8"));
     for (const event of ["PreToolUse", "PostToolUse", "Stop"]) {
       const [hook] = hooks[event][0].hooks;

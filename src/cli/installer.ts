@@ -1,4 +1,3 @@
-import { grokEnv, opencodeConfigDir } from "../harness/account-home.js";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -6,7 +5,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   rmdirSync,
   rmSync,
   symlinkSync,
@@ -22,16 +20,12 @@ import {
   hasKeychainEntry,
 } from "../collectors/claude-credential-store.js";
 import { loadConfig, writeEmptyConfigIfMissing } from "../config/schema.js";
-import { OUR_AGY_HOOK_SETS, resolveAgyHooksJsonPath, resolveAgyMcpConfigPath } from "../launch/agy-hooks.js";
-import {
-  ensureHarnessPluginArtifacts,
-  readJsonObject,
-  resolveDistBundlePaths,
-} from "../launch/harness-artifacts.js";
-import { agyManagedPath, sharedMcpPath, syncAgyMcp, syncGrokMcp, withoutGrokMcp } from "../mcp/shared.js";
+import { readJsonObject, resolveDistBundlePaths } from "../launch/harness-artifacts.js";
+import { ensureHarnessPluginArtifacts, removeHarnessEntries, removeOldAgyPlugin } from "../launch/harness-footprint.js";
+import { runnerPath } from "../launch/runner.js";
+import { sharedMcpPath } from "../mcp/shared.js";
 import { type HungryPaths, oldShimsDir, resolveHungryPaths } from "../paths.js";
 import { atomicWriteJson, FsStateStore } from "../state/fs-store.js";
-import type { AccountSpec } from "../types.js";
 
 interface InstallManifest {
   installed_at: string;
@@ -91,19 +85,6 @@ function removeOldShims(change: Change, home: string, paths: HungryPaths): void 
     change(`PATH block in ${file}`, () => (remove ? rmSync(file) : writeFileSync(file, after, "utf8")));
   }
   removeIfPresent(change, shims);
-}
-
-/**
- * An earlier build gave agy its hooks as a plugin. agy still loads one left
- * behind, so every hook runs twice.
- */
-function removeOldAgyPlugin(change: Change, home: string, paths: HungryPaths): void {
-  const link = join(home, ".gemini", "config", "plugins", "hungry-agents");
-  const plugin = join(paths.pluginsDir, "agy-plugin");
-  if (isSymlink(link) && resolve(dirname(link), readlinkSync(link)) === plugin) {
-    change(`old agy plugin link ${link}`, () => unlinkSync(link));
-  }
-  removeIfPresent(change, plugin);
 }
 
 const SKILL = "hungry-agents";
@@ -230,48 +211,6 @@ export function runInstall(
   return { ...manifest, removed };
 }
 
-/** Takes keys out of a JSON file we share with the user; deletes it if nothing else is in it. */
-function editJson(change: Change, file: string, edit: (root: Record<string, unknown>) => void): void {
-  const root = readJsonObject(file);
-  const before = JSON.stringify(root);
-  edit(root);
-  if (JSON.stringify(root) === before) return;
-  const rest = Object.values(root).some((value) => Object.keys(Object(value)).length > 0 || Object(value) !== value);
-  change(`hungry-agents entries in ${file}`, () => (rest ? atomicWriteJson(file, root) : rmSync(file)));
-}
-
-/** What launching a session leaves in the folders its harness reads. */
-function removeHarnessEntries(change: Change, paths: HungryPaths, accounts: AccountSpec[], home: string): void {
-  const agyHomes = accounts.filter((a) => a.cli === "agy").map((a) => a.env["HOME"] ?? home);
-  for (const HOME of new Set([home, ...agyHomes])) {
-    removeOldAgyPlugin(change, HOME, paths);
-    const mcpFile = resolveAgyMcpConfigPath({ HOME });
-    const managedFile = agyManagedPath(paths);
-    const shared = (readJsonObject(managedFile)[mcpFile] ?? []) as string[];
-    if (shared.length) {
-      change(`shared MCP servers in ${mcpFile} (${shared.join(", ")})`, () => syncAgyMcp({}, mcpFile, managedFile));
-    }
-    editJson(change, mcpFile, (root) => {
-      delete (root["mcpServers"] as Record<string, unknown> | undefined)?.["hungry-agents"];
-    });
-    editJson(change, resolveAgyHooksJsonPath({ HOME }), (root) => {
-      for (const name of OUR_AGY_HOOK_SETS) delete root[name];
-    });
-  }
-
-  for (const account of accounts.filter((a) => a.cli === "grok")) {
-    const grokHome = grokEnv(account).GROK_HOME;
-    removeIfPresent(change, join(grokHome, "hooks", "hungry-agents.json"));
-    const config = join(grokHome, "config.toml");
-    const text = existsSync(config) ? readFileSync(config, "utf8") : "";
-    if (withoutGrokMcp(text, grokHome) !== text) change(`shared MCP servers in ${config}`, () => syncGrokMcp({}, grokHome));
-  }
-  for (const account of accounts.filter((a) => a.cli === "opencode")) {
-    const configDir = opencodeConfigDir(account);
-    removeIfPresent(change, join(configDir, "plugins", "hungry-agents.js"));
-  }
-}
-
 /** On macOS Claude Code keeps each profile's sign-in in the Keychain, not in its folder. */
 function removeClaudeKeychainEntries(change: Change, { profilesDir }: HungryPaths): void {
   if (process.platform !== "darwin" || !existsSync(profilesDir)) return;
@@ -316,7 +255,7 @@ export function runUninstall(
     if (isSymlink(link)) remove(link);
   }
   remove(paths.pluginsDir);
-  remove(join(paths.dataDir, "run.mjs"));
+  remove(runnerPath(paths.dataDir));
   remove(paths.installManifestFile);
 
   if (opts.purgeState) remove(paths.stateDir);
