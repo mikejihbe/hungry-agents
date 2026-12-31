@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
-  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -212,7 +212,7 @@ test("uninstall --purge leaves nothing behind", { skip: process.platform === "wi
   }
 });
 
-test("uninstall takes our entries out of files that are the user's, and keeps their sign-ins", () => {
+test("smoke sees each harness integration and uninstall keeps account data", () => {
   const s = sandbox();
   const config = join(s.tmp, ".gemini", "config");
   const mine = { serverUrl: "https://mine.invalid" };
@@ -223,7 +223,30 @@ test("uninstall takes our entries out of files that are the user's, and keeps th
   assert.deepEqual(Object.keys(json("hooks.json")), ["my-hooks", "hungry-agents"]);
   assert.deepEqual(Object.keys(json("mcp_config.json")["mcpServers"]!).sort(), ["files", "hungry-agents", "mine"]);
 
+  const profile = (cli: string, ...file: string[]) => join(s.paths.profilesDir, `${cli}__a`, ...file);
+  const row = [
+    ["claude:artifacts:hooks", join(s.paths.pluginsDir, "claude-plugin", "hooks", "hooks.json")],
+    ["grok:profile:hooks", profile("grok", "grok", "hooks", "hungry-agents.json")],
+    ["agy:profile:hooks_json", join(config, "hooks.json")],
+    ["opencode:profile:plugin", profile("opencode", "plugins", "hungry-agents.js")],
+    ["codex:profile:hooks", profile("codex", "codex", "hooks.json")],
+  ] as const;
+  const smoke = s.cli("smoke", "--backend", "hooks_only", "--json");
+  assert.equal(smoke.status, 0, smoke.stderr || smoke.stdout);
+  const { checks } = JSON.parse(smoke.stdout);
+  for (const [id, file] of row) {
+    assert.ok(checks.some((c: { id: string; severity: string; detail: string }) =>
+      c.id === id && c.severity === "pass" && c.detail === file), id);
+  }
+
   assert.equal(s.cli("uninstall").status, 0);
+  for (const [id, file] of row) {
+    assert.equal(existsSync(file), id.startsWith("agy:"), id);
+  }
+  assert.ok(!existsSync(profile("claude", "hungry-mcp.json")));
+  assert.ok(!existsSync(profile("codex", "codex", "hungry-agents.config.toml")));
+  assert.ok(!existsSync(profile("codex", "codex", "rules", "hungry-agents.rules")));
+  assert.ok(existsSync(profile("opencode", "opencode.json")));
   assert.deepEqual(json("hooks.json"), { "my-hooks": { enabled: true } });
   assert.deepEqual(json("mcp_config.json"), { mcpServers: { mine } });
   const grokHome = join(s.paths.profilesDir, "grok__a", "grok");
@@ -251,6 +274,18 @@ for (const { cli, variable, artifact } of [
     if (cli === "codex") writeJson(file, mine);
     const started = s.run("session", ["--cli", cli, "--", "hi"], { env });
     assert.equal(started.status, 0, started.stderr);
+    if (cli === "codex") {
+      const current = JSON.parse(readFileSync(file, "utf8"));
+      const other = { command: `"node" "${join(s.tmp, "other install", "run.mjs")}" hook --harness codex --event Stop` };
+      current.hooks.Stop.at(-1).hooks.push(other);
+      mine.hooks.Stop.push({ hooks: [other] });
+      if (process.platform === "win32") writeJson(file, current);
+      else {
+        const target = writeJson(join(home, "dotfile.json"), current);
+        rmSync(file);
+        symlinkSync(target, file);
+      }
+    }
     const before = readFileSync(file, "utf8");
     assert.match(before, cli === "codex" ? /run\.mjs.*hook --harness codex/ : /"files"/);
 
@@ -260,7 +295,10 @@ for (const { cli, variable, artifact } of [
     const removed = s.run("cli", ["uninstall"], { env });
     assert.equal(removed.status, 0, removed.stderr);
     assert.ok(!existsSync(join(s.paths.dataDir, "run.mjs")));
-    if (cli === "codex") assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), mine);
+    if (cli === "codex") {
+      assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), mine);
+      if (process.platform !== "win32") assert.ok(lstatSync(file).isSymbolicLink());
+    }
     else assert.ok(!existsSync(file), file);
     assert.ok(existsSync(auth));
   });

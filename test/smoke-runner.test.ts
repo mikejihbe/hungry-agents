@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
+import { ensureHarnessPluginArtifacts } from "../src/launch/harness-footprint.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import type { SpawnResult } from "../src/orchestration/spawn.js";
 import { validatePostSpawn } from "../src/smoke/post-spawn-validate.js";

@@ -8,7 +8,7 @@ import { sharedMcpPath } from "../src/mcp/shared.js";
 import { childPrompt, childWindowLabel } from "../src/orchestration/spawn.js";
 import { buildSessionLaunchEnv } from "../src/session/routed-launcher.js";
 import { readSessionTask, rotatedArgs } from "../src/session/rotation.js";
-import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
+import { ensureHarnessPluginArtifacts } from "../src/launch/harness-footprint.js";
 import { prepareSessionLaunchConfig } from "../src/launch/profile-setup.js";
 import type { AccountSpec, ModelTierSpec } from "../src/types.js";
 import { type Sandbox, sandbox, writeJson } from "./helpers.js";

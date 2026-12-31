@@ -1,6 +1,6 @@
 /** What Codex CLI needs written into an account's `CODEX_HOME`. */
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { stringify } from "smol-toml";
 import { writeFileAtomic } from "../files.js";
@@ -36,10 +36,15 @@ interface HookState {
   enabled?: boolean;
 }
 
+export const codexHookFiles = (home: string) => ({
+  hooks: join(home, "hooks.json"),
+  copiedHooks: join(home, ".hungry-agents-user-hooks.json"),
+});
+
 /** The hooks a user set up, in `hooks.json` and inline in `config.toml`. */
 function userHooks(source: string): HookEvents {
   const { state: _, ...inline } = (readUserToml(join(source, "config.toml"))["hooks"] ?? {}) as HookEvents;
-  const events: HookEvents = { ...(readJsonObject(join(source, "hooks.json"))["hooks"] as HookEvents | undefined) };
+  const events: HookEvents = { ...(readJsonObject(codexHookFiles(source).hooks)["hooks"] as HookEvents | undefined) };
   for (const [event, groups] of Object.entries(inline)) events[event] = [...(events[event] ?? []), ...groups];
   return events;
 }
@@ -78,8 +83,7 @@ export function ensureCodexHooks(home: string, dataDir: string, source: string |
     // Codex has no StopFailure; a failed model request is where quota errors show.
     PostModelRequest: hook("StopFailure"),
   };
-  const file = join(home, "hooks.json");
-  const record = join(home, ".hungry-agents-user-hooks.json");
+  const { hooks: file, copiedHooks: record } = codexHookFiles(home);
   const root = readJson(file);
   const hooks = { ...(root["hooks"] as HookEvents | undefined) };
   const copied = (readJsonObject(record)) as HookEvents;
@@ -96,8 +100,8 @@ export function ensureCodexHooks(home: string, dataDir: string, source: string |
 }
 
 /** Lets `hungry-agents` run without a prompt, and outside the sandbox that would block its state. */
-export function ensureCodexRules(home: string): void {
-  writeFileAtomic(join(home, "rules", "hungry-agents.rules"), 'prefix_rule(pattern=["hungry-agents"], decision="allow")\n');
+export function ensureCodexRules(file: string): void {
+  writeFileAtomic(file, 'prefix_rule(pattern=["hungry-agents"], decision="allow")\n');
 }
 
 const codexServer = ({ url, headers, command, args, env }: SharedMcpServer) =>
@@ -108,7 +112,7 @@ const codexServer = ({ url, headers, command, args, env }: SharedMcpServer) =>
  * effort, our MCP server and the shared ones.
  */
 export function writeCodexProfile(params: {
-  home: string;
+  file: string;
   dataDir: string;
   /** As configured, or as the user typed it; codex refuses one it does not know. */
   effort?: string | undefined;
@@ -118,7 +122,7 @@ export function writeCodexProfile(params: {
   trustDir?: string | undefined;
   userConfig?: Record<string, unknown>;
 }): string {
-  const { home, effort, trustDir } = params;
+  const { file, effort, trustDir } = params;
   // Hooks need trust of their own, and the sign-in store has to match what `login` used.
   const { hooks: _, profile: __, profiles: ___, cli_auth_credentials_store: ____, ...user } = params.userConfig ?? {};
   const own = hungryMcpServer(currentRunner(params.dataDir));
@@ -135,8 +139,7 @@ export function writeCodexProfile(params: {
       ? { projects: { ...(user["projects"] as object | undefined), [trustDir]: { trust_level: "trusted" } } }
       : {}),
   };
-  const file = join(home, `${CODEX_PROFILE}.config.toml`);
-  mkdirSync(home, { recursive: true, mode: 0o700 });
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   // Headers and env often hold tokens.
   writeFileAtomic(file, stringify(config), { mode: 0o600 });
   return file;

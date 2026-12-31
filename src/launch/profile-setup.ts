@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { stripTrailingV1 } from "../config/opencode-endpoint.js";
 import { loadConfig } from "../config/schema.js";
 import {
@@ -18,7 +18,6 @@ import { buildHungryAgentsSessionPreamble } from "../hooks/session-preamble.js";
 import { PREAPPROVED_TOOLS } from "../mcp/preapproved.js";
 import { launchMcp } from "../mcp/registry.js";
 import {
-  agyManagedPath,
   openCodeConfigContent,
   type SharedMcpServers,
   syncAgyMcp,
@@ -31,15 +30,15 @@ import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import { type HungryPaths } from "../paths.js";
 import { atomicWriteJson, FsStateStore } from "../state/fs-store.js";
 import type { AccountSpec, HarnessId, HungryConfig, LeaseRecord, ModelTierSpec } from "../types.js";
-import { buildAgySessionSettings, ensureAgyProfileIntegration, resolveAgyMcpConfigPath } from "./agy-hooks.js";
+import { buildAgySessionSettings, ensureAgyProfileIntegration } from "./agy-hooks.js";
 import { CODEX_PROFILE, ensureCodexHooks, ensureCodexRules, writeCodexProfile } from "./codex.js";
 import {
   claudeFormatHooks,
   currentRunner,
-  harnessArtifactPaths,
   readJsonObject,
   resolveDistBundlePaths,
 } from "./harness-artifacts.js";
+import { HARNESS_FOOTPRINT } from "./harness-footprint.js";
 import {
   shareUserConfig,
   isInside,
@@ -89,8 +88,7 @@ function linkOpenCodePlugin(stubPath: string, pluginPath: string): void {
  * files under `$GROK_HOME/hooks/` but no longer honors `CLAUDE_CONFIG_DIR`,
  * so the per-launch hook injection the legacy 1.x CLI used is dead there.
  */
-export function ensureGrokProfileHooks(grokHome: string, dataDir: string): string {
-  const hooksFile = join(grokHome, "hooks", "hungry-agents.json");
+export function ensureGrokProfileHooks(hooksFile: string, dataDir: string): string {
   atomicWriteJson(hooksFile, { hooks: claudeFormatHooks(currentRunner(dataDir), "grok") });
   return hooksFile;
 }
@@ -109,11 +107,10 @@ function isGeneratedOpenCodeConfig(file: string): boolean {
 }
 
 export function ensureOpenCodeProviderConfig(
-  profileDir: string,
+  file: string,
   account: AccountSpec,
   modelSpec: ModelTierSpec,
 ): void {
-  const file = join(profileDir, "opencode.json");
   if (existsSync(file) && !isGeneratedOpenCodeConfig(file)) return;
   const write = (model: string, provider?: object) =>
     atomicWriteJson(file, {
@@ -230,6 +227,7 @@ function dropParentFolderTrust(env: NodeJS.ProcessEnv): void {
 const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
   claude(launch) {
     const { account, modelSpec, env, injected, sharedMcp } = launch;
+    const files = HARNESS_FOOTPRINT.claude.profile(account);
     const configDir = claudeConfigDir(account);
     env["CLAUDE_CONFIG_DIR"] = configDir;
     const source = userConfigSource(launch, "CLAUDE_CONFIG_DIR", ".claude");
@@ -238,11 +236,11 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
       const alreadySet = hasFlag([...account.extra_args, ...launch.userArgv], "--settings");
       // The one-time warning dialog would leave an unattended session waiting.
       const extra = launch.bypass ? { skipDangerousModePermissionPrompt: true } : {};
-      const settings = alreadySet ? null : writeClaudeSessionSettings(source, launch.profileDir, extra);
+      const settings = alreadySet ? null : writeClaudeSessionSettings(source, files.settings.path, extra);
       if (settings) injected.push("--settings", settings);
     }
-    injected.push("--plugin-dir", harnessArtifactPaths(launch.paths).claudePluginDir);
-    const mcpFile = sharedMcp && writeClaudeMcpConfig(sharedMcp, configDir);
+    injected.push("--plugin-dir", dirname(HARNESS_FOOTPRINT.claude.installed(launch.paths).mcp.path));
+    const mcpFile = sharedMcp && writeClaudeMcpConfig(sharedMcp, files.mcp.path);
     // One token: `--mcp-config <files...>` would swallow a following prompt.
     if (mcpFile) injected.push(`--mcp-config=${mcpFile}`);
     if (!userPassed(launch, "--allowedTools", "--allowed-tools")) {
@@ -271,10 +269,10 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     const { account, modelSpec, env, injected, paths } = launch;
     const { GROK_HOME: grokHome, GROK_AUTH_PATH } = grokEnv(account);
     Object.assign(env, { GROK_HOME: grokHome, GROK_AUTH_PATH });
-    env["CLAUDE_CONFIG_DIR"] = account.env["CLAUDE_CONFIG_DIR"] ?? harnessArtifactPaths(paths).grokCompatConfigDir;
+    env["CLAUDE_CONFIG_DIR"] = account.env["CLAUDE_CONFIG_DIR"] ?? dirname(HARNESS_FOOTPRINT.grok.installed(paths).settings.path);
     mkdirSync(grokHome, { recursive: true, mode: 0o700 });
     // Written first, so a file of this name in the user's hooks is never linked over it and written through.
-    ensureGrokProfileHooks(grokHome, paths.dataDir);
+    ensureGrokProfileHooks(HARNESS_FOOTPRINT.grok.profile(account).hooks.path, paths.dataDir);
     const source = userConfigSource(launch, "GROK_HOME", ".grok");
     if (source) {
       shareUserConfig("grok", userHome(launch), source, grokHome);
@@ -303,8 +301,9 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     mkdirSync(home, { recursive: true, mode: 0o700 });
     const source = userConfigSource(launch, "CODEX_HOME", ".codex");
     if (source) shareUserConfig("codex", userHome(launch), source, home);
+    const files = HARNESS_FOOTPRINT.codex.profile(account, paths);
     ensureCodexHooks(home, paths.dataDir, source);
-    ensureCodexRules(home);
+    ensureCodexRules(files.rules.path);
     // The shared background server keeps another session's environment.
     if (!userPassed(launch, "--no-daemon")) injected.push("--no-daemon");
     // Interactive codex rejects `--effort`, which `resume-session` passes; the profile takes it.
@@ -313,7 +312,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     const effort = asked ?? modelSpec.effort;
     if (!userPassed(launch, "--profile", "-p")) {
       writeCodexProfile({
-        home,
+        file: files.layer.path,
         dataDir: paths.dataDir,
         effort,
         sharedMcp: launch.sharedMcp,
@@ -330,8 +329,9 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
 
   agy(launch) {
     const { modelSpec, env, sharedMcp } = launch;
-    ensureAgyProfileIntegration(env);
-    if (sharedMcp) syncAgyMcp(sharedMcp, resolveAgyMcpConfigPath(env), agyManagedPath(launch.paths));
+    const files = HARNESS_FOOTPRINT.agy.user(launch.paths, env);
+    ensureAgyProfileIntegration(env, files);
+    if (sharedMcp) syncAgyMcp(sharedMcp, files.mcp.path, files.managed.path);
     injectDefault(launch, "--settings", buildAgySessionSettings(env, launch.trustFolder ? process.cwd() : undefined));
     injectDefault(launch, "--model", modelSpec.model);
     injectDefault(launch, "--effort", modelSpec.effort);
@@ -377,11 +377,11 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     const { account, modelSpec, env, sharedMcp } = launch;
     const configDir = opencodeConfigDir(account);
     env["OPENCODE_CONFIG_DIR"] = configDir;
-    ensureOpenCodeProviderConfig(configDir, account, modelSpec);
-    const pluginsDir = join(configDir, "plugins");
-    mkdirSync(pluginsDir, { recursive: true });
-    linkOpenCodePlugin(harnessArtifactPaths(launch.paths).opencodePluginStub, join(pluginsDir, "hungry-agents.js"));
-    rmSync(join(pluginsDir, "hungry-agents.mjs"), { force: true });
+    const files = HARNESS_FOOTPRINT.opencode.profile(account);
+    ensureOpenCodeProviderConfig(files.config.path, account, modelSpec);
+    mkdirSync(dirname(files.plugin.path), { recursive: true });
+    linkOpenCodePlugin(HARNESS_FOOTPRINT.opencode.installed(launch.paths).stub.path, files.plugin.path);
+    rmSync(files.oldPlugin.path, { force: true });
     const content = sharedMcp && openCodeConfigContent(sharedMcp, env["OPENCODE_CONFIG_CONTENT"]);
     if (content) env["OPENCODE_CONFIG_CONTENT"] = content;
     env["HUNGRY_AGENTS_NODE"] = process.execPath;

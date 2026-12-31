@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { readHookReceipts, recordHookReceipt } from "../src/hooks/receipts.js";
 import { buildMatrixSpawnPrompt, checkHookReceipts } from "../src/smoke/post-spawn-validate.js";
 import { observe, recordObservation } from "../src/smoke/observations.js";
-import { openCodePluginCheck } from "../src/smoke/runner.js";
+import { loadableOpenCodePlugin } from "../src/launch/harness-footprint.js";
 import { sandbox, tempDir } from "./helpers.js";
 
 test("matrix fails a child whose harness never called our hooks", async () => {
@@ -40,9 +40,9 @@ test("offline check rejects the plugin shapes OpenCode 2 ignores", async () => {
   writeFileSync(fn, "export default async () => ({});");
   const mjs = join(tmp, "plugin.mjs");
   writeFileSync(mjs, 'export default { id: "x", setup() {} };');
-  assert.equal((await openCodePluginCheck(good)).severity, "pass");
-  assert.equal((await openCodePluginCheck(fn)).severity, "fail");
-  assert.equal((await openCodePluginCheck(mjs)).severity, "fail");
+  assert.equal(await loadableOpenCodePlugin(good), true);
+  assert.equal(await loadableOpenCodePlugin(fn), false);
+  assert.equal(await loadableOpenCodePlugin(mjs), false);
 });
 
 test("a run reports what changed about a harness since the last one", () => {
