@@ -62,6 +62,7 @@ function jsonEntries(path: string, edit: (root: Json) => void, probe: Probe): Ar
 }
 
 function writeClaudeHooks(file: string, runner: Runner): void {
+  // Stays running while the session is idle, so a child's result can start a turn.
   const mailWatch = { ...hookCommand(runner, "claude", "MailWatch", 86_400), asyncRewake: true };
   atomicWriteJson(file, {
     hooks: {
@@ -209,6 +210,7 @@ export const HARNESS_FOOTPRINT = {
       return {
         config: { path: join(dir, "opencode.json"), probe: { id: "profile:config", missing: "warn" as const } },
         plugin: owned(join(dir, "plugins", "hungry-agents.js"), { id: "profile:plugin", missing: "warn" }),
+        // OpenCode ignores `.mjs` files in its plugins folder.
         oldPlugin: owned(join(dir, "plugins", "hungry-agents.mjs")),
       };
     },
