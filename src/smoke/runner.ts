@@ -3,7 +3,6 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { runDoctor } from "./doctor.js";
 import { createEmptyConfig, loadConfig } from "../config/schema.js";
 import { CANARY_ENV } from "../hooks/canary.js";
@@ -11,8 +10,8 @@ import { closeChild } from "../orchestration/close.js";
 import { runSpawn, type SpawnResult } from "../orchestration/spawn.js";
 import { listTerminalBackends, resolveSpawnTerminalBackend } from "../orchestration/terminal-backends/registry.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
-import { HUNGRY_AGY_HOOK_SET_ID, resolveAgyHooksJsonPath, resolveAgyMcpConfigPath } from "../launch/agy-hooks.js";
-import { harnessArtifactPaths, readJsonObject, resolveDistBundlePaths } from "../launch/harness-artifacts.js";
+import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
+import { harnessProbes } from "../launch/harness-footprint.js";
 import { prepareSessionLaunchConfig } from "../launch/profile-setup.js";
 import { findBinary } from "../harness/find-binary.js";
 import { SMOKE_DRAIN_ENV } from "../scheduler/rollover-engine.js";
@@ -85,24 +84,6 @@ function configReadableCheck({ configFile }: HungryPaths): SmokeCheck {
   }
 }
 
-/** OpenCode 2 loads only `.js`/`.ts` files with a default `{ id, setup }`. */
-export async function openCodePluginCheck(stub: string): Promise<SmokeCheck> {
-  const base = { id: "opencode:artifacts:plugin_stub", harness: "opencode" as const };
-  const hint = "Run `npm run build` and `hungry-agents install`.";
-  try {
-    const plugin = (await import(pathToFileURL(stub).href)).default;
-    const loadable =
-      /\.(js|ts)$/.test(stub) &&
-      typeof plugin?.id === "string" &&
-      typeof plugin?.setup === "function";
-    return loadable
-      ? { ...base, severity: "pass", detail: stub }
-      : { ...base, severity: "fail", detail: `OpenCode cannot load ${stub}`, hint };
-  } catch (err) {
-    return { ...base, severity: "fail", detail: `${stub}: ${err}`, hint };
-  }
-}
-
 /** Whether an account exists for the harness, and what installing left on disk for it. */
 async function harnessChecks(harness: HarnessId, config: HungryConfig, paths: HungryPaths): Promise<SmokeCheck[]> {
   const check = checksAbout(harness, { harness });
@@ -115,37 +96,18 @@ async function harnessChecks(harness: HarnessId, config: HungryConfig, paths: Hu
     ];
   }
   const account = check("account", "pass", accounts.map((a) => a.id).join(", "));
-  const artifacts = harnessArtifactPaths(paths);
-  switch (harness) {
-    case "claude": {
-      const hooks = join(artifacts.claudePluginDir, "hooks", "hooks.json");
-      const mcp = join(artifacts.claudePluginDir, ".mcp.json");
-      return [
-        account,
-        check("artifacts:hooks", existsSync(hooks), hooks),
-        check("artifacts:mcp", existsSync(mcp) ? "pass" : "warn", mcp),
-      ];
+  const hint = `Run \`hungry-agents install\` and open a ${harness} session to refresh its files.`;
+  const files = harnessProbes(harness, paths, accounts, process.env["HOME"]?.trim() || homedir());
+  const probes = await Promise.all(files.map(async ({ path, id, missing, present }) => {
+    const severity = missing ?? "fail";
+    try {
+      const found = present ? await present() : existsSync(path);
+      return check(id, found ? "pass" : severity, path, { hint });
+    } catch (err) {
+      return check(id, severity, `${path}: ${errorText(err)}`, { hint });
     }
-    case "agy": {
-      // Read-only: a session launch installs these; a smoke check must not.
-      const hooks = resolveAgyHooksJsonPath();
-      const mcp = resolveAgyMcpConfigPath();
-      const servers = readJsonObject(mcp)["mcpServers"] as Record<string, unknown> | undefined;
-      return [
-        account,
-        check("profile:hooks_json", Boolean(readJsonObject(hooks)[HUNGRY_AGY_HOOK_SET_ID]), hooks, {
-          hint: "Run `hungry-agents open --cli agy` once to refresh profile hooks.",
-        }),
-        check("profile:mcp_config", Boolean(servers?.["hungry-agents"]), mcp, {
-          hint: "agy loads MCP from ~/.gemini/config/mcp_config.json (agy ignores GEMINI_CONFIG_DIR).",
-        }),
-      ];
-    }
-    case "opencode":
-      return [account, await openCodePluginCheck(artifacts.opencodePluginStub)];
-    default:
-      return [account];
-  }
+  }));
+  return [account, ...probes];
 }
 
 const HOOK_REPLY_SIGNS = ["Quota-managed", "injectSteps", "additionalContext", '"allow":true'];
@@ -228,7 +190,7 @@ interface SmokeTarget {
 async function spawnFor(
   { paths, harness, backend, parentLeaseId, options, started }: SmokeTarget,
   env: Record<string, string>,
-  request: { prompt: string; interactive?: boolean; extraArgs?: string[] },
+  request: { prompt: string; interactive?: boolean; extraArgs?: string[]; maxRollovers?: number },
 ) {
   const base = {
     tier: options.tier ?? "medium",
@@ -273,9 +235,9 @@ async function* validateTarget(
   }
   if (backend !== "hooks_only" || harness === "cursor") return;
   for (const scenario of HANDOFF_CASES) {
-    const request = { prompt: buildHandoffSpawnPrompt(harness, scenario) };
+    const request = { prompt: buildHandoffSpawnPrompt(harness, scenario), maxRollovers: 0 };
     // It ends where it was drained: a move would outlive the check.
-    const env = { [CANARY_ENV]: canary, [SMOKE_DRAIN_ENV]: "1", HUNGRY_AGENTS_MAX_ROLLOVERS: "0" };
+    const env = { [CANARY_ENV]: canary, [SMOKE_DRAIN_ENV]: "1" };
     const child = await spawnFor(target, env, request);
     yield validateHandoff(childOf(child), scenario);
   }

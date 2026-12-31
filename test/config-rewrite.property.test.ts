@@ -1,3 +1,4 @@
+import { HARNESS_FOOTPRINT } from "../src/launch/harness-footprint.js";
 /** Properties of the files we rewrite, and above all of the user's own, which we must not. */
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, type symlinkSync, writeFileSync } from "node:fs";
@@ -300,7 +301,7 @@ test("an opencode.json with anything of the user's in it is left alone", async (
   await fc.assert(
     fc.property(config, (mine) => {
       const before = readFileSync(writeJson(file, mine), "utf8");
-      ensureOpenCodeProviderConfig(account.profile_dir!, account, account.models.medium!);
+      ensureOpenCodeProviderConfig(file, account, account.models.medium!);
       assert.equal(readFileSync(file, "utf8"), before);
     }),
     { examples: [[{ a: [], model: "a" }]] },
@@ -308,10 +309,11 @@ test("an opencode.json with anything of the user's in it is left alone", async (
 });
 
 test("a hooks.json we cannot parse is not replaced", () => {
-  const home = tempDir();
-  const file = join(home, ".gemini", "config", "hooks.json");
+  const { paths, tmp } = sandbox();
+  const env = { HOME: tmp };
+  const file = join(tmp, ".gemini", "config", "hooks.json");
   put(file, '{ "a": {}, }');
-  assert.throws(() => ensureAgyProfileIntegration({ HOME: home }), /is not valid JSON/);
+  assert.throws(() => ensureAgyProfileIntegration(env, HARNESS_FOOTPRINT.agy.user(paths, env)), /is not valid JSON/);
   assert.match(readFileSync(file, "utf8"), /"a"/);
 });
 
@@ -319,7 +321,7 @@ test("an opencode.json that only names the user's model is left alone", () => {
   const s = sandbox();
   const account = s.account("opencode:a");
   const file = writeJson(join(account.profile_dir!, "opencode.json"), { model: "a" });
-  ensureOpenCodeProviderConfig(account.profile_dir!, account, account.models.medium!);
+  ensureOpenCodeProviderConfig(file, account, account.models.medium!);
   assert.deepEqual(readJson(file), { model: "a" });
 });
 

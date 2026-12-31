@@ -5,7 +5,7 @@ description: >-
   accounting, and mail delivery with parent wake-up (CeilingGate, RolloverContinuity, StateNoticeDelivery, LockMutualExclusion,
   PaidOverageAccounting, ResultDeliveredOnce, NoSleepOnUnread, ConcurrentReaders, MailBacklog), and file replacement as Windows does it, and how sessions exit, close and resume (verify-exit.mjs). Use when editing src/scheduler/rollover-*, src/scheduler/engine.ts,
   src/hooks/managed-pipeline.ts, src/hooks/adapters.ts, src/hooks/opencode-plugin.ts,
-  src/handoff/fallback.ts, src/session/rotation.ts, src/launch/session-entry.ts, src/orchestration/close.ts, src/state/processes.ts,
+  src/handoff/fallback.ts, src/session/rotation.ts, src/session/launch-request.ts, src/launch/session-entry.ts, src/orchestration/close.ts, src/state/processes.ts,
   src/files.ts, src/state/file-lock.ts, src/state/fs-store.ts, src/overage/*, src/hooks/mail-watch.ts, src/hooks/hook-entry.ts,
   src/hooks/normalize.ts, src/orchestration/hook-drain.ts or src/orchestration/db.ts, or when debugging
   lost or repeated child results, parents that never wake, dropped handoffs, premature session exits, sessions that never exit or run twice, lock races, lost quota/lease writes, or overage spend leaks.
@@ -23,7 +23,7 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 
 ## Coverage & sync commit
 
-- **Sync commit:** `cf45e9c3740868e0db735d02e828b285c6ae9f33`
+- **Sync commit:** `67532b9341c99e6e3ec2fbed6019030b5e2b13e1`
 
 | File | Covered functions / logic | Rule(s) |
 | --- | --- | --- |
@@ -38,7 +38,8 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 | `src/hooks/adapters.ts` | `renderHookOutcome` across `claude`, `agy`, `grok`, `opencode`, `codex` | `CeilingGate`, `StateNoticeDelivery` |
 | `src/hooks/opencode-plugin.ts` | `setup` (`execute.before`, `execute.after`, `context`, `experimental.idle`) | `StateNoticeDelivery` |
 | `src/handoff/fallback.ts` | `writeExplicitHandoff`, `ensureFallbackHandoffOnExit` | `RolloverContinuity` |
-| `src/session/rotation.ts` | `hasFreshHandoff`, `isHandedOff`, `isRotationDue`, `hasReported`, `hasWorkLeft`, `isMoving`, `leaveAccount`, `moveLease`, `reopenLease`, `readSessionTask` | `CeilingGate`, `RolloverContinuity`, `LockMutualExclusion`, `ResultDeliveredOnce`, `NoSleepOnUnread` |
+| `src/session/rotation.ts` | `hasFreshHandoff`, `isHandedOff`, `isRotationDue`, `hasReported`, `hasWorkLeft`, `isMoving`, `leaveAccount`, `moveLease`, `reopenLease` | `CeilingGate`, `RolloverContinuity`, `LockMutualExclusion`, `ResultDeliveredOnce`, `NoSleepOnUnread` |
+| `src/session/launch-request.ts` | `readSessionTask` | `RolloverContinuity` |
 | `src/launch/session-entry.ts` | `hasMoreToDo`, `runHarness` watch interval (`SETTLE_MS` / `IDLE_MS`), `runSession` rollover loop | `RolloverContinuity` |
 | `src/orchestration/close.ts` | `isRunning`, as `reopenLease` uses it | `LockMutualExclusion` |
 | `src/state/processes.ts` | `liveProcess`, `startOf`, as `reopenLease` uses them | `LockMutualExclusion` |
@@ -55,7 +56,7 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 Check whether your change or recent commits touched verified code:
 
 ```bash
-git diff bc5cfdf64ecfa845de69a70c40ad1084d81017b4 -- \
+git diff f6f915061c03429c655547b49c15efe99a9157ba -- \
   src/scheduler/rollover-policy.ts \
   src/scheduler/rollover-engine.ts \
   src/scheduler/engine.ts \
@@ -69,6 +70,7 @@ git diff bc5cfdf64ecfa845de69a70c40ad1084d81017b4 -- \
   src/orchestration/db.ts \
   src/handoff/fallback.ts \
   src/session/rotation.ts \
+  src/session/launch-request.ts \
   src/launch/session-entry.ts \
   src/orchestration/close.ts \
   src/state/processes.ts \

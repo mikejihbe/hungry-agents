@@ -9,7 +9,7 @@ import { accountNeedsRoutingProbeRefresh, probeInBackgroundIfStale } from "../sr
 import { detectHarnessQuotaExhaustion, parseQuotaResetFromText } from "../src/scheduler/quota-signal.js";
 import { buildLeaseBudgetView } from "../src/session/lease-budget-view.js";
 import { isRotationDue, moveLease } from "../src/session/rotation.js";
-import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
+import { ensureHarnessPluginArtifacts, HARNESS_FOOTPRINT } from "../src/launch/harness-footprint.js";
 import { ensureGrokProfileHooks } from "../src/launch/profile-setup.js";
 import { HOUR, sandbox, writeJsonLines } from "./helpers.js";
 
@@ -244,11 +244,11 @@ describe("Harness over-quota detection & quota state updates across claude, grok
 
   it("registers StopFailure hooks for claude and grok plugin artifacts", () => {
     const { paths, tmp } = sandbox();
-    const made = ensureHarnessPluginArtifacts(paths);
+    ensureHarnessPluginArtifacts(paths);
     for (const file of [
-      join(made.claudePluginDir, "hooks", "hooks.json"),
-      join(made.grokCompatConfigDir, "settings.json"),
-      ensureGrokProfileHooks(join(tmp, "grok-home"), paths.dataDir),
+      HARNESS_FOOTPRINT.claude.installed(paths).hooks.path,
+      HARNESS_FOOTPRINT.grok.installed(paths).settings.path,
+      ensureGrokProfileHooks(join(tmp, "grok-home", "hooks", "hungry-agents.json"), paths.dataDir),
     ]) {
       assert.ok(JSON.parse(readFileSync(file, "utf8")).hooks?.StopFailure, `${file} must declare StopFailure hook`);
     }

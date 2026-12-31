@@ -1,9 +1,12 @@
+import { cachedModelRefusal, refreshModelRefusal } from "../collectors/claude-model-access.js";
 import { withCurrentModel } from "../config/models.js";
 import { accountMaxOverageUsd } from "../overage/account.js";
 import { loadOverageLedger } from "../overage/ledger.js";
+import type { HungryPaths } from "../paths.js";
 import { resolveProjectScope } from "../project/resolve.js";
 import { anyAccountTagged, formatScopeWarning, scopeConflict } from "../project/scope.js";
 import type { FsStateStore } from "../state/fs-store.js";
+import { CAPABILITY_TIERS } from "../types.js";
 import type {
   AccountSpec,
   CandidateEvaluation,
@@ -11,7 +14,6 @@ import type {
   DefaultsConfig,
   HarnessId,
   HungryConfig,
-  ModelTierSpec,
   RoutingResult,
   WindowEvaluation,
 } from "../types.js";
@@ -51,10 +53,60 @@ function maxWindowRatio(windows: WindowEvaluation[]): number {
   return Math.max(0, ...windows.map((w) => w.effective_utilization / w.hard_limit));
 }
 
+interface RoutingOptions {
+  tier?: CapabilityTier;
+  cli?: HarnessId | undefined;
+  worktreePath?: string;
+  nowMs?: number;
+  keepModel?: HarnessId | true | undefined;
+}
+
+type ModelChoice = Pick<CandidateEvaluation, "model_tier" | "model_spec">;
+
+function modelChoices(account: AccountSpec, tier: CapabilityTier, paths: HungryPaths): ModelChoice[] {
+  return CAPABILITY_TIERS.slice(CAPABILITY_TIERS.indexOf(tier)).flatMap((t) => {
+    const spec = account.models[t];
+    if (!spec) return [];
+    const model_spec = withCurrentModel(account, spec, paths);
+    if (t === tier) return [{ model_spec }];
+    return model_spec.model ? [{ model_spec, model_tier: t }] : [];
+  });
+}
+
+/** A pinned account skips quota ranking, but uses the same tier ladder. */
+export async function selectForcedModel(
+  account: AccountSpec,
+  tier: CapabilityTier,
+  paths: HungryPaths,
+  keepModel: boolean,
+): Promise<ModelChoice | undefined> {
+  for (const choice of modelChoices(account, tier, paths)) {
+    if (keepModel || !(await refreshModelRefusal(account, choice.model_spec.model, paths))) return choice;
+  }
+  return undefined;
+}
+
+const modelKey = (accountId: string, model: string | undefined): string => JSON.stringify([accountId, model]);
+
+function keepsModel(account: AccountSpec, options: RoutingOptions): boolean {
+  return options.keepModel === true || options.keepModel === account.cli;
+}
+
+function canTryModel(
+  account: AccountSpec,
+  model: ModelChoice,
+  paths: HungryPaths,
+  refused: ReadonlySet<string>,
+): boolean {
+  return !refused.has(modelKey(account.id, model.model_spec.model)) &&
+    !cachedModelRefusal(account, model.model_spec.model, paths);
+}
+
 export function selectAccount(
   config: HungryConfig,
   store: FsStateStore,
-  options: { tier?: CapabilityTier; cli?: HarnessId | undefined; worktreePath?: string; nowMs?: number } = {},
+  options: RoutingOptions = {},
+  refused: ReadonlySet<string> = new Set(),
 ): RoutingResult {
   const nowMs = options.nowMs ?? Date.now();
   const { defaults } = config;
@@ -77,14 +129,14 @@ export function selectAccount(
   /** The candidate as rejected; the caller overrides what it finds out. */
   const candidate = (
     account: AccountSpec,
-    modelSpec: ModelTierSpec,
+    model: ModelChoice,
     found: Partial<CandidateEvaluation>,
   ): CandidateEvaluation => ({
     account_id: account.id,
     cli: account.cli,
-    role: modelSpec.role,
+    role: model.model_spec.role,
     tier,
-    model_spec: withCurrentModel(account, modelSpec, store.paths),
+    ...model,
     active_leases: ctx.activeLeaseCount(account.id),
     max_concurrency: account.max_concurrency ?? null,
     warm_cache_tokens: 0,
@@ -96,9 +148,10 @@ export function selectAccount(
     ...found,
   });
 
-  const evaluate = (account: AccountSpec, modelSpec: ModelTierSpec): CandidateEvaluation => {
+  const evaluate = (account: AccountSpec, model: ModelChoice): CandidateEvaluation => {
+    const { model_spec: modelSpec } = model;
     const conflict = scopeConflict(account, scope, defaults, taggedAccountsExist);
-    if (conflict) return candidate(account, modelSpec, { disqualify_reason: conflict });
+    if (conflict) return candidate(account, model, { disqualify_reason: conflict });
 
     const activeLeases = ctx.activeLeaseCount(account.id);
     const limit = account.max_concurrency;
@@ -109,7 +162,7 @@ export function selectAccount(
     const warm = warmCache?.accountId === account.id ? warmCache : null;
     const measured = { windows, warm_cache_tokens: warm?.cachedTokens ?? 0 };
     if (limit !== undefined && activeLeases >= limit) {
-      return candidate(account, modelSpec, {
+      return candidate(account, model, {
         ...measured,
         disqualify_reason: `active leases (${activeLeases}) >= max_concurrency (${limit})`,
       });
@@ -119,7 +172,7 @@ export function selectAccount(
     if (account.windows.length === 0) {
       const health = store.getWindowQuote(account.id, "__health__");
       if (account.collector === "local-http" && health?.status !== "ok") {
-        return candidate(account, modelSpec, {
+        return candidate(account, model, {
           ...measured,
           max_window_ratio: 0,
           disqualify_reason: health
@@ -128,7 +181,7 @@ export function selectAccount(
         });
       }
       const freeRatio = limit ? (limit - activeLeases) / limit : 1.0;
-      return candidate(account, modelSpec, {
+      return candidate(account, model, {
         ...measured,
         cache_stickiness_bonus: bonus,
         eligible: true,
@@ -139,13 +192,13 @@ export function selectAccount(
 
     const metered = { ...measured, max_window_ratio: maxWindowRatio(windows) };
     const failed = windows.find((w) => !w.eligible);
-    if (failed) return candidate(account, modelSpec, { ...metered, disqualify_reason: failed.disqualify_reason });
+    if (failed) return candidate(account, model, { ...metered, disqualify_reason: failed.disqualify_reason });
 
     // Quota that is about to reset is worth spending first.
     const headroom = Math.min(1.0, ...windows.map((w) => w.corridor_ceiling - w.effective_utilization));
     const hoursLeft = Math.min(...windows.map((w) => Math.max(MIN_REMAINING_HOURS, w.remaining_hours)));
     const appliedBonus = headroom >= MIN_CACHE_STICKY_HEADROOM ? bonus : 0;
-    return candidate(account, modelSpec, {
+    return candidate(account, model, {
       ...metered,
       cache_stickiness_bonus: appliedBonus,
       eligible: true,
@@ -154,7 +207,8 @@ export function selectAccount(
   };
 
   /** Last resort: an account at its included limit whose owner set a paid budget with room left. */
-  const evaluatePaid = (account: AccountSpec, modelSpec: ModelTierSpec): CandidateEvaluation | null => {
+  const evaluatePaid = (account: AccountSpec, model: ModelChoice): CandidateEvaluation | null => {
+    const { model_spec: modelSpec } = model;
     const cap = accountMaxOverageUsd(account);
     if (cap === null || scopeConflict(account, scope, defaults, taggedAccountsExist)) return null;
     const activeLeases = ctx.activeLeaseCount(account.id);
@@ -165,7 +219,7 @@ export function selectAccount(
     if (quota.probeFailClosed || !quota.inOverageSpendState || (quota.quotaExhaustedUntilMs ?? 0) > nowMs) {
       return null;
     }
-    return candidate(account, modelSpec, {
+    return candidate(account, model, {
       eligible: true,
       score: cap - spent,
       max_window_ratio: maxWindowRatio(quota.windows),
@@ -177,9 +231,11 @@ export function selectAccount(
   };
 
   const considered = config.accounts.flatMap((account) => {
-    const modelSpec = account.models[tier];
-    const wanted = account.enabled && (!options.cli || account.cli === options.cli);
-    return wanted && modelSpec ? [{ account, modelSpec }] : [];
+    if (!account.enabled || (options.cli && account.cli !== options.cli) || !account.models[tier]) return [];
+    const choices = modelChoices(account, tier, store.paths);
+    const requested = choices[0]!;
+    const model = keepsModel(account, options) ? requested : choices.find((c) => canTryModel(account, c, store.paths, refused));
+    return [{ account, requested, model }];
   });
   /** An account whose files nobody can read must not keep the others from being used. */
   const orElse = <T>(judge: () => T, unreadable: (why: string) => T): T => {
@@ -189,23 +245,30 @@ export function selectAccount(
       return unreadable(err instanceof Error ? err.message : String(err));
     }
   };
-  const byScore = (a: CandidateEvaluation, b: CandidateEvaluation) => b.score - a.score;
-  const evaluated = considered.map(({ account, modelSpec }) =>
-    orElse(
-      () => evaluate(account, modelSpec),
-      (why) => candidate(account, modelSpec, { disqualify_reason: `its quota could not be read (${why})` }),
-    ),
+  const byTierAndScore = (a: CandidateEvaluation, b: CandidateEvaluation) =>
+    tierRank(a) - tierRank(b) || b.score - a.score;
+  const evaluated = considered.map(({ account, requested, model }) => {
+    if (!model) {
+      return candidate(account, requested, {
+        model_refused: true,
+        disqualify_reason: `needs usage credits for ${requested.model_spec.model} and has no usable lower tier`,
+      });
+    }
+    return orElse(
+      () => evaluate(account, model),
+      (why) => candidate(account, model, { disqualify_reason: `its quota could not be read (${why})` }),
+    );
+  });
+  const included = evaluated.filter((c) => c.eligible).sort((a, b) =>
+    tierRank(a) - tierRank(b) || Number(a.role === "overflow") - Number(b.role === "overflow") || b.score - a.score,
   );
-  const withRole = (role: string) => evaluated.filter((c) => c.eligible && c.role === role).sort(byScore);
-  const primary = withRole("primary");
-  const included = [...primary, ...withRole("overflow")];
   const paid =
     included.length > 0
       ? []
       : considered
-          .map((c) => orElse(() => evaluatePaid(c.account, c.modelSpec), () => null))
-          .filter((c) => c !== null)
-          .sort(byScore);
+          .map(({ account, model }) => model && orElse(() => evaluatePaid(account, model), () => null))
+          .filter((c) => c != null)
+          .sort(byTierAndScore);
   const usable = [...included, ...paid];
   const chosen = usable[0] ?? null;
 
@@ -214,7 +277,7 @@ export function selectAccount(
     requested_tier: tier,
     requested_cli: options.cli,
     chosen,
-    used_overflow: primary.length === 0 && included.length > 0,
+    used_overflow: included[0]?.role === "overflow",
     used_paid_overage_fallback: paid.length > 0,
     candidates: [...usable, ...evaluated.filter((c) => !usable.some((u) => u.account_id === c.account_id))],
     project_scope: {
@@ -227,4 +290,30 @@ export function selectAccount(
     },
     scope_warning: formatScopeWarning(scope, defaults, taggedAccountsExist),
   };
+}
+
+export const tierRank = (candidate: CandidateEvaluation): number =>
+  CAPABILITY_TIERS.indexOf(candidate.model_tier ?? candidate.tier);
+
+/** Refreshes access for accounts with quota. A refusal can expose a lower model and its own quota windows. */
+export async function selectAccountWithAccess(
+  config: HungryConfig,
+  store: FsStateStore,
+  options: RoutingOptions,
+): Promise<RoutingResult> {
+  const refused = new Set<string>();
+  const accounts = new Map(config.accounts.map((a) => [a.id, a]));
+  for (;;) {
+    const routing = selectAccount(config, store, options, refused);
+    const checked = await Promise.all(routing.candidates.filter((c) => c.eligible).map(async (c) => {
+      const account = accounts.get(c.account_id)!;
+      const model = c.model_spec.model;
+      return !keepsModel(account, options) && await refreshModelRefusal(account, model, store.paths)
+        ? modelKey(account.id, model)
+        : null;
+    }));
+    const blocked = checked.filter((key) => key !== null);
+    if (blocked.length === 0) return routing;
+    for (const key of blocked) refused.add(key);
+  }
 }

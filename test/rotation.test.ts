@@ -6,7 +6,8 @@ import { runDispatch } from "../src/cli/dispatch.js";
 import { configRefresher } from "../src/config/schema.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import { waitForAccount } from "../src/scheduler/recovery.js";
-import { droppedFlags, readSessionTask, rotatedArgs, withDroppedFlags } from "../src/session/rotation.js";
+import { droppedFlags, readSessionTask, rotatedArgs, withDroppedFlags } from "../src/session/launch-request.js";
+import { rotationPrompt } from "../src/session/rotation.js";
 import type { RoutingResult } from "../src/types.js";
 import { HOUR, sandbox } from "./helpers.js";
 
@@ -337,6 +338,15 @@ describe("carrying a session's arguments to the next account", () => {
     }
     // A resume flag takes the next word only when that is not another flag.
     assert.deepEqual(readSessionTask("claude", ["--resume", "--verbose", "--session=a", "-c", "-r", "id"]).args, ["--verbose"]);
+  });
+
+  it("carries the original Claude task past a valueless flag and a trailing -p", () => {
+    const flag = "--exclude-dynamic-system-prompt-sections";
+    for (const args of [[flag, "do it", "-p"], ["-p", flag, "do it"]]) {
+      const task = readSessionTask("claude", args);
+      assert.match(rotationPrompt(task, null, null, false), /## Original task\n\ndo it/);
+      assert.deepEqual(rotatedArgs(task, "claude", "next"), args.map((arg) => arg === "do it" ? "next" : arg));
+    }
   });
 
   it("tells another harness which flags it is not enforcing", () => {

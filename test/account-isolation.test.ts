@@ -7,11 +7,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, test } from "node:test";
-import { claudeLaunchModel } from "../src/collectors/claude-model-access.js";
+import { refreshModelRefusal } from "../src/collectors/claude-model-access.js";
 import { probeSingleAccount } from "../src/collectors/index.js";
 import { listModels } from "../src/collectors/models.js";
 import { SHELL_KEY_VARS, SIGN_IN_VARS } from "../src/harness/account-home.js";
-import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
+import { ensureHarnessPluginArtifacts } from "../src/launch/harness-footprint.js";
 import { prepareSessionLaunchConfig } from "../src/launch/profile-setup.js";
 import { locateProviderSession } from "../src/session/cross-provider-resume.js";
 import { runDoctor } from "../src/smoke/doctor.js";
@@ -114,7 +114,7 @@ test("a Claude model access check signs into the target account", async () => {
   const b = s.account("claude:b", { env: { CLAUDE_CONFIG_DIR: join(s.tmp, "profile b"), ANTHROPIC_AUTH_TOKEN: "token-b" } });
   const inside = launchEnv(s, a, s.env);
   const log = join(s.tmp, "claude-env.json");
-  const binary = s.fakeCli("claude", `#!${process.execPath}
+  s.fakeCli("claude", `#!${process.execPath}
 const { CLAUDE_CONFIG_DIR, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, HUNGRY_AGENTS_LEASE_ID } = process.env;
 require("node:fs").writeFileSync(${JSON.stringify(log)}, JSON.stringify({
   CLAUDE_CONFIG_DIR, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, HUNGRY_AGENTS_LEASE_ID,
@@ -122,9 +122,7 @@ require("node:fs").writeFileSync(${JSON.stringify(log)}, JSON.stringify({
 console.log(JSON.stringify({ type: "result", is_error: false }));
 `);
   const vars = Object.fromEntries(Object.entries(inside).filter((e): e is [string, string] => e[1] !== undefined));
-  await withEnv(vars, () =>
-    claudeLaunchModel({ account: b, tier: "max", modelSpec: b.models.max!, binary, userArgv: [] }, s.paths),
-  );
+  await withEnv(vars, () => refreshModelRefusal(b, b.models.max!.model, s.paths));
   assert.deepEqual(JSON.parse(readFileSync(log, "utf8")), {
     CLAUDE_CONFIG_DIR: b.env["CLAUDE_CONFIG_DIR"],
     ANTHROPIC_AUTH_TOKEN: "token-b",

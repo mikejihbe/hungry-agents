@@ -111,7 +111,8 @@ const API_SOURCE = `
   export { closeChild } from "./src/orchestration/close.ts";
   export { withAgentsStore } from "./src/orchestration/db.ts";
   export { resolveHungryPaths } from "./src/paths.ts";
-  export { isRotationDue, readSessionTask, reopenLease } from "./src/session/rotation.ts";
+  export { readSessionTask } from "./src/session/launch-request.ts";
+  export { isRotationDue, reopenLease } from "./src/session/rotation.ts";
   export { FsStateStore } from "./src/state/fs-store.ts";
 `;
 

@@ -1,10 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
+import { modelAccessOverride } from "../collectors/claude-model-access.js";
 import { configRefresher, loadConfig } from "../config/schema.js";
-import { buildHeadlessArgs, buildInteractiveArgs } from "../harness/argv.js";
 import { namedPrompt } from "../harness/session-name.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
 import { describeCandidates, waitForAccount } from "../scheduler/recovery.js";
 import { buildImportSeedPrompt } from "../session/import-context.js";
+import { sessionPromptArgs } from "../session/launch-request.js";
 import { routeWorkForTier, runSessionSync } from "../session/routed-launcher.js";
 import { EXIT_QUOTA_ROLLOVER, exportSession } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
@@ -59,14 +60,17 @@ function opensInteractively({ importContextFile, resumeLeaseId, extraArgs = [] }
 }
 
 /** The harness args that give the chosen CLI its work, or just open it when there is none. */
-function sessionArgs(cli: HarnessId, opts: DispatchOptions, prompt: string, store: FsStateStore): string[] {
-  const { importContextFile, resumeLeaseId, extraArgs = [] } = opts;
+function sessionArgs(cli: HarnessId, opts: DispatchOptions, prompt: string, store: FsStateStore, leadingArgs: string[]) {
+  const { importContextFile, resumeLeaseId, extraArgs } = opts;
   if (opensInteractively(opts, prompt)) {
     const seed = opts.interactiveSeed ?? "Continue the task from the imported prior agent session.";
-    return buildInteractiveArgs(cli, importContextFile ? buildImportSeedPrompt(seed, importContextFile) : "");
+    const firstPrompt = importContextFile ? buildImportSeedPrompt(seed, importContextFile) : "";
+    return sessionPromptArgs(cli, firstPrompt, { headless: false, leadingArgs });
   }
   const handoffFile = importContextFile ?? (resumeLeaseId ? store.handoffFilePath(resumeLeaseId) : null);
-  return buildHeadlessArgs(cli, withHandoff(prompt || CONTINUE_HANDOFF, handoffFile), extraArgs);
+  return sessionPromptArgs(cli, withHandoff(prompt || CONTINUE_HANDOFF, handoffFile), {
+    headless: true, extraArgs: extraArgs ?? [], leadingArgs,
+  });
 }
 
 /** Fails on options that contradict each other or name a lease that is gone. */
@@ -127,12 +131,13 @@ export async function runDispatch(
   const { prompt, sessionName } = readWork(config, store, opts);
 
   let emitScope = true;
+  const keepModel = modelAccessOverride(opts.extraArgs) ?? opts.modelOverride?.cli;
   const log = (line: string) => void process.stderr.write(`[hungry-agents] ${line}\n`);
   const refresh = configRefresher(config, paths, log);
   const { candidate, routing } = await waitForAccount({
     config,
     route: () => {
-      const routed = routeWorkForTier(refresh(), store, paths, { tier, cli: opts.cli, emitScope });
+      const routed = routeWorkForTier(refresh(), store, paths, { tier, cli: opts.cli, emitScope, keepModel });
       emitScope = false;
       return routed;
     },
@@ -147,18 +152,17 @@ export async function runDispatch(
     );
   }
 
-  const cliArgs = sessionArgs(candidate.cli, opts, prompt, store);
-  if (opts.modelOverride?.cli === candidate.cli) {
-    const { model, effort } = opts.modelOverride;
-    cliArgs.unshift("--model", model, ...(effort ? ["--effort", effort] : []));
-  }
-
+  const { modelOverride } = opts;
+  const leadingArgs = modelOverride?.cli === candidate.cli
+    ? ["--model", modelOverride.model, ...(modelOverride.effort ? ["--effort", modelOverride.effort] : [])]
+    : [];
   // The session moves between accounts by itself.
   const session = runSessionSync({
     cli: candidate.cli,
     accountId: candidate.account_id,
     tier,
-    cliArgs,
+    modelChoice: candidate,
+    ...sessionArgs(candidate.cli, opts, prompt, store, leadingArgs),
     resumeLeaseId: opts.resumeLeaseId,
     parentLeaseId: opts.parentLeaseId,
     importContextFile: opts.importContextFile,

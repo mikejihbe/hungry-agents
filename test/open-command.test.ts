@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { runOpen } from "../src/cli/commands/session.js";
-import type { SessionLaunchRequest } from "../src/session/routed-launcher.js";
+import type { SessionLaunchRequest } from "../src/session/launch-request.js";
 import { sandbox } from "./helpers.js";
 
 describe("hungry-agents open", () => {

@@ -165,7 +165,8 @@ async function compile(scratch) {
           export { probeStampPath } from "./src/scheduler/probe-stamp.ts";
           export { waitForAccount } from "./src/scheduler/recovery.ts";
           export { routeWorkForTier } from "./src/session/routed-launcher.ts";
-          export { heldAccounts, leaveAccount, pickRequestedMove, readSessionTask } from "./src/session/rotation.ts";
+          export { readSessionTask } from "./src/session/launch-request.ts";
+          export { heldAccounts, leaveAccount, pickRequestedMove } from "./src/session/rotation.ts";
           export { FsStateStore } from "./src/state/fs-store.ts";
         `,
       },

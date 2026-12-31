@@ -330,6 +330,7 @@ async function compileLiveRepo(scratchDir) {
           export { ensureFallbackHandoffOnExit, writeExplicitHandoff } from "./src/handoff/fallback.ts";
           export { renderHookOutcome } from "./src/hooks/adapters.ts";
           export { runManagedHookPipeline } from "./src/hooks/managed-pipeline.ts";
+          export { readSessionTask } from "./src/session/launch-request.ts";
           export { hasMoreToDo } from "./src/launch/session-entry.ts";
           export { runAgentsPost, runAgentsSend } from "./src/orchestration/agents-cli.ts";
           export { withAgentsStore } from "./src/orchestration/db.ts";
@@ -359,7 +360,6 @@ async function compileLiveRepo(scratchDir) {
             isRotationDue,
             leaveAccount,
             moveLease,
-            readSessionTask,
           } from "./src/session/rotation.ts";
           export { underLock } from "./src/state/file-lock.ts";
           export { FsStateStore } from "./src/state/fs-store.ts";

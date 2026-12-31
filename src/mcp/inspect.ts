@@ -8,11 +8,11 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { type HungryPaths } from "../paths.js";
-import { resolveAgyMcpConfigPath } from "../launch/agy-hooks.js";
-import { claudeConfigDir, codexHome, grokEnv, opencodeConfigDir } from "../harness/account-home.js";
+import { HARNESS_FOOTPRINT } from "../launch/harness-footprint.js";
+import { claudeConfigDir, codexHome } from "../harness/account-home.js";
 import type { AccountSpec, HarnessId } from "../types.js";
 import { serversFor, sharedEntries } from "./registry.js";
-import { agyManagedPath, loadSharedMcp, withoutGrokMcp } from "./shared.js";
+import { loadSharedMcp, withoutGrokMcp } from "./shared.js";
 
 interface NativeServer {
   name: string;
@@ -77,7 +77,7 @@ const NATIVE_SERVERS: Partial<Record<HarnessId, (where: Where) => NativeServer[]
     ];
   },
   grok({ account, cwd, home }) {
-    const file = join(grokEnv(account).GROK_HOME, "config.toml");
+    const file = HARNESS_FOOTPRINT.grok.profile(account).config.path;
     const project = join(cwd, ".mcp.json");
     const tables = read(file, (text) => parseToml(withoutGrokMcp(text, dirname(file))))["mcp_servers"];
     // Grok also reads Claude's and the project's files.
@@ -93,12 +93,12 @@ const NATIVE_SERVERS: Partial<Record<HarnessId, (where: Where) => NativeServer[]
     return list(read(file, parseToml)["mcp_servers"], file);
   },
   agy({ account, paths, home }) {
-    const file = resolveAgyMcpConfigPath({ HOME: account.env["HOME"] ?? home });
-    const ours = new Set((read(agyManagedPath(paths))[file] as string[] | undefined) ?? []);
+    const { mcp: { path: file }, managed } = HARNESS_FOOTPRINT.agy.profile(account, paths, home);
+    const ours = new Set((read(managed.path)[file] as string[] | undefined) ?? []);
     return list(read(file)["mcpServers"], file).filter((s) => !ours.has(s.name) && s.name !== "hungry-agents");
   },
   opencode({ account }) {
-    const file = join(opencodeConfigDir(account), "opencode.json");
+    const file = HARNESS_FOOTPRINT.opencode.profile(account).config.path;
     const mcp = read(file)["mcp"] as { servers?: unknown } | undefined;
     return list(mcp?.servers, file);
   },

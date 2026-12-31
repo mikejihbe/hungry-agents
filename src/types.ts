@@ -220,7 +220,7 @@ export interface LeaseRecord {
   tier: CapabilityTier;
   model_id: string | null;
   /** The model's tier on this account when it differs from the session's requested tier. */
-  model_tier?: CapabilityTier;
+  model_tier?: CapabilityTier | undefined;
   pid: number;
   /** When `pid` started, from `startOf`. Missing on older leases, or if the system would not say. */
   pid_started?: string | undefined;
@@ -291,7 +291,9 @@ export interface CandidateEvaluation {
   cli: HarnessId;
   role: TierRole;
   tier: CapabilityTier;
+  model_tier?: CapabilityTier | undefined;
   model_spec: ModelTierSpec;
+  model_refused?: true;
   active_leases: number;
   max_concurrency: number | null;
   warm_cache_tokens: number;
