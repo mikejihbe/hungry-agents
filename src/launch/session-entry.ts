@@ -2,13 +2,15 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { configRefresher, loadConfig } from "../config/schema.js";
 import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
-import { ATTACH_CHILD_ENV, attachChildSession } from "../orchestration/attach.js";
+import { attachChildSession } from "../orchestration/attach.js";
 import { resolveHungryPaths } from "../paths.js";
 import { describeCandidates, waitForAccount } from "../scheduler/recovery.js";
 import { modelAccessOverride } from "../collectors/claude-model-access.js";
 import { selectForcedModel } from "../scheduler/engine.js";
 import { isQuotaSpent } from "../scheduler/rollover-policy.js";
 import { refreshModelLists } from "../collectors/models.js";
+import { setImportContextFile } from "../session/import-context.js";
+import { droppedFlags, readSessionLaunch, rotatedArgs, type SessionLaunchRequest, type SessionTask, withDroppedFlags } from "../session/launch-request.js";
 import { routeWorkForTier } from "../session/routed-launcher.js";
 import {
   EXIT_QUOTA_ROLLOVER,
@@ -24,23 +26,15 @@ import {
   announceResume,
   reopenLease,
   notifyParent,
-  readSessionTask,
-  rotatedArgs,
   rotationPrompt,
-  type SessionTask,
-  droppedFlags,
-  withDroppedFlags,
 } from "../session/rotation.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { KILL_AFTER_MS, startOf } from "../state/processes.js";
 import {
   type AccountSpec,
-  CAPABILITY_TIERS,
   type CapabilityTier,
   type CandidateEvaluation,
   HARNESS_BINARY_NAMES,
-  HARNESS_IDS,
-  type HarnessId,
   type HungryConfig,
   type LeaseRecord,
 } from "../types.js";
@@ -94,35 +88,24 @@ function restoreTerminal(): void {
   spawnSync("stty", ["sane"], { stdio: ["inherit", "ignore", "ignore"] });
 }
 
-/** What the launcher runs us with: `--cli <id> -- <the CLI's own arguments>`. */
-function parseArgv([flag, id, dashes, ...userArgs]: string[]): { cli: HarnessId; userArgs: string[] } {
-  const cli = HARNESS_IDS.find((known) => known === id);
-  if (flag !== "--cli" || !cli || dashes !== "--") {
-    throw new Error(`Usage: session.mjs --cli <${HARNESS_IDS.join("|")}> -- [args]. Run "hungry-agents open" instead`);
-  }
-  return { cli, userArgs };
-}
-
 type Placement = { account: AccountSpec } & Pick<CandidateEvaluation, "model_spec" | "model_tier">;
 
 /** The account and model the launcher chose, or a fresh placement for a direct invocation. */
 async function placeSession(
   config: HungryConfig,
   store: FsStateStore,
-  cli: HarnessId,
+  { cli, accountId, cliArgs, modelChoice }: SessionLaunchRequest,
   tier: CapabilityTier,
-  userArgs: string[],
 ): Promise<Placement> {
-  const keepModel = modelAccessOverride(userArgs);
-  const forced = config.accounts.find((a) => a.id === process.env["HUNGRY_AGENTS_FORCE_ACCOUNT"] && a.cli === cli);
+  const keepModel = modelAccessOverride(cliArgs);
+  const forced = config.accounts.find((a) => a.id === accountId && a.cli === cli);
   if (forced?.models[tier]) {
-    const chosenTier = CAPABILITY_TIERS.find((t) => t === process.env["HUNGRY_AGENTS_MODEL_TIER"]);
-    const spec = chosenTier && forced.models[chosenTier];
-    if (spec) {
+    const spec = forced.models[modelChoice?.model_tier ?? tier];
+    if (modelChoice && spec) {
       return {
         account: forced,
-        model_spec: { ...spec, model: process.env["HUNGRY_AGENTS_MODEL_ID"] },
-        model_tier: chosenTier === tier ? undefined : chosenTier,
+        model_spec: { ...spec, model: modelChoice.model_spec.model },
+        model_tier: modelChoice.model_tier,
       };
     }
     await refreshModelLists([forced], store.paths);
@@ -154,50 +137,42 @@ function openLease(
   { account, model_spec, model_tier }: Placement,
   tier: CapabilityTier,
   graceCalls: number,
-  sessionEnv: NodeJS.ProcessEnv,
+  { resumeLeaseId, parentLeaseId, sessionName, attachAsChild, leaseOutFile }: SessionLaunchRequest,
 ): LeaseRecord {
-  const resumedLeaseId = process.env["HUNGRY_AGENTS_RESUME_LEASE"];
   const run = { tier, pid: process.pid, worktree_path: process.cwd(), grace_remaining: graceCalls };
-  const asked = process.env["HUNGRY_AGENTS_PARENT_LEASE_ID"];
-  const lease = resumedLeaseId
+  const lease = resumeLeaseId
     ? reopenLease(
         store,
-        resumedLeaseId,
+        resumeLeaseId,
         { account_id: account.id, cli: account.cli, model_spec, model_tier },
-        { ...run, parent_lease_id: asked },
+        { ...run, parent_lease_id: parentLeaseId },
       )
     : store.createLease({
         ...run,
         pid_started: startOf(process.pid),
-        parent_lease_id: asked ?? null,
+        parent_lease_id: parentLeaseId ?? null,
         account_id: account.id,
         cli: account.cli,
         model_id: model_spec.model ?? null,
         model_tier,
       });
   const rexBlock = process.env["REX_BLOCK"]?.trim();
-  const sessionName = process.env["HUNGRY_AGENTS_SESSION_NAME"];
-  delete sessionEnv["HUNGRY_AGENTS_SESSION_NAME"];
   store.updateLease(lease.lease_id, (l) => {
     if (rexBlock) l.rex_block = rexBlock;
     if (sessionName) l.session_name = sessionName;
   });
 
-  delete sessionEnv["HUNGRY_AGENTS_RESUME_LEASE"];
-  if (resumedLeaseId || process.env[ATTACH_CHILD_ENV]) {
-    // One launch only: sessions started from inside this one must not re-attach.
-    delete process.env[ATTACH_CHILD_ENV];
-    delete sessionEnv[ATTACH_CHILD_ENV];
+  if (resumeLeaseId || attachAsChild) {
     try {
       attachChildSession(store, store.paths, lease);
-      if (resumedLeaseId) announceResume(store, lease);
+      if (resumeLeaseId) announceResume(store, lease);
     } catch (err) {
       log(`Could not attach to parent: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
-  if (process.env["HUNGRY_AGENTS_LEASE_OUT_FILE"]) {
+  if (leaseOutFile) {
     try {
-      writeFileSync(process.env["HUNGRY_AGENTS_LEASE_OUT_FILE"], lease.lease_id, "utf8");
+      writeFileSync(leaseOutFile, lease.lease_id, "utf8");
     } catch {
       // The launcher times out and says so.
     }
@@ -301,7 +276,8 @@ function syncWindowName(store: FsStateStore, leaseId: string): void {
 }
 
 async function runSession(): Promise<void> {
-  const { cli, userArgs } = parseArgv(process.argv.slice(2));
+  const { request, env: sessionEnv, task } = readSessionLaunch(process.argv.slice(2));
+  const { cli, cliArgs, importContextFile, maxRollovers = Infinity } = request;
   process.title = `ha:${cli}`;
   const paths = resolveHungryPaths();
   const realBinary = findBinary(HARNESS_BINARY_NAMES[cli]);
@@ -309,16 +285,13 @@ async function runSession(): Promise<void> {
     log(`"${HARNESS_BINARY_NAMES[cli]}" not found on PATH. Install it, or pick another CLI with --cli.`);
     process.exit(127);
   }
-  const sessionEnv: NodeJS.ProcessEnv = { ...process.env };
+  setImportContextFile(sessionEnv, importContextFile);
   const config = loadConfig(paths);
   const store = new FsStateStore(paths);
   const graceCalls = config.defaults.wrap_up_grace_calls;
-  const tier =
-    CAPABILITY_TIERS.find((t) => t === process.env["HUNGRY_AGENTS_TIER"]) ?? config.defaults.default_tier;
-  let placement = await placeSession(config, store, cli, tier, userArgs);
-  delete sessionEnv["HUNGRY_AGENTS_MODEL_TIER"];
-  delete sessionEnv["HUNGRY_AGENTS_MODEL_ID"];
-  const lease = openLease(store, placement, tier, graceCalls, sessionEnv);
+  const tier = request.tier ?? config.defaults.default_tier;
+  let placement = await placeSession(config, store, request, tier);
+  const lease = openLease(store, placement, tier, graceCalls, request);
   const leaseId = lease.lease_id;
   const handoffPath = store.handoffFilePath(leaseId);
 
@@ -430,12 +403,8 @@ async function runSession(): Promise<void> {
     });
   };
 
-  // `open --cli` or `agy` picks where to start; a later move may go anywhere.
-  const task = readSessionTask(cli, userArgs);
-  const maxMoves = Number(process.env["HUNGRY_AGENTS_MAX_ROLLOVERS"] ?? Infinity);
-  delete sessionEnv["HUNGRY_AGENTS_MAX_ROLLOVERS"];
   let binary = realBinary;
-  let argv = userArgs;
+  let argv = cliArgs;
 
   for (let moves = 0; ; moves++) {
     const { code, stopped } = await runHarness(binary, argv, task.headless);
@@ -447,7 +416,7 @@ async function runSession(): Promise<void> {
       if (stopped && !stoppedBySignal) log(`Out of quota and the task is finished, so this session has ended. To carry on: hungry-agents resume-session ${latest.harness_session_id ?? "<session-id>"}`);
       return finish(code ?? 0);
     }
-    if (moves >= maxMoves) return finish(EXIT_QUOTA_ROLLOVER);
+    if (moves >= maxRollovers) return finish(EXIT_QUOTA_ROLLOVER);
 
     const next = await moveSession({ config, store, tier, task, lease: latest, graceCalls }).catch(logOnce);
     if (!next) {
@@ -456,8 +425,7 @@ async function runSession(): Promise<void> {
     }
     lastRead = next.lease;
     ({ placement, binary, argv } = next);
-    if (next.transcript) sessionEnv["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"] = next.transcript;
-    else delete sessionEnv["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"];
+    setImportContextFile(sessionEnv, next.transcript);
   }
 }
 

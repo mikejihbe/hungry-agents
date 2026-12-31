@@ -9,7 +9,7 @@ import { readHookReceipts } from "../src/hooks/receipts.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import { readUsageFromTranscriptSync } from "../src/overage/transcript.js";
 import { codexRolloutToMarkdown } from "../src/session/cross-provider-resume.js";
-import { readSessionTask, rotatedArgs } from "../src/session/rotation.js";
+import { readSessionTask, rotatedArgs } from "../src/session/launch-request.js";
 import { mail, sandbox, writeJson, writeJsonLines, fakeAppServer } from "./helpers.js";
 
 /** Records its arguments, and answers the app-server calls a launch makes. */

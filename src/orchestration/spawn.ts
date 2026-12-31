@@ -4,16 +4,10 @@ import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { loadConfig } from "../config/schema.js";
-import { buildHeadlessArgs, buildInteractiveArgs } from "../harness/argv.js";
 import { waitInstruction } from "../hooks/mail-watch.js";
 import type { HungryPaths } from "../paths.js";
-import {
-  buildSessionLaunchEnv,
-  buildSessionNodeArgv,
-  newLeaseOutFilePath,
-  routeWorkForTier,
-  waitForLeaseOutFile,
-} from "../session/routed-launcher.js";
+import { prepareSessionLaunch, sessionPromptArgs } from "../session/launch-request.js";
+import { routeWorkForTier, waitForLeaseOutFile } from "../session/routed-launcher.js";
 import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
 import { FsStateStore } from "../state/fs-store.js";
 import type { CandidateEvaluation, CapabilityTier, HarnessId } from "../types.js";
@@ -41,6 +35,7 @@ interface SpawnOptions {
   /** Custom block/window label override. */
   label?: string | undefined;
   extraArgs?: string[];
+  maxRollovers?: number;
   /** How long a background child has to report its lease id. Only tests shorten it. */
   leaseTimeoutMs?: number;
 }
@@ -276,9 +271,18 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
   const { cli, account_id } = chosen;
   const task = opts.specFile ? readFileSync(opts.specFile, "utf8") : (opts.prompt ?? "");
   const interactive = isInteractive(opts, backendId, task);
-  const cliArgs = (interactive ? buildInteractiveArgs : buildHeadlessArgs)(cli, childPrompt(cli, task), opts.extraArgs);
-  const leaseOutFile = newLeaseOutFilePath("ha-spawn-lease");
+  const args = sessionPromptArgs(cli, childPrompt(cli, task), { headless: !interactive, extraArgs: opts.extraArgs ?? [] });
   const bundles = resolveDistBundlePaths();
+  const { argv, env, leaseOutFile, cleanup } = prepareSessionLaunch(bundles, {
+    cli,
+    accountId: account_id,
+    tier,
+    modelChoice: chosen,
+    ...args,
+    parentLeaseId,
+    maxRollovers: opts.maxRollovers,
+    sessionName: opts.label?.trim(),
+  });
   const plan: SpawnPlan = {
     opts,
     paths,
@@ -291,21 +295,19 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
     chosen,
     interactive,
     node: bundles.nodeExecPath,
-    argv: buildSessionNodeArgv(bundles, cli, cliArgs),
-    env: buildSessionLaunchEnv({
-      cli,
-      accountId: account_id,
-      tier,
-      modelChoice: chosen,
-      cliArgs,
-      parentLeaseId,
-      leaseOutFile,
-      sessionName: opts.label?.trim(),
-    }),
+    argv,
+    env,
     leaseOutFile,
   };
-  const started = await startChild(plan);
 
+  let started: StartedChild;
+  let childLeaseId: string | null;
+  try {
+    started = await startChild(plan);
+    childLeaseId = started.failed ? null : await awaitLease(plan, started);
+  } finally {
+    cleanup();
+  }
   const result = {
     root_lease_id: rootLeaseId,
     parent_lease_id: parentLeaseId,
@@ -316,9 +318,8 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
     interactive,
     pid: started.pid,
   };
-  if (started.failed) return { ok: false, child_lease_id: null, spawn_id: null, ...result };
+  if (!childLeaseId) return { ok: false, child_lease_id: null, spawn_id: null, ...result };
 
-  const childLeaseId = await awaitLease(plan, started);
   recordSpawn(plan, started, childLeaseId);
   if (!process.env["HUNGRY_AGENTS_QUIET"]) {
     process.stderr.write(
