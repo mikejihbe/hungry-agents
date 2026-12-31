@@ -255,6 +255,22 @@ if (account === "claude:work" && process.env.FAKE_MOVE) {
   assert.equal(s.checks().length, 2);
 });
 
+for (const hasLowerTier of [true, false]) {
+  test(`dispatch tries another account for Fable when the first refuses it (lower tier: ${hasLowerTier})`, () => {
+    const s = accessSetup();
+    s.quotaAll("claude:work", 0.1, 4);
+    s.quotaAll(s.personal, 0.1, 1);
+    const account = s.config.accounts.find((a) => a.id === s.personal)!;
+    if (!hasLowerTier) account.models = { max: account.models.max! };
+    s.save();
+
+    assert.equal(s.pick({ tier: "max" }).chosen?.account_id, s.personal);
+    const dispatch = s.cli("dispatch", "--cli", "claude", "--tier", "max", "--prompt", "hi");
+    assert.equal(dispatch.status, 0, dispatch.stderr);
+    assert.deepEqual([s.ran().map((r) => r.account), s.models()], [["claude:work"], ["fable"]]);
+  });
+}
+
 test("dispatch and a child without a terminal backend use the same access check", () => {
   const s = accessSetup();
   const parent = s.lease(s.personal);
