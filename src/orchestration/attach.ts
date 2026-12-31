@@ -11,8 +11,6 @@ import {
 } from "./terminal-backends/rex-cli.js";
 import { placeRexWindow } from "./terminal-backends/rex.js";
 
-export const ATTACH_CHILD_ENV = "HUNGRY_AGENTS_ATTACH_CHILD";
-
 /** The latest lease that ran this harness session, now or before it moved. */
 export function leaseForSession(store: FsStateStore, sessionId: string): LeaseRecord | undefined {
   return store

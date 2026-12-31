@@ -190,7 +190,7 @@ interface SmokeTarget {
 async function spawnFor(
   { paths, harness, backend, parentLeaseId, options, started }: SmokeTarget,
   env: Record<string, string>,
-  request: { prompt: string; interactive?: boolean; extraArgs?: string[] },
+  request: { prompt: string; interactive?: boolean; extraArgs?: string[]; maxRollovers?: number },
 ) {
   const base = {
     tier: options.tier ?? "medium",
@@ -235,9 +235,9 @@ async function* validateTarget(
   }
   if (backend !== "hooks_only" || harness === "cursor") return;
   for (const scenario of HANDOFF_CASES) {
-    const request = { prompt: buildHandoffSpawnPrompt(harness, scenario) };
+    const request = { prompt: buildHandoffSpawnPrompt(harness, scenario), maxRollovers: 0 };
     // It ends where it was drained: a move would outlive the check.
-    const env = { [CANARY_ENV]: canary, [SMOKE_DRAIN_ENV]: "1", HUNGRY_AGENTS_MAX_ROLLOVERS: "0" };
+    const env = { [CANARY_ENV]: canary, [SMOKE_DRAIN_ENV]: "1" };
     const child = await spawnFor(target, env, request);
     yield validateHandoff(childOf(child), scenario);
   }
