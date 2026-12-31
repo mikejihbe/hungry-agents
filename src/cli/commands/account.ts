@@ -1,3 +1,4 @@
+import { hasConfigChoice } from "../../config/choices.js";
 import { buildDefaultWindowSpec, parseDurationHours, parseFlexibleFraction } from "../../config/mutate.js";
 import { saveConfig } from "../../config/schema.js";
 import { parseTagList, UNTAGGED_PROJECT_POLICIES } from "../../project/scope.js";
@@ -80,6 +81,27 @@ const POLICY: Record<string, PolicySetting> = {
   "tagged-projects-require-tagged-accounts": ["tagged_projects_require_tagged_accounts", parseBool],
 };
 
+function applyWindowLimits(
+  account: AccountSpec,
+  values: { "hard-limit"?: string; target?: string; burst?: string },
+): void {
+  if (values["hard-limit"] !== undefined) {
+    const limit = parseFlexibleFraction(values["hard-limit"], "--hard-limit");
+    for (const w of account.windows) {
+      w.hard_limit = limit;
+      if (w.target > limit && hasConfigChoice(w, "target")) w.target = limit;
+    }
+  }
+  if (values.target !== undefined) {
+    const target = parseFlexibleFraction(values.target, "--target");
+    for (const w of account.windows) w.target = target;
+  }
+  if (values.burst !== undefined) {
+    const burst = parseFlexibleFraction(values.burst, "--burst");
+    for (const w of account.windows) if (w.pacing === "corridor") w.burst_allowance = burst;
+  }
+}
+
 const showConfig = command({
   summary: "Print effective defaults, accounts and paths as JSON",
   usage: ["config show"],
@@ -154,18 +176,7 @@ export const ACCOUNT_COMMANDS: Record<string, Command> = {
       if (values.enable) account.enabled = true;
       if (values.disable) account.enabled = false;
       applyLimits(account, values);
-      if (values["hard-limit"] !== undefined) {
-        const limit = parseFlexibleFraction(values["hard-limit"], "--hard-limit");
-        for (const w of account.windows) Object.assign(w, { hard_limit: limit, target: Math.min(w.target, limit) });
-      }
-      if (values.target !== undefined) {
-        const target = parseFlexibleFraction(values.target, "--target");
-        for (const w of account.windows) w.target = target;
-      }
-      if (values.burst !== undefined) {
-        const burst = parseFlexibleFraction(values.burst, "--burst");
-        for (const w of account.windows) if (w.pacing === "corridor") w.burst_allowance = burst;
-      }
+      applyWindowLimits(account, values);
       saveConfig(config, paths);
       say(`Updated account "${account.id}".`);
     },
@@ -211,10 +222,11 @@ export const ACCOUNT_COMMANDS: Record<string, Command> = {
       if (values["hard-limit"]) window.hard_limit = parseFlexibleFraction(values["hard-limit"], "--hard-limit");
       if (values.target) window.target = parseFlexibleFraction(values.target, "--target");
       if (values.burst) window.burst_allowance = parseFlexibleFraction(values.burst, "--burst");
-      saveConfig(config, paths);
+      const saved = saveConfig(config, paths);
+      const effective = requireAccount(saved.accounts, account.id).windows.find((w) => w.id === windowId)!;
       say(
-        `Configured window "${window.id}" on "${account.id}" (duration=${window.duration_hours}h, pacing=${window.pacing}, ` +
-          `target=${pct(window.target)}, hard_limit=${pct(window.hard_limit)}).`,
+        `Configured window "${effective.id}" on "${account.id}" (duration=${effective.duration_hours}h, pacing=${effective.pacing}, ` +
+          `target=${pct(effective.target)}, hard_limit=${pct(effective.hard_limit)}).`,
       );
     },
   }),
@@ -253,10 +265,11 @@ export const ACCOUNT_COMMANDS: Record<string, Command> = {
       if (values.windows !== undefined) {
         spec.windows = values.windows.split(",").map((s) => s.trim()).filter(Boolean);
       }
-      saveConfig(config, paths);
+      const saved = saveConfig(config, paths);
+      const effective = requireAccount(saved.accounts, account.id).models[tier]!;
       say(
-        `Configured tier "${tier}" on "${account.id}" (model=${spec.model ?? "(cli-default)"}, ` +
-          `effort=${spec.effort ?? "(default)"}, role=${spec.role}).`,
+        `Configured tier "${tier}" on "${account.id}" (model=${effective.model ?? "(cli-default)"}, ` +
+          `effort=${effective.effort ?? "(default)"}, role=${effective.role}).`,
       );
     },
   }),

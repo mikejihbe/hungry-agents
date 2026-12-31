@@ -64,17 +64,7 @@
       "count": 1
     }
   },
-  "src/config/mutate.ts": {
-    "complexity": {
-      "count": 1
-    }
-  },
   "src/config/opencode-endpoint.ts": {
-    "complexity": {
-      "count": 1
-    }
-  },
-  "src/config/schema.ts": {
     "complexity": {
       "count": 1
     }

@@ -6,8 +6,8 @@ import { join, relative } from "node:path";
 import { test } from "node:test";
 import * as fc from "fast-check";
 import { parse, stringify } from "smol-toml";
-import { buildDefaultAccountSpec, buildDefaultWindowSpec } from "../src/config/mutate.js";
-import { createEmptyConfig, loadConfig, saveConfig } from "../src/config/schema.js";
+import { buildDefaultWindowSpec } from "../src/config/mutate.js";
+import { createAccount, createEmptyConfig, loadConfig, saveConfig } from "../src/config/schema.js";
 import { OUR_AGY_HOOK_SETS, ensureAgyProfileIntegration } from "../src/launch/agy-hooks.js";
 import { ensureOpenCodeProviderConfig, prepareSessionLaunchConfig } from "../src/launch/profile-setup.js";
 import { shareUserConfig } from "../src/launch/user-config.js";
@@ -77,9 +77,9 @@ test("a config survives being saved and loaded, and saving it again changes noth
       extraWindow: fc.option(fc.tuple(name, fc.integer({ min: 1, max: 800 }), fc.integer({ min: 1, max: 100 }))),
     })
     .map(({ cli, name, more, extraWindow }): AccountSpec => {
-      const spec = buildDefaultAccountSpec({ cli, name, defaults: createEmptyConfig().defaults, paths: s.paths });
+      const spec = createAccount({ cli, name, defaults: createEmptyConfig().defaults, paths: s.paths });
       if (extraWindow) spec.windows.push(buildDefaultWindowSpec(extraWindow[0], extraWindow[1], extraWindow[2] / 100));
-      return { ...spec, ...more };
+      return Object.assign(spec, more);
     });
   const defaults = fc.record(
     {
@@ -95,7 +95,7 @@ test("a config survives being saved and loaded, and saving it again changes noth
   const projects = fc.uniqueArray(name, { maxLength: 3 }).map((repos) => repos.map((repo) => ({ origin: `github.com/me/${repo}`, tags: ["work"] })));
   await fc.assert(
     fc.property(fc.uniqueArray(account, { selector: (a) => a.id, maxLength: 3 }), defaults, projects, (accounts, changed, projects) => {
-      const config = { ...createEmptyConfig(), accounts, projects };
+      const config = Object.assign(createEmptyConfig(), { accounts, projects });
       Object.assign(config.defaults, changed);
       saveConfig(config, s.paths);
       const saved = readFileSync(s.paths.configFile, "utf8");
@@ -104,7 +104,7 @@ test("a config survives being saved and loaded, and saving it again changes noth
       saveConfig(loaded, s.paths);
       assert.equal(readFileSync(s.paths.configFile, "utf8"), saved);
     }),
-    { examples: [[[{ ...buildDefaultAccountSpec({ cli: "claude", name: "a", defaults: createEmptyConfig().defaults, paths: s.paths }), extra_args: [" "] }], {}, []]] },
+    { examples: [[[Object.assign(createAccount({ cli: "claude", name: "a", defaults: createEmptyConfig().defaults, paths: s.paths }), { extra_args: [" "] })], {}, []]] },
   );
 });
 

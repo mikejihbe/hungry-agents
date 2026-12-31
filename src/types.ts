@@ -147,7 +147,7 @@ export interface DefaultsConfig {
 }
 
 export interface HungryConfig {
-  version: 1;
+  version: 2;
   defaults: DefaultsConfig;
   accounts: AccountSpec[];
   /** Global project tag rules keyed by normalized git origin. */

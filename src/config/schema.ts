@@ -4,7 +4,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { expandTilde, type HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
-import { replaceOldDefaultModels } from "./mutate.js";
+import { configChoices, withConfigChoices } from "./choices.js";
+import { defaultHardLimit, harnessAccountDefaults, normalizeAccountId } from "./mutate.js";
 import { normalizeOriginUrl } from "../project/origin.js";
 import { normalizeTagArray, UNTAGGED_PROJECT_POLICIES } from "../project/scope.js";
 import {
@@ -14,17 +15,21 @@ import {
   type DefaultsConfig,
   EFFORT_LEVELS,
   HARNESS_IDS,
+  type HarnessId,
   type HungryConfig,
   type ModelTierSpec,
   PERMISSION_MODES,
   FOLDER_TRUST_MODES,
   type ProjectOriginSpec,
+  type WindowKind,
   type WindowSpec,
 } from "../types.js";
 
 class ConfigValidationError extends Error {
   override name = "ConfigValidationError";
 }
+
+const CONFIG_VERSION = 2;
 
 const DEFAULT_CONFIG_VALUES: DefaultsConfig = {
   default_tier: "medium",
@@ -102,6 +107,10 @@ class Table {
     return choices.includes(value) ? value : this.fail(key, `must be one of ${choices.join(", ")}`);
   }
 
+  optionalChoice<T extends string>(key: string, choices: readonly T[], fallback?: T): T | undefined {
+    return this.get(key) === undefined ? fallback : this.choice(key, choices);
+  }
+
   fraction(key: string, fallback: number, opts?: { allowZero?: boolean; max?: number }): number {
     const value = this.get(key);
     return value === undefined ? fallback : expectFraction(value, `${this.name}.${key}`, opts);
@@ -112,8 +121,18 @@ class Table {
     return Number.isFinite(value) && isValid(value) ? value : this.fail(key, rule);
   }
 
-  table(key: string): Table {
-    return new Table(this.get(key) ?? {}, `${this.prefix}${key}`);
+  table(key: string, fallback = {}): Table {
+    return new Table(this.get(key) ?? fallback, `${this.prefix}${key}`);
+  }
+
+  resolve<T extends object>(value: T): T {
+    return withConfigChoices(value, this.#fields);
+  }
+
+  migrate(from: string, to?: string): void {
+    const raw = this.#fields;
+    if (to && !Object.hasOwn(raw, to) && Object.hasOwn(raw, from)) raw[to] = raw[from];
+    delete raw[from];
   }
 
   entries(): [string, unknown][] {
@@ -121,8 +140,10 @@ class Table {
   }
 
   /** A list of tables, none sharing the same `idOf`. */
-  tables<T>(key: string, parse: (item: Table) => T, idOf: (item: T) => string, duplicate: (id: string) => string): T[] {
-    const list = this.get(key) ?? [];
+  tables<T>(
+    key: string, parse: (item: Table) => T, idOf: (item: T) => string, duplicate: (id: string) => string, fallback = [] as unknown[],
+  ): T[] {
+    const list = this.get(key) ?? fallback;
     if (!Array.isArray(list)) return this.fail(key, "must be an array");
     const seen = new Set<string>();
     return list.map((raw, i) => {
@@ -151,7 +172,7 @@ function parseDefaults(t: Table): DefaultsConfig {
     );
   }
   const maxStaleness = t.number("max_probe_staleness_sec", d.max_probe_staleness_sec, (n) => n >= 10, "must be >= 10");
-  return {
+  return t.resolve({
     default_tier: t.choice("default_tier", CAPABILITY_TIERS, d.default_tier),
     warn_watermark: warn,
     rollover_watermark: rollover,
@@ -187,83 +208,81 @@ function parseDefaults(t: Table): DefaultsConfig {
       "tagged_projects_require_tagged_accounts",
       d.tagged_projects_require_tagged_accounts,
     ),
-  };
+  });
 }
 
 function parseProject(t: Table): ProjectOriginSpec {
   const raw = t.requiredText("origin");
   const origin = normalizeOriginUrl(raw) ?? t.fail("origin", `could not be normalized (got "${raw}")`);
-  return { origin, tags: t.tags() };
+  return t.resolve({ origin, tags: t.tags() });
 }
 
-function parseWindow(t: Table): WindowSpec {
-  const kind = t.choice("kind", ["rolling", "calendar"], "rolling");
-  const pacing = t.choice("pacing", ["none", "corridor"], "none");
+function parseAnchor(t: Table, kind: WindowKind): string | undefined {
+  if (kind !== "calendar") return undefined;
   const anchor = t.get("anchor_iso");
-  if (kind === "calendar" && (typeof anchor !== "string" || Number.isNaN(Date.parse(anchor)))) {
-    t.fail("anchor_iso", 'must be a valid ISO-8601 timestamp when kind = "calendar"');
+  if (typeof anchor !== "string" || Number.isNaN(Date.parse(anchor))) {
+    return t.fail("anchor_iso", 'must be a valid ISO-8601 timestamp when kind = "calendar"');
   }
-  const hardLimit = t.fraction("hard_limit", 0.90);
-  const target = t.fraction("target", hardLimit);
+  return anchor;
+}
+
+const STANDARD_WINDOW = { pacing: "none", hard_limit: 0.90, target: 1, duration_hours: Number.NaN } as const;
+
+function parseWindow(t: Table, fallback: typeof STANDARD_WINDOW | WindowSpec = STANDARD_WINDOW): WindowSpec {
+  const kind = t.choice("kind", ["rolling", "calendar"], "rolling");
+  const pacing = t.choice("pacing", ["none", "corridor"], fallback.pacing);
+  const anchor = parseAnchor(t, kind);
+  const hardLimit = t.fraction("hard_limit", fallback.hard_limit);
+  const target = t.fraction("target", Math.min(fallback.target, hardLimit));
   if (target > hardLimit) t.fail("target", `(${target}) cannot exceed hard_limit (${hardLimit})`);
-  return {
+  return t.resolve({
     id: t.requiredText("id"),
     kind,
-    duration_hours: t.number("duration_hours", Number.NaN, (n) => n > 0, "must be > 0"),
-    anchor_iso: kind === "calendar" ? (anchor as string) : undefined,
+    duration_hours: t.number("duration_hours", fallback.duration_hours, (n) => n > 0, "must be > 0"),
+    anchor_iso: anchor,
     target,
     hard_limit: hardLimit,
     pacing,
     burst_allowance: t.fraction("burst_allowance", pacing === "corridor" ? 0.15 : 0.0, { allowZero: true }),
-  };
+  });
 }
 
-function parseModelTier(t: Table, windowIds: string[]): ModelTierSpec {
-  const windows = t.get("windows") as string[] | undefined;
+function modelWindows(t: Table, windowIds: string[], fallback?: string[]): string[] | undefined {
+  const windows = (t.get("windows") ?? fallback) as string[] | undefined;
   if (windows !== undefined && (!Array.isArray(windows) || windows.some((w) => typeof w !== "string"))) {
     t.fail("windows", "must be an array of window IDs");
   }
   const unknown = windows?.find((id) => !windowIds.includes(id));
   if (unknown !== undefined) t.fail("windows", `references unknown window "${unknown}"`);
-  return {
-    model: t.text("model"),
-    effort: t.get("effort") === undefined ? undefined : t.choice("effort", EFFORT_LEVELS),
-    role: t.choice("role", ["primary", "overflow"], "primary"),
-    windows,
-    optimistic_turn_cost: t.fraction("optimistic_turn_cost", 0.002, { allowZero: true, max: 0.5 }),
-  };
+  return windows;
 }
 
-function parseAccount(t: Table, paths: HungryPaths): AccountSpec {
-  const id = t.get("id");
-  if (typeof id !== "string" || !/^[a-zA-Z0-9:._-]+$/.test(id)) {
-    return t.fail("id", "must match /^[a-zA-Z0-9:._-]+$/");
-  }
-  const windows = t.tables(
-    "windows",
-    parseWindow,
-    (w) => w.id,
-    (windowId) => `Duplicate window id "${windowId}" on account "${id}"`,
-  );
-  // Legacy `overage_capable` keeps the same polarity and migrates on next save.
-  const includedOnly = Boolean(t.get("included_only") ?? t.get("overage_capable"));
-  if (includedOnly && windows.length === 0) {
-    throw new ConfigValidationError(
-      `${t.name} ("${id}") has included_only = true and must declare at least one quota window`,
-    );
-  }
+function parseModelTier(t: Table, windowIds: string[], fallback?: ModelTierSpec): ModelTierSpec {
+  return t.resolve({
+    model: t.get("model") === undefined ? fallback?.model : t.text("model"),
+    effort: t.optionalChoice("effort", EFFORT_LEVELS, fallback?.effort),
+    role: t.choice("role", ["primary", "overflow"], fallback?.role ?? "primary"),
+    windows: modelWindows(t, windowIds, fallback?.windows),
+    optimistic_turn_cost: t.fraction("optimistic_turn_cost", fallback?.optimistic_turn_cost ?? 0.002, {
+      allowZero: true, max: 0.5,
+    }),
+  });
+}
 
+function parseModels(t: Table, windows: WindowSpec[], fallback: AccountSpec["models"] = {}): AccountSpec["models"] {
+  const models = t.table("models", Object.fromEntries(Object.keys(fallback).map((key) => [key, {}])));
   const windowIds = windows.map((w) => w.id);
-  const models: AccountSpec["models"] = {};
-  for (const [key, raw] of t.table("models").entries()) {
+  const specs: AccountSpec["models"] = {};
+  for (const [key, raw] of models.entries()) {
     const tier = CAPABILITY_TIERS.find((known) => known === key);
-    if (!tier) t.fail("models", `has invalid tier "${key}" (expected ${CAPABILITY_TIERS.join(", ")})`);
-    else models[tier] = parseModelTier(new Table(raw, `${t.name}.models.${tier}`), windowIds);
+    if (!tier) return t.fail("models", `has invalid tier "${key}" (expected ${CAPABILITY_TIERS.join(", ")})`);
+    specs[tier] = parseModelTier(new Table(raw, `${t.name}.models.${tier}`), windowIds, fallback[tier]);
   }
-  if (Object.keys(models).length === 0) {
-    throw new ConfigValidationError(`${t.name} ("${id}") must define at least one capability tier in models`);
-  }
+  if (Object.keys(specs).length === 0) t.fail("models", "must define at least one capability tier");
+  return specs;
+}
 
+function parseCollectorOptions(t: Table, baseUrl?: string): AccountSpec["collector_options"] {
   const options = t.table("collector_options");
   const optionText = (key: string) => {
     const value = options.get(key);
@@ -274,51 +293,89 @@ function parseAccount(t: Table, paths: HungryPaths): AccountSpec {
     return value === undefined ? undefined : expandTilde(value);
   };
   const timeoutMs = options.get("timeout_ms");
-  const extraArgs = t.get("extra_args");
+  return options.resolve({
+    base_url: optionText("base_url") ?? baseUrl,
+    api_key: optionText("api_key"),
+    bucket_group: optionText("bucket_group"),
+    timeout_ms: typeof timeoutMs === "number" ? timeoutMs : undefined,
+    binary: optionPath("binary"),
+    auth_file: optionPath("auth_file"),
+  });
+}
+
+function parseWindows(t: Table, id: string, includedOnly: boolean, fallback: WindowSpec[] = []): WindowSpec[] {
+  const windows = t.tables(
+    "windows",
+    (item) => parseWindow(item, fallback.find(({ id }) => id === item.text("id"))),
+    (w) => w.id,
+    (windowId) => `Duplicate window id "${windowId}" on account "${id}"`,
+    fallback.map(({ id }) => ({ id })),
+  );
+  if (includedOnly && windows.length === 0) {
+    throw new ConfigValidationError(
+      `${t.name} ("${id}") has included_only = true and must declare at least one quota window`,
+    );
+  }
+  return windows;
+}
+
+function parseAccountLimits(t: Table, defaultConcurrency?: number) {
   return {
-    id,
-    cli: t.choice("cli", HARNESS_IDS),
-    enabled: t.flag("enabled", true),
-    tags: t.tags(),
-    included_only: includedOnly,
-    max_overage_usd:
-      t.get("max_overage_usd") == null
-        ? null
-        : t.number("max_overage_usd", 0, (n) => n >= 0, "must be a non-negative number or null"),
-    max_concurrency:
-      t.get("max_concurrency") === undefined
-        ? undefined
-        : t.number("max_concurrency", 1, (n) => Number.isInteger(n) && n >= 1, "must be a positive integer"),
-    collector: t.choice("collector", COLLECTOR_KINDS),
-    collector_options: {
-      base_url: optionText("base_url"),
-      api_key: optionText("api_key"),
-      bucket_group: optionText("bucket_group"),
-      timeout_ms: typeof timeoutMs === "number" ? timeoutMs : undefined,
-      binary: optionPath("binary"),
-      auth_file: optionPath("auth_file"),
-    },
-    profile_dir: expandTilde(t.text("profile_dir") ?? join(paths.profilesDir, toSafeFileSlug(id))),
-    env: Object.fromEntries(t.table("env").entries().map(([key, value]) => [key, expandTilde(String(value))])),
-    extra_args: Array.isArray(extraArgs) ? extraArgs.map(String) : [],
-    permission_mode:
-      t.get("permission_mode") === undefined ? undefined : t.choice("permission_mode", PERMISSION_MODES),
-    folder_trust: t.get("folder_trust") === undefined ? undefined : t.choice("folder_trust", FOLDER_TRUST_MODES),
-    windows,
-    models,
+    max_overage_usd: t.get("max_overage_usd") == null
+      ? null
+      : t.number("max_overage_usd", 0, (n) => n >= 0, "must be a non-negative number or null"),
+    max_concurrency: t.get("max_concurrency") === undefined
+      ? defaultConcurrency
+      : t.number("max_concurrency", 1, (n) => Number.isInteger(n) && n >= 1, "must be a positive integer"),
   };
 }
 
-function validateConfigObject(raw: unknown, paths: HungryPaths = resolveHungryPaths()): HungryConfig {
+function parseAccount(t: Table, paths: HungryPaths, defaults: DefaultsConfig): AccountSpec {
+  const id = t.get("id");
+  if (typeof id !== "string" || !/^[a-zA-Z0-9:._-]+$/.test(id)) {
+    return t.fail("id", "must match /^[a-zA-Z0-9:._-]+$/");
+  }
+  t.migrate("overage_capable", "included_only");
+  const cli = t.choice("cli", HARNESS_IDS);
+  const includedOnly = t.flag("included_only", false);
+  const preset: Partial<ReturnType<typeof harnessAccountDefaults>> = t.get("use_harness_defaults") === true
+    ? harnessAccountDefaults(cli, defaultHardLimit(includedOnly, defaults))
+    : {};
+  const windows = parseWindows(t, id, includedOnly, preset.windows);
+  const env = t.table("env");
+  const extraArgs = t.get("extra_args");
+  return t.resolve({
+    id,
+    cli,
+    enabled: t.flag("enabled", true),
+    tags: t.tags(),
+    included_only: includedOnly,
+    ...parseAccountLimits(t, preset.max_concurrency),
+    collector: t.choice("collector", COLLECTOR_KINDS, preset.collector),
+    collector_options: parseCollectorOptions(t, preset.base_url),
+    profile_dir: expandTilde(t.text("profile_dir") ?? join(paths.profilesDir, toSafeFileSlug(id))),
+    env: env.resolve(Object.fromEntries(env.entries().map(([key, value]) => [key, expandTilde(String(value))]))),
+    extra_args: Array.isArray(extraArgs) ? extraArgs.map(String) : [],
+    permission_mode: t.optionalChoice("permission_mode", PERMISSION_MODES),
+    folder_trust: t.optionalChoice("folder_trust", FOLDER_TRUST_MODES),
+    windows,
+    models: parseModels(t, windows, preset.models),
+  });
+}
+
+function validateConfigObject(raw: unknown, paths: HungryPaths): HungryConfig {
   const root = new Table(raw, "config", "");
   const version = root.get("version") ?? 1;
-  if (version !== 1) throw new ConfigValidationError(`Unsupported config version: ${String(version)}`);
-  return {
-    version: 1,
-    defaults: parseDefaults(root.table("defaults")),
+  if (version !== 1 && version !== CONFIG_VERSION) throw new ConfigValidationError(`Unsupported config version: ${String(version)}`);
+  root.migrate("model_patterns");
+  root.migrate("ten_minute_probes");
+  const defaults = parseDefaults(root.table("defaults"));
+  return root.resolve({
+    version: CONFIG_VERSION,
+    defaults,
     accounts: root.tables(
       "accounts",
-      (item) => parseAccount(item, paths),
+      (item) => parseAccount(item, paths, defaults),
       (a) => a.id,
       (id) => `Duplicate account id "${id}"`,
     ),
@@ -328,31 +385,41 @@ function validateConfigObject(raw: unknown, paths: HungryPaths = resolveHungryPa
       (p) => p.origin,
       (origin) => `Duplicate project origin "${origin}"`,
     ),
-  };
+  });
 }
 
 export function createEmptyConfig(): HungryConfig {
-  return {
-    version: 1,
-    defaults: { ...DEFAULT_CONFIG_VALUES },
-    accounts: [],
-    projects: [],
-  };
+  return validateConfigObject({}, resolveHungryPaths());
 }
 
-/** Without a mark, the file was saved with the defaults from before that change. */
-const DEFAULTS_MARKS = { model_patterns: true, ten_minute_probes: true };
-
-type SavedConfig = { [mark in keyof typeof DEFAULTS_MARKS]?: unknown } & { defaults?: { probe_interval_sec?: unknown } };
-
-/** The default that every save once copied into config.toml. */
-const OLD_PROBE_INTERVAL_SEC = 180;
+export function createAccount(params: {
+  cli: HarnessId;
+  name?: string | undefined;
+  includedOnly?: boolean | undefined;
+  hardLimit?: number | undefined;
+  model?: string | undefined;
+  defaults: DefaultsConfig;
+  paths?: HungryPaths;
+}): AccountSpec {
+  const { cli, defaults, hardLimit, model, paths = resolveHungryPaths() } = params;
+  const raw = {
+    id: normalizeAccountId(cli, params.name),
+    cli,
+    use_harness_defaults: true,
+    included_only: cli === "opencode" ? undefined : params.includedOnly,
+    windows: hardLimit === undefined ? undefined
+      : harnessAccountDefaults(cli, hardLimit).windows.map(({ id }) => ({ id, hard_limit: hardLimit })),
+    models: model === undefined || (cli !== "cursor" && cli !== "opencode") ? undefined
+      : Object.fromEntries(Object.keys(harnessAccountDefaults(cli, 0).models).map((tier) => [tier, { model }])),
+  };
+  return parseAccount(new Table(raw, "account"), paths, defaults);
+}
 
 export function loadConfigFromTomlString(
   tomlText: string,
   paths: HungryPaths = resolveHungryPaths(),
 ): HungryConfig {
-  let parsed: SavedConfig;
+  let parsed: unknown;
   try {
     parsed = parseToml(tomlText);
   } catch (err) {
@@ -360,13 +427,7 @@ export function loadConfigFromTomlString(
       `Invalid TOML syntax: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  const { defaults } = parsed;
-  if (parsed.ten_minute_probes !== true && defaults?.probe_interval_sec === OLD_PROBE_INTERVAL_SEC) {
-    delete defaults.probe_interval_sec;
-  }
-  const config = validateConfigObject(parsed, paths);
-  if (parsed.model_patterns !== true) replaceOldDefaultModels(config.accounts);
-  return config;
+  return validateConfigObject(parsed, paths);
 }
 
 export function loadConfig(paths: HungryPaths = resolveHungryPaths()): HungryConfig {
@@ -393,21 +454,18 @@ export function configRefresher(config: HungryConfig, paths: HungryPaths, log: (
   };
 }
 
-/** TOML has no undefined, so drop those keys. NaN stays, for validation to refuse. */
-function withoutUndefined(value: unknown): Record<string, unknown> {
-  const keepNaN = (_key: string, v: unknown) => (Number.isNaN(v) ? "NaN" : v);
-  return JSON.parse(JSON.stringify(value, keepNaN)) as Record<string, unknown>;
-}
-
-function writeConfig(config: HungryConfig, paths: HungryPaths): void {
-  const validated = validateConfigObject(withoutUndefined(config), paths);
+function writeConfig(config: HungryConfig, paths: HungryPaths): HungryConfig {
+  const { version, ...fields } = configChoices(config) as Record<string, unknown>;
+  const choices = { version: CONFIG_VERSION, ...fields };
+  const effective = validateConfigObject(choices, paths);
   const header =
     "# hungry-agents configuration (managed via CLI: `hungry-agents login`, `hungry-agents config`, `hungry-agents account`)";
-  writeFileAtomic(paths.configFile, `${header}\n${stringifyToml({ ...DEFAULTS_MARKS, ...withoutUndefined(validated) })}\n`);
+  writeFileAtomic(paths.configFile, `${header}\n${stringifyToml(choices)}\n`);
+  return effective;
 }
 
-export function saveConfig(config: HungryConfig, paths: HungryPaths = resolveHungryPaths()): void {
-  underLock(paths.configFile, () => writeConfig(config, paths));
+export function saveConfig(config: HungryConfig, paths: HungryPaths = resolveHungryPaths()): HungryConfig {
+  return underLock(paths.configFile, () => writeConfig(config, paths));
 }
 
 /** Changes the config as it is on disk now, for a caller that read it a while ago. */

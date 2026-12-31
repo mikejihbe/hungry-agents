@@ -7,8 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { KNOWN_MODELS, modelListFile } from "../src/config/models.js";
-import { buildDefaultAccountSpec } from "../src/config/mutate.js";
-import { createEmptyConfig, saveConfig } from "../src/config/schema.js";
+import { createAccount, createEmptyConfig, saveConfig } from "../src/config/schema.js";
 import type { AgentsStore } from "../src/orchestration/db.js";
 import { resolveHungryPaths } from "../src/paths.js";
 import { evaluateAccountQuota } from "../src/scheduler/account-quota-view.js";
@@ -138,7 +137,7 @@ export function sandbox() {
     /** Registers an account such as `claude:work` with its harness's defaults. */
     account(id: string, more: Partial<AccountSpec> = {}): AccountSpec {
       const [cli, name] = id.split(":") as [HarnessId, string];
-      const spec = buildDefaultAccountSpec({
+      const spec = createAccount({
         cli,
         name,
         includedOnly: more.included_only,

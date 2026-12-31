@@ -85,9 +85,8 @@ async function compile() {
     external: ["node:*", "node-pty"], logLevel: "error", outExtension: { ".js": ".mjs" }, outdir: scratch,
   };
   const contents = `
-    export { buildDefaultAccountSpec } from "./src/config/mutate.ts";
-    export { KNOWN_MODELS, modelListFile } from "./src/config/models.ts";
-    export { createEmptyConfig, saveConfig } from "./src/config/schema.ts";
+      export { KNOWN_MODELS, modelListFile } from "./src/config/models.ts";
+    export { createAccount, createEmptyConfig, saveConfig } from "./src/config/schema.ts";
     export { renderHookOutcome } from "./src/hooks/adapters.ts";
     export { watchForChildMail } from "./src/hooks/mail-watch.ts";
     export { runManagedHookPipeline } from "./src/hooks/managed-pipeline.ts";
@@ -128,7 +127,7 @@ function sandbox(root = scratch) {
   const store = new api.FsStateStore(paths);
   const config = api.createEmptyConfig();
   for (const cli of HARNESSES) {
-    const spec = api.buildDefaultAccountSpec({ cli, name: "work", defaults: config.defaults, paths });
+    const spec = api.createAccount({ cli, name: "work", defaults: config.defaults, paths });
     config.accounts.push(Object.assign(spec, { collector: "manual" }));
     const models = api.modelListFile(paths, spec.id);
     mkdirSync(dirname(models), { recursive: true });
