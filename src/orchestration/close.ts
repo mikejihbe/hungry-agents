@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import type { HungryPaths } from "../paths.js";
 import { FsStateStore } from "../state/fs-store.js";
-import { KILL_AFTER_MS, type LiveProcess, liveProcess } from "../state/processes.js";
+import { KILL_AFTER_MS, isProcessAlive, type LiveProcess, liveProcess } from "../state/processes.js";
 import type { LeaseRecord } from "../types.js";
 import { AgentsStore, openAgentsStore } from "./db.js";
 import { listDescendantLeases } from "./root-lease.js";
@@ -38,6 +38,13 @@ function askToEnd(lease: LeaseRecord, live: LiveProcess, force: boolean): void {
   signal(live.pid, force ? "SIGKILL" : "SIGTERM");
 }
 
+/** Looks again before forcing: the pid may be someone else's by now. */
+function endByForce(lease: LeaseRecord): LiveProcess | null {
+  const live = liveProcess(lease);
+  if (live) askToEnd(lease, live, true);
+  return live;
+}
+
 /** Ends a session's processes, and returns the one that is left, if any. */
 async function endProcesses(lease: LeaseRecord, windowClosed: boolean): Promise<LiveProcess | null> {
   let live = liveProcess(lease);
@@ -45,9 +52,10 @@ async function endProcesses(lease: LeaseRecord, windowClosed: boolean): Promise<
   // Nothing is ending a process we did not signal, unless its window just closed.
   if (live && !live.sure && !windowClosed) return live;
   for (let waited = 0; live && waited < CLOSE_MS; waited += POLL_MS) {
-    if (waited >= KILL_AFTER_MS) askToEnd(lease, live, true);
+    // Look again before forcing: the pid may be someone else's by now.
+    if (waited >= KILL_AFTER_MS) live = endByForce(lease);
     await delay(POLL_MS);
-    live = liveProcess(lease);
+    if (live && !isProcessAlive(live.pid)) live = liveProcess(lease);
   }
   return live;
 }

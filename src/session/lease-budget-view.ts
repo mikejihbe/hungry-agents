@@ -1,6 +1,7 @@
 import type { HungryConfig } from "../types.js";
 import { evaluateAccountWindows } from "../scheduler/engine.js";
 import { FsStateStore } from "../state/fs-store.js";
+import { isQuotaSpent } from "../scheduler/rollover-policy.js";
 
 export interface LeaseBudgetView {
   managed: boolean;
@@ -54,9 +55,7 @@ export function buildLeaseBudgetView(
     grace_remaining: lease.grace_remaining,
     handoff_file: store.handoffFilePath(lease.lease_id),
     should_wrap_up_now:
-      lease.state === "DRAINING" ||
-      lease.state === "WRAPPING_UP" ||
-      lease.state === "ROLLING_OVER",
+      lease.state === "DRAINING" || isQuotaSpent(lease.state),
     windows,
   };
 }

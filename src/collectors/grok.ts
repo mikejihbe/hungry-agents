@@ -2,7 +2,7 @@ import { VERSION } from "../types.js";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { grokEnv, unsignedEnv } from "../harness/account-home.js";
+import { grokEnv, accountEnv } from "../harness/account-home.js";
 import { commandFor, findBinary } from "../harness/find-binary.js";
 import type { AccountSpec } from "../types.js";
 import { clampFraction, parseTimestamp, percentReading, ProbeFailure, runProbe } from "./probe.js";
@@ -179,11 +179,7 @@ export function collectGrokQuota(account: AccountSpec): Promise<CollectorRunResu
       );
     }
 
-    const billing = await requestGrokBilling(account, binary, grokProbeArgs(account), {
-      ...unsignedEnv(),
-      ...signIn,
-      ...account.env,
-    });
+    const billing = await requestGrokBilling(account, binary, grokProbeArgs(account), accountEnv(account, signIn));
     const { usedFraction, resetsAtMs } = extractGrokBillingMetrics(billing);
     if (usedFraction === null) {
       const tier = billing["subscription_tier"];

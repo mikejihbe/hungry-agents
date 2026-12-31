@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isModelPattern, modelListFile, readModelList } from "../config/models.js";
-import { codexEnv, grokEnv, unsignedEnv } from "../harness/account-home.js";
+import { codexEnv, grokEnv, accountEnv } from "../harness/account-home.js";
 import { withCodexAppServer } from "../harness/codex-app-server.js";
 import { commandFor, findBinary } from "../harness/find-binary.js";
 import type { HungryPaths } from "../paths.js";
@@ -29,7 +29,7 @@ const fromCommand =
   (args: (account: AccountSpec) => string[] = () => [], env: (account: AccountSpec) => NodeJS.ProcessEnv = () => ({})): Lister =>
   async (account, binary) => {
     const listing = promisify(execFile)(...commandFor(binary, ["models", ...args(account)]), {
-      env: { ...unsignedEnv(), ...account.env, ...env(account) },
+      env: accountEnv(account, env(account)),
       timeout: LIST_TIMEOUT_MS,
     });
     listing.child.stdin?.end();

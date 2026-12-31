@@ -6,6 +6,7 @@ import { parseOpenCodeHookPayload } from "../src/hooks/normalize.js";
 import { waitInstruction } from "../src/hooks/mail-watch.js";
 import { withPrivateOpenCodeServer } from "../src/launch/profile-setup.js";
 import plugin from "../src/hooks/opencode-plugin.js";
+import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
 import { withAgentsStore } from "../src/orchestration/db.js";
 import type { WindowSpec } from "../src/types.js";
 import { mail, sandbox, withEnv } from "./helpers.js";
@@ -36,6 +37,12 @@ describe("opencode", () => {
   it("exports the shape OpenCode 2 loads", () => {
     assert.equal(plugin.id, "hungry-agents");
     assert.equal(typeof plugin.setup, "function");
+  });
+
+  it("is loaded by the stub that install writes into OpenCode's plugins", async () => {
+    const stub = ensureHarnessPluginArtifacts(sandbox().paths).opencodePluginStub;
+    const loaded = await withEnv({ HUNGRY_AGENTS_DIST: resolve("dist") }, () => import(pathToFileURL(stub).href));
+    assert.equal((loaded as { default: typeof plugin }).default.id, "hungry-agents");
   });
 
   it("stays inert in the shared background server", async () => {

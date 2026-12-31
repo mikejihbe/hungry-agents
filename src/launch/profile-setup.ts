@@ -29,7 +29,7 @@ import {
 import { agentsDbPath } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import { type HungryPaths } from "../paths.js";
-import { FsStateStore } from "../state/fs-store.js";
+import { atomicWriteJson, FsStateStore } from "../state/fs-store.js";
 import type { AccountSpec, HarnessId, HungryConfig, LeaseRecord, ModelTierSpec } from "../types.js";
 import { buildAgySessionSettings, ensureAgyProfileIntegration, resolveAgyMcpConfigPath } from "./agy-hooks.js";
 import { CODEX_PROFILE, ensureCodexHooks, ensureCodexRules, writeCodexProfile } from "./codex.js";
@@ -39,7 +39,6 @@ import {
   harnessArtifactPaths,
   readJsonObject,
   resolveDistBundlePaths,
-  writeJsonFile,
 } from "./harness-artifacts.js";
 import {
   shareUserConfig,
@@ -92,7 +91,7 @@ function linkOpenCodePlugin(stubPath: string, pluginPath: string): void {
  */
 export function ensureGrokProfileHooks(grokHome: string, dataDir: string): string {
   const hooksFile = join(grokHome, "hooks", "hungry-agents.json");
-  writeJsonFile(hooksFile, { hooks: claudeFormatHooks(currentRunner(dataDir), "grok") });
+  atomicWriteJson(hooksFile, { hooks: claudeFormatHooks(currentRunner(dataDir), "grok") });
   return hooksFile;
 }
 
@@ -117,7 +116,7 @@ export function ensureOpenCodeProviderConfig(
   const file = join(profileDir, "opencode.json");
   if (existsSync(file) && !isGeneratedOpenCodeConfig(file)) return;
   const write = (model: string, provider?: object) =>
-    writeJsonFile(file, {
+    atomicWriteJson(file, {
       $schema: "https://opencode.ai/config.json",
       model,
       small_model: model,
@@ -236,7 +235,7 @@ const LAUNCH_SETUP: Record<HarnessId, (launch: Launch) => void> = {
     const source = userConfigSource(launch, "CLAUDE_CONFIG_DIR", ".claude");
     if (source) {
       shareUserConfig("claude", userHome(launch), source, launch.profileDir);
-      const alreadySet = [...account.extra_args, ...launch.userArgv].some((arg) => /^--settings(=|$)/.test(arg));
+      const alreadySet = hasFlag([...account.extra_args, ...launch.userArgv], "--settings");
       // The one-time warning dialog would leave an unattended session waiting.
       const extra = launch.bypass ? { skipDangerousModePermissionPrompt: true } : {};
       const settings = alreadySet ? null : writeClaudeSessionSettings(source, launch.profileDir, extra);

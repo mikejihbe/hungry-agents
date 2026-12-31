@@ -13,10 +13,10 @@ import {
   hookCommand,
   hungryMcpServer,
   readJsonObject,
-  writeJsonFile,
 } from "./harness-artifacts.js";
 import { readJson } from "../mcp/shared.js";
 import { readUserToml } from "./user-config.js";
+import { atomicWriteJson } from "../state/fs-store.js";
 
 /** The layer we add with `--profile`, so the user's `config.toml` is never rewritten. */
 export const CODEX_PROFILE = "hungry-agents";
@@ -74,8 +74,8 @@ export function ensureCodexHooks(home: string, dataDir: string, source: string |
     hooks[event] = [...kept, ...(theirs[event] ?? []), ...(ours[event] ?? [])];
   }
   mkdirSync(home, { recursive: true, mode: 0o700 });
-  writeJsonFile(file, { ...root, hooks });
-  writeJsonFile(record, theirs);
+  atomicWriteJson(file, { ...root, hooks });
+  atomicWriteJson(record, theirs);
 }
 
 /** Lets `hungry-agents` run without a prompt, and outside the sandbox that would block its state. */

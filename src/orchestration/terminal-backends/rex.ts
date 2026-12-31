@@ -9,6 +9,7 @@ import {
   rexServerTarget,
   rexSessionTarget,
   writeRexEnvFile,
+  type RexWindow,
 } from "./rex-cli.js";
 import type { TerminalBackend, TerminalSpawnHandle } from "./types.js";
 
@@ -178,12 +179,6 @@ export function placeRexWindow(
 
 /** Rex's label for a window nobody has named. */
 export const UNNAMED_REX_WINDOW = /^Window [0-9a-f]{8}$/;
-
-interface RexWindow {
-  window_id: string;
-  label: string;
-  layers?: { blocks?: { block_id: string }[] }[];
-}
 
 /** The window holding this block and nothing else; a split window is not one session's to name. */
 function ownWindow(env: NodeJS.ProcessEnv, block: string): RexWindow | undefined {
