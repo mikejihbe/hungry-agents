@@ -5,6 +5,7 @@ import type {
     RoutingResult,
     WindowEvaluation,
 } from "../types.js";
+import { tierRank } from "./engine.js";
 import { ROUTING_PROBE_MIN_INTERVAL_SEC } from "./probe-refresh.js";
 
 /** Longest between looks: an account can free up before anything said it would. */
@@ -231,6 +232,12 @@ async function sleepUntil(
   }
 }
 
+/** Preferences only break ties at the best runnable tier. */
+export function atBestTier(eligible: CandidateEvaluation[]): CandidateEvaluation[] {
+  const best = eligible[0];
+  return best ? eligible.filter((c) => tierRank(c) === tierRank(best)) : eligible;
+}
+
 /** Routes until an account can take the work; null if none ever will by waiting. */
 export async function waitForAccount(
   params: WaitForAccountParams,
@@ -244,7 +251,7 @@ export async function waitForAccount(
     const eligible = routing.candidates.filter(
       (c) => c.eligible && (params.heldUntil?.get(c.account_id) ?? 0) <= at,
     );
-    const candidate = params.pick(eligible) ?? eligible[0];
+    const candidate = params.pick(atBestTier(eligible)) ?? eligible[0];
     if (candidate) return { candidate, routing };
 
     const next = nextRecovery(routing, params.config, at, params.heldUntil, said.recovery !== undefined);

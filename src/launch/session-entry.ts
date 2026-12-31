@@ -5,10 +5,10 @@ import { ensureFallbackHandoffOnExit } from "../handoff/fallback.js";
 import { attachChildSession } from "../orchestration/attach.js";
 import { resolveHungryPaths } from "../paths.js";
 import { describeCandidates, waitForAccount } from "../scheduler/recovery.js";
-import { claudeLaunchModel } from "../collectors/claude-model-access.js";
+import { modelAccessOverride } from "../collectors/claude-model-access.js";
+import { selectForcedModel } from "../scheduler/engine.js";
 import { isQuotaSpent } from "../scheduler/rollover-policy.js";
 import { refreshModelLists } from "../collectors/models.js";
-import { withCurrentModel } from "../config/models.js";
 import { setImportContextFile } from "../session/import-context.js";
 import { droppedFlags, readSessionLaunch, rotatedArgs, type SessionLaunchRequest, type SessionTask, withDroppedFlags } from "../session/launch-request.js";
 import { routeWorkForTier } from "../session/routed-launcher.js";
@@ -33,10 +33,10 @@ import { KILL_AFTER_MS, startOf } from "../state/processes.js";
 import {
   type AccountSpec,
   type CapabilityTier,
+  type CandidateEvaluation,
   HARNESS_BINARY_NAMES,
   type HungryConfig,
   type LeaseRecord,
-  type ModelTierSpec,
 } from "../types.js";
 import { trustCodexHooks } from "./codex.js";
 import { prepareSessionLaunchConfig } from "./profile-setup.js";
@@ -88,26 +88,38 @@ function restoreTerminal(): void {
   spawnSync("stty", ["sane"], { stdio: ["inherit", "ignore", "ignore"] });
 }
 
-interface Placement {
-  account: AccountSpec;
-  modelSpec: ModelTierSpec;
-}
+type Placement = { account: AccountSpec } & Pick<CandidateEvaluation, "model_spec" | "model_tier">;
 
-/** The account the launcher asked for, or the best one that has quota. */
+/** The account and model the launcher chose, or a fresh placement for a direct invocation. */
 async function placeSession(
   config: HungryConfig,
   store: FsStateStore,
-  { cli, accountId }: SessionLaunchRequest,
+  { cli, accountId, cliArgs, modelChoice }: SessionLaunchRequest,
   tier: CapabilityTier,
 ): Promise<Placement> {
+  const keepModel = modelAccessOverride(cliArgs);
   const forced = config.accounts.find((a) => a.id === accountId && a.cli === cli);
-  const forcedSpec = forced?.models[tier];
-  if (forced && forcedSpec) {
+  if (forced?.models[tier]) {
+    const spec = forced.models[modelChoice?.model_tier ?? tier];
+    if (modelChoice && spec) {
+      return {
+        account: forced,
+        model_spec: { ...spec, model: modelChoice.model_spec.model },
+        model_tier: modelChoice.model_tier,
+      };
+    }
     await refreshModelLists([forced], store.paths);
-    return { account: forced, modelSpec: withCurrentModel(forced, forcedSpec, store.paths) };
+    const choice = await selectForcedModel(forced, tier, store.paths, Boolean(keepModel));
+    if (!choice) {
+      throw new Error(
+        `"${forced.id}" needs usage credits for ${forced.models[tier].model} and has no usable lower tier. ` +
+          'Set one with "hungry-agents account model".',
+      );
+    }
+    return { account: forced, ...choice };
   }
 
-  const routing = await routeWorkForTier(config, store, store.paths, { cli, tier });
+  const routing = await routeWorkForTier(config, store, store.paths, { cli, tier, keepModel });
   const { chosen } = routing;
   if (!chosen) {
     log(
@@ -116,13 +128,13 @@ async function placeSession(
     );
     process.exit(EXIT_QUOTA_ROLLOVER);
   }
-  return { account: config.accounts.find((a) => a.id === chosen.account_id)!, modelSpec: chosen.model_spec };
+  return { account: config.accounts.find((a) => a.id === chosen.account_id)!, ...chosen };
 }
 
 /** Records the session, and passes its id to whoever launched it. */
 function openLease(
   store: FsStateStore,
-  { account, modelSpec }: Placement,
+  { account, model_spec, model_tier }: Placement,
   tier: CapabilityTier,
   graceCalls: number,
   { resumeLeaseId, parentLeaseId, sessionName, attachAsChild, leaseOutFile }: SessionLaunchRequest,
@@ -132,7 +144,7 @@ function openLease(
     ? reopenLease(
         store,
         resumeLeaseId,
-        { account_id: account.id, cli: account.cli, model_spec: modelSpec },
+        { account_id: account.id, cli: account.cli, model_spec, model_tier },
         { ...run, parent_lease_id: parentLeaseId },
       )
     : store.createLease({
@@ -141,7 +153,8 @@ function openLease(
         parent_lease_id: parentLeaseId ?? null,
         account_id: account.id,
         cli: account.cli,
-        model_id: modelSpec.model ?? null,
+        model_id: model_spec.model ?? null,
+        model_tier,
       });
   const rexBlock = process.env["REX_BLOCK"]?.trim();
   store.updateLease(lease.lease_id, (l) => {
@@ -205,7 +218,8 @@ async function moveSession({ config, store, tier, task, lease, graceCalls }: Mov
   log(`Handing off from "${left.account_id}"; moving this session to another account.`);
 
   const refresh = configRefresher(config, paths, log);
-  const route = () => routeWorkForTier(refresh(), store, paths, { tier, emitScope: false });
+  const keepModel = modelAccessOverride(task.args, task.cli);
+  const route = () => routeWorkForTier(refresh(), store, paths, { tier, emitScope: false, keepModel });
   const waitForQuota = () =>
     waitForAccount({
       config,
@@ -239,7 +253,7 @@ async function moveSession({ config, store, tier, task, lease, graceCalls }: Mov
   notifyParent(paths, leaseId, `Moved to ${account.id}.${warning}`);
   return {
     lease: moved,
-    placement: { account, modelSpec: candidate.model_spec },
+    placement: { account, ...candidate },
     binary,
     argv: rotatedArgs(task, candidate.cli, withDroppedFlags(prompt, task, candidate.cli)),
     transcript,
@@ -317,22 +331,9 @@ async function runSession(): Promise<void> {
     userArgv: string[],
     headless: boolean,
   ): Promise<{ code: number | null; stopped: boolean }> => {
-    const { account } = placement;
-    const selected = await claudeLaunchModel({ ...placement, tier, binary, userArgv }, paths);
-    if (!selected) {
-      log(
-        `"${account.id}" needs usage credits for ${placement.modelSpec.model} and has no usable lower tier. ` +
-          'Set one with "hungry-agents account model".',
-      );
-      return { code: 1, stopped: false };
-    }
-    const { modelSpec } = selected;
-    if (selected.tier !== tier) {
-      log(`"${account.id}" needs usage credits for ${placement.modelSpec.model}. Using ${modelSpec.model} (tier=${selected.tier}).`);
-      store.updateLease(leaseId, (l) => {
-        l.model_id = modelSpec.model ?? null;
-        l.model_tier = selected.tier;
-      });
+    const { account, model_spec: modelSpec, model_tier } = placement;
+    if (model_tier) {
+      log(`"${account.id}" needs usage credits for ${account.models[tier]?.model}. Using ${modelSpec.model} (tier=${model_tier}).`);
     }
     if (!process.env["HUNGRY_AGENTS_QUIET"]) {
       const model = modelSpec.model ? `, model=${modelSpec.model}` : "";
