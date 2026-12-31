@@ -11,13 +11,7 @@ import { preferredName } from "../harness/session-name.js";
 import { resolveRootLeaseId } from "./root-lease.js";
 import { readClaudeSessionTitle } from "../session/cross-provider-resume.js";
 import { buildChildStatus } from "./status.js";
-import {
-  execRex,
-  type RexWindow,
-  resolveRexBinary,
-  rexServerTarget,
-} from "./terminal-backends/rex-cli.js";
-import { UNNAMED_REX_WINDOW } from "./terminal-backends/rex.js";
+import { terminalLocator } from "./terminal-backends/registry.js";
 
 export interface SessionNode {
   lease_id: string;
@@ -60,72 +54,11 @@ export function leaseName(lease: LeaseRecord, paths: HungryPaths, projectDirs = 
   return preferredName(lease.cli, shown, lease.session_name);
 }
 
-function ps(args: string[]): string {
-  return spawnSync("ps", args, { encoding: "utf8" }).stdout ?? "";
-}
-
-/** The agent processes under a session process (which renames itself and hides its own env). */
-function agentPids(sessionPid: number): string[] {
-  return ps(["-axo", "pid=,ppid="])
-    .split("\n")
-    .map((row) => row.trim().split(/\s+/))
-    .filter(([, ppid]) => Number(ppid) === sessionPid)
-    .map(([pid]) => pid!);
-}
-
-/** Sessions started before the block was recorded still carry it in their env. */
-function blockFromProcess(sessionPid: number): string | null {
-  for (const pid of agentPids(sessionPid)) {
-    const env = ps(["eww", "-p", pid, "-o", "command="]);
-    const block = env.match(/\sREX_BLOCK=(\S+)/)?.[1];
-    if (block) return block;
-  }
-  return null;
-}
-
 /** Where a session is when no terminal backend can say: its tty, or headless. */
 function terminalOf(sessionPid: number): string | null {
-  const tty = ps(["-o", "tty=", "-p", String(sessionPid)]).trim();
+  const tty = (spawnSync("ps", ["-o", "tty=", "-p", String(sessionPid)], { encoding: "utf8" }).stdout ?? "").trim();
   if (!tty) return null;
   return /^\?+$/.test(tty) ? "headless" : tty;
-}
-
-/** block id → "<rex session> › window <position> <name>" */
-function rexLocations(env: NodeJS.ProcessEnv = process.env): Map<string, string> {
-  const out = new Map<string, string>();
-  const json = (args: string[]): unknown => {
-    // Looking at sessions must never start a Rex server.
-    const res = execRex(
-      [...rexServerTarget(env), ...args, "--json", "--autostart=false"],
-      { env },
-    );
-    if (res.status !== 0) return null;
-    try {
-      return JSON.parse(res.stdout);
-    } catch {
-      return null;
-    }
-  };
-  const listed = json(["session", "ls"]) as { sessions?: { session_id: string; label: string }[] } | null;
-  for (const session of listed?.sessions ?? []) {
-    const windows =
-      (json(["window", "ls", "-s", session.session_id]) as { windows?: RexWindow[] } | null)?.windows ?? [];
-    windows.forEach((window, index) => {
-      // Unnamed windows get a meaningless id-based label.
-      const name = UNNAMED_REX_WINDOW.test(window.label)
-        ? ""
-        : ` "${String(window.label).replace(/^[\s\u2800]+/, "")}"`;
-      for (const layer of window.layers ?? []) {
-        for (const block of layer.blocks ?? []) {
-          out.set(
-            block.block_id,
-            `${session.label} › window ${index + 1}${name}`,
-          );
-        }
-      }
-    });
-  }
-  return out;
 }
 
 /** Every session as a tree, running or not, newest first. */
@@ -139,22 +72,11 @@ export function buildSessionTree(
     .sort((a, b) => b.started_at_ms - a.started_at_ms);
   const agents = openAgentsStore(paths);
   try {
-    let locations: Map<string, string> | null = null;
     let projectDirs: string[] | null = null;
-    const hasRex = resolveRexBinary(env) !== null;
+    const locate = terminalLocator(env);
     const toNode = (lease: LeaseRecord): SessionNode => {
       const pid = lease.state === "EXITED" ? undefined : livePid(lease);
-      let where: string | null = null;
-      if (pid) {
-        const block = hasRex
-          ? (lease.rex_block ?? blockFromProcess(pid))
-          : null;
-        if (block) {
-          locations ??= rexLocations(env);
-          where = locations.get(block) ?? null;
-        }
-        where ??= terminalOf(pid);
-      }
+      const where = pid ? (locate(lease, pid) ?? terminalOf(pid)) : null;
       const health = lease.parent_lease_id
         ? buildChildStatus({
             lease,

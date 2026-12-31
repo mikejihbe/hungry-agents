@@ -28,7 +28,8 @@ Default backend id: **`hooks_only`** — you launch the child yourself (`open`, 
 
 Add-ons must **not** replace **agents.sqlite** — they only implement:
 
-- `spawn` (optional): return `TerminalSpawnHandle` + opaque `handle_json`
+- `prepare` and `start`: start a child and return its `TerminalSpawnHandle`, stored as opaque `handle_json`
+- `close` and `abandon` (optional): close a child's window, or clean up after one that never reported in
 - `deliverNudge`: short terminal wake for `kind: nudge`
 - `readTail` (optional): fallback bytes when core `agents tail` is empty
 - Telemetry → `activity_state` / `activity_at_ms` on the spawn row (e.g. program status / idle)
@@ -38,8 +39,14 @@ Add-ons must **not** replace **agents.sqlite** — they only implement:
 See `src/orchestration/terminal-backends/types.ts`:
 
 - **`available(paths)`** — doctor / spawn checks
+- **`prepare(paths, rootLeaseId, detach)`** — runs before an account is chosen; throws why a child can't start, else says whether it will be detached
+- **`start(plan)`** — starts the child and returns its pid, handle and log path, as far as the backend knows them
+- **`abandon(handle)`**, **`close(handle)`** (optional) — end what `start` opened
+- **`hostId`**, **`adopt`**, **`name`**, **`locator`** (optional) — for a host whose windows the user's own sessions run in: which terminal this is, show it as a child's, name it, and find it for `agents status`
 - **`deliverNudge(paths, handle, { body, submit })`** — must fail closed with `{ delivered: false, detail }` when not installed
 - **`handle_json`** — stored in `spawns.backend_handle_json`; core HA never parses vendor-specific fields except for status display
+
+Everything outside `terminal-backends/` goes through `registry.ts`; `npm run layers` fails on an import of the Rex files from elsewhere.
 
 ## Built-in `internal` flow
 
