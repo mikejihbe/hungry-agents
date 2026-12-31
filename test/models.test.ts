@@ -98,19 +98,18 @@ it("prices each Grok version by its own bundled entry", () => {
 });
 
 describe("config saved with the old defaults", () => {
-  it("moves to families once, leaving other choices and later pins", () => {
+  it("keeps exact model versions and their settings when migrating", () => {
     const s = sandbox();
     const { models } = s.account("grok:work");
     Object.assign(models.max!, { model: "grok-4.7", effort: "high" });
     Object.assign(models.medium!, { model: "composer-2.5", effort: "medium" });
     Object.assign(models.low!, { model: "grok-4.5", effort: "low" });
     s.save();
-    const toml = readFileSync(s.paths.configFile, "utf8");
+    const file = readFileSync(s.paths.configFile, "utf8");
+    const old = file.replace("version = 2", "version = 1");
     const chosen = (config: ReturnType<typeof loadConfig>) =>
       (["max", "medium", "low"] as const).map((t) => `${config.accounts[0]!.models[t]!.model} ${config.accounts[0]!.models[t]!.effort}`);
-    assert.deepEqual(chosen(loadConfig(s.paths)), ["grok-4.7 high", "composer-2.5 medium", "grok-4.5 low"]);
-    const old = loadConfigFromTomlString(toml.replace("model_patterns = true", ""), s.paths);
-    assert.deepEqual(chosen(old), ["grok-* xhigh", "grok-* medium", "grok-4.5 low"]);
+    assert.deepEqual(chosen(loadConfigFromTomlString(old, s.paths)), ["grok-4.7 high", "composer-2.5 medium", "grok-4.5 low"]);
   });
 });
 

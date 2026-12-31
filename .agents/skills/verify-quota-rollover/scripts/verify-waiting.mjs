@@ -158,8 +158,7 @@ async function compile(scratch) {
         loader: "ts",
         resolveDir: REPO_ROOT,
         contents: `
-          export { buildDefaultAccountSpec } from "./src/config/mutate.ts";
-          export { createEmptyConfig, saveConfig } from "./src/config/schema.ts";
+          export { createAccount, createEmptyConfig, saveConfig } from "./src/config/schema.ts";
           export { moveSession } from "./src/launch/session-entry.ts";
           export { recordOverageTurnUsd } from "./src/overage/ledger.ts";
           export { resolveHungryPaths } from "./src/paths.ts";
@@ -297,7 +296,7 @@ function install(api, world, worldId, dir, providerUrl) {
     });
   const busyLeases = world.accounts.map((account, index) => {
     const id = nameOf(index);
-    const spec = api.buildDefaultAccountSpec({
+    const spec = api.createAccount({
       cli: "claude",
       name: `a${index}`,
       hardLimit: 0.9,
@@ -745,7 +744,7 @@ async function checkHoldEdge({ api }) {
     };
     const { paths } = api;
     config.accounts = ["claude:a0", "claude:a1"].map((id) => ({
-      ...api.buildDefaultAccountSpec({ cli: "claude", name: id.slice(7), defaults: config.defaults, ...(paths ? { paths } : {}) }),
+      ...api.createAccount({ cli: "claude", name: id.slice(7), defaults: config.defaults, ...(paths ? { paths } : {}) }),
     }));
     const routing = {
       candidates: [candidate("claude:a0", { eligible: true }), candidate("claude:a1", { eligible: false, windows: [spent] })],

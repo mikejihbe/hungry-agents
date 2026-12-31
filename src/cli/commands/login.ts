@@ -3,14 +3,14 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { probeAndRecordAccounts } from "../../collectors/index.js";
 import {
-  buildDefaultAccountSpec,
   OPENCODE_DEFAULT_MODEL,
-  OPENCODE_DEFAULT_URL,
+  normalizeAccountId,
   parseFlexibleFraction,
   resolveAccountLookup,
 } from "../../config/mutate.js";
+import { hasConfigChoice } from "../../config/choices.js";
 import { detectOpenCodeEndpoint, stripTrailingV1 } from "../../config/opencode-endpoint.js";
-import { saveConfig, updateConfig } from "../../config/schema.js";
+import { createAccount, saveConfig, updateConfig } from "../../config/schema.js";
 import { type HungryPaths, toSafeFileSlug } from "../../paths.js";
 import { claudeConfigDir, codexHome, accountEnv } from "../../harness/account-home.js";
 import { type CursorIsolationPlan, ensureCursorIsolatedHome, planCursorIsolation } from "../../launch/cursor-isolation.js";
@@ -73,16 +73,16 @@ function draftAccount(
   values: LoginValues,
   { cli, name }: { cli: HarnessId; name?: string | undefined },
 ): AccountSpec {
-  const fresh = buildDefaultAccountSpec({
+  const id = normalizeAccountId(cli, name);
+  const account = config.accounts.find((a) => a.id === id) ?? createAccount({
     cli,
     name,
-    includedOnly: values["no-overage"] || Number(values["max-overage"]?.replace("$", "")) === 0,
+    includedOnly: values["no-overage"] || Number(values["max-overage"]?.replace("$", "")) === 0 || undefined,
     hardLimit: values["hard-limit"] ? parseFlexibleFraction(values["hard-limit"], "--hard-limit") : undefined,
     model: values.model,
     defaults: config.defaults,
     paths,
   });
-  const account = structuredClone(config.accounts.find((a) => a.id === fresh.id) ?? fresh);
   applyLimits(account, values);
   return account;
 }
@@ -94,7 +94,7 @@ function draftAccount(
 function adoptOpenCodeEndpoint(account: AccountSpec, values: LoginValues): void {
   const options = account.collector_options;
   const detected = values.url ? null : detectOpenCodeEndpoint();
-  const unset = !options.base_url || options.base_url === OPENCODE_DEFAULT_URL;
+  const unset = !hasConfigChoice(options, "base_url");
   const adopt = detected && (unset || detected.baseUrl === stripTrailingV1(options.base_url!)) ? detected : null;
   if (adopt) {
     progress(
@@ -108,7 +108,7 @@ function adoptOpenCodeEndpoint(account: AccountSpec, values: LoginValues): void 
   const model = values.model ?? adopt?.model;
   for (const tier of CAPABILITY_TIERS) {
     const spec = account.models[tier];
-    if (model && spec && (!spec.model || spec.model === OPENCODE_DEFAULT_MODEL)) spec.model = model;
+    if (model !== undefined && spec && (values.model !== undefined || !hasConfigChoice(spec, "model"))) spec.model = model;
   }
 }
 

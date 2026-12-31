@@ -76,8 +76,7 @@ const API = `
   export { collectClaudeQuota } from "./src/collectors/claude.ts";
   export { ensureClaudeOAuthFresh, persistClaudeCredentialsBlob } from "./src/collectors/claude-oauth-refresh.ts";
   export { probeAndRecordAccounts } from "./src/collectors/index.ts";
-  export { buildDefaultAccountSpec } from "./src/config/mutate.ts";
-  export { createEmptyConfig, loadConfig, saveConfig } from "./src/config/schema.ts";
+  export { createAccount, createEmptyConfig, loadConfig, saveConfig } from "./src/config/schema.ts";
   export { writeFileAtomic } from "./src/files.ts";
   export { writeExplicitHandoff } from "./src/handoff/fallback.ts";
   export { renderHookError, renderHookOutcome } from "./src/hooks/adapters.ts";
@@ -344,7 +343,7 @@ const ops = {
       good = "refresh-new";
       return Response.json({ access_token: "sk-ant-new", refresh_token: good, expires_in: 3600 });
     };
-    const account = api.buildDefaultAccountSpec({ cli: "claude", name: "a", defaults: api.createEmptyConfig().defaults, paths });
+    const account = api.createAccount({ cli: "claude", name: "a", defaults: api.createEmptyConfig().defaults, paths });
     account.env = { ...account.env, CLAUDE_CONFIG_DIR: process.env.HOME + "/claude-profile" };
     return (await api.collectClaudeQuota(account)).status;
   },
@@ -791,7 +790,7 @@ const PENDING = "PENDING-NOTICE";
 /** A session past the drain mark, with a notice waiting for it. */
 function hookSetup(box, utilization = 0.87) {
   const config = api.createEmptyConfig();
-  const account = api.buildDefaultAccountSpec({ cli: "claude", name: "a", defaults: config.defaults, paths: box.paths });
+  const account = api.createAccount({ cli: "claude", name: "a", defaults: config.defaults, paths: box.paths });
   config.accounts.push(account);
   api.saveConfig(config, box.paths);
   box.config = config;
@@ -1227,7 +1226,7 @@ async function checkSharedAdds() {
 async function checkConfigSave() {
   const box = sandbox();
   const config = api.createEmptyConfig();
-  const spec = (name) => api.buildDefaultAccountSpec({ cli: "claude", name, defaults: config.defaults, paths: box.paths });
+  const spec = (name) => api.createAccount({ cli: "claude", name, defaults: config.defaults, paths: box.paths });
   const probed = spec("a");
   const profile = join(box.home, "claude-profile");
   probed.env = { ...probed.env, CLAUDE_CONFIG_DIR: profile };
@@ -1265,7 +1264,7 @@ async function checkConfigSave() {
 
 async function checkDeadRefreshLock() {
   const box = sandbox();
-  const account = api.buildDefaultAccountSpec({ cli: "claude", name: "a", defaults: api.createEmptyConfig().defaults, paths: box.paths });
+  const account = api.createAccount({ cli: "claude", name: "a", defaults: api.createEmptyConfig().defaults, paths: box.paths });
   const profile = join(box.home, "claude-profile");
   account.env = { ...account.env, CLAUDE_CONFIG_DIR: profile };
   mkdirSync(profile, { recursive: true });

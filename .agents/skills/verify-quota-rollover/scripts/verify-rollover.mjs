@@ -325,8 +325,8 @@ async function compileLiveRepo(scratchDir) {
         loader: "ts",
         resolveDir: REPO_ROOT,
         contents: `
-          export { buildDefaultAccountSpec, buildDefaultWindowSpec } from "./src/config/mutate.ts";
-          export { createEmptyConfig, saveConfig } from "./src/config/schema.ts";
+          export { buildDefaultWindowSpec } from "./src/config/mutate.ts";
+          export { createAccount, createEmptyConfig, saveConfig } from "./src/config/schema.ts";
           export { ensureFallbackHandoffOnExit, writeExplicitHandoff } from "./src/handoff/fallback.ts";
           export { renderHookOutcome } from "./src/hooks/adapters.ts";
           export { runManagedHookPipeline } from "./src/hooks/managed-pipeline.ts";
@@ -375,7 +375,7 @@ async function compileLiveRepo(scratchDir) {
         resolveDir: REPO_ROOT,
         contents: `
           ${GATED_WORKER_PRELUDE}
-          import { buildDefaultAccountSpec } from "./src/config/mutate.ts";
+          import { createAccount } from "./src/config/schema.ts";
           import { createEmptyConfig } from "./src/config/schema.ts";
           import { attributeOverageTurn } from "./src/overage/attribution.ts";
           import { recordOverageTurnUsd } from "./src/overage/ledger.ts";
@@ -442,7 +442,7 @@ async function compileLiveRepo(scratchDir) {
               const store = new FsStateStore(paths);
               const cfg = createEmptyConfig();
               const account = Object.assign(
-                buildDefaultAccountSpec({ cli: "claude", name: "paid", defaults: cfg.defaults, paths }),
+                createAccount({ cli: "claude", name: "paid", defaults: cfg.defaults, paths }),
                 { max_overage_usd: 25 },
               );
               const lease = store.getLease(task.leaseId);
@@ -978,7 +978,7 @@ async function verifyPaidAccounting(api, workerOut, scratchDir, numRuns, seed) {
     const nowMs = Date.parse("2026-12-15T14:00:00Z");
     const cfg = api.createEmptyConfig();
     const account = Object.assign(
-      api.buildDefaultAccountSpec({ cli: "claude", name: "paid", defaults: cfg.defaults, paths: s.paths }),
+      api.createAccount({ cli: "claude", name: "paid", defaults: cfg.defaults, paths: s.paths }),
       { collector: "manual", max_overage_usd: 25 },
     );
     cfg.accounts.push(account);
@@ -1087,7 +1087,7 @@ async function verifyPaidAccounting(api, workerOut, scratchDir, numRuns, seed) {
 
           const cfg = api.createEmptyConfig();
           const spec = Object.assign(
-            api.buildDefaultAccountSpec({ cli: "claude", name: `fc-${runIdx}`, defaults: cfg.defaults, paths: propDir.paths }),
+            api.createAccount({ cli: "claude", name: `fc-${runIdx}`, defaults: cfg.defaults, paths: propDir.paths }),
             { id: accountId, collector: "manual", max_overage_usd: capUsd },
           );
           cfg.accounts.push(spec);
@@ -1258,7 +1258,7 @@ function buildBfsEnv(api, scratchDir) {
 
   for (const harness of HARNESSES) {
     for (const suffix of ["a", "b"]) {
-      const spec = api.buildDefaultAccountSpec({
+      const spec = api.createAccount({
         cli: harness,
         name: suffix,
         includedOnly: true,
@@ -2274,7 +2274,7 @@ function replayRolloverContinuityRealProcess(api, distDir, scratchDir, failure) 
   const store = new api.FsStateStore(paths);
   const config = api.createEmptyConfig();
   for (const suffix of ["a", "b"]) {
-    const spec = api.buildDefaultAccountSpec({
+    const spec = api.createAccount({
       cli: st.harness,
       name: suffix,
       includedOnly: true,
@@ -2404,7 +2404,7 @@ async function replayOpenCodeNoticeRealPlugin(api, distDir, scratchDir) {
   const paths = api.resolveHungryPaths(envDirs, process.platform, dir);
   const store = new api.FsStateStore(paths);
   const config = api.createEmptyConfig();
-  const spec = api.buildDefaultAccountSpec({
+  const spec = api.createAccount({
     cli: "opencode",
     name: "a",
     includedOnly: true,

@@ -105,8 +105,8 @@ const exposeHasMoreToDo = {
 };
 
 const API_SOURCE = `
-  export { buildDefaultAccountSpec, buildDefaultWindowSpec } from "./src/config/mutate.ts";
-  export { createEmptyConfig, saveConfig } from "./src/config/schema.ts";
+  export { buildDefaultWindowSpec } from "./src/config/mutate.ts";
+  export { createAccount, createEmptyConfig, saveConfig } from "./src/config/schema.ts";
   export { hasMoreToDo } from "./src/launch/session-entry.ts";
   export { closeChild } from "./src/orchestration/close.ts";
   export { withAgentsStore } from "./src/orchestration/db.ts";
@@ -690,7 +690,7 @@ function makeReplay(api, scratch, { cli = "claude", used = [0.1], ...harness } =
 
   const config = api.createEmptyConfig();
   used.forEach((utilization, i) => {
-    const spec = api.buildDefaultAccountSpec({ cli, name: "ab"[i], includedOnly: true, defaults: config.defaults, paths });
+    const spec = api.createAccount({ cli, name: "ab"[i], includedOnly: true, defaults: config.defaults, paths });
     spec.collector = "manual";
     if (spec.windows.length === 0) {
       spec.windows = [api.buildDefaultWindowSpec("5h", 5, config.defaults.rollover_watermark)];
