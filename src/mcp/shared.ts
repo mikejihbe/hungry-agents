@@ -49,9 +49,6 @@ export function loadSharedMcp(paths: HungryPaths): SharedMcpServers {
   return readServers(sharedMcpPath(paths));
 }
 
-export const agyManagedPath = (paths: HungryPaths): string =>
-  join(paths.stateDir, "agy-shared-mcp.json");
-
 export function saveSharedMcp(paths: HungryPaths, servers: SharedMcpServers): void {
   writePrivate(sharedMcpPath(paths), JSON.stringify({ mcpServers: servers }, null, 2) + "\n");
 }
@@ -64,8 +61,7 @@ function mapServers(
 }
 
 /** Returns the file to pass to `claude --mcp-config`, or null with nothing to add. */
-export function writeClaudeMcpConfig(servers: SharedMcpServers, profileDir: string): string | null {
-  const file = join(profileDir, "hungry-mcp.json");
+export function writeClaudeMcpConfig(servers: SharedMcpServers, file: string): string | null {
   if (Object.keys(servers).length === 0) {
     rmSync(file, { force: true });
     return null;
@@ -109,7 +105,10 @@ const tomlString = (v: string): string => JSON.stringify(v);
 const tomlKey = (k: string): string => (/^[A-Za-z0-9_-]+$/.test(k) ? k : tomlString(k));
 
 /** The names we last wrote: Grok drops every comment when it saves, and the markers with them. */
-const grokRecord = (grokHome: string): string => join(grokHome, ".hungry-agents-mcp.json");
+export const grokMcpFiles = (grokHome: string) => ({
+  config: join(grokHome, "config.toml"),
+  record: join(grokHome, ".hungry-agents-mcp.json"),
+});
 
 type GrokConfig = { mcp_servers?: Record<string, { env?: Record<string, unknown> }> };
 
@@ -130,7 +129,7 @@ export function withoutGrokMcp(toml: string, grokHome: string): string {
     start === -1 || end === -1 ? toml : toml.slice(0, start) + toml.slice(end + GROK_END.length).replace(/^\n/, "");
   const config = parseGrok(rest);
   if (!config) return rest;
-  const record = grokRecord(grokHome);
+  const { record } = grokMcpFiles(grokHome);
   const written = new Set(existsSync(record) ? (JSON.parse(readFileSync(record, "utf8")) as string[]) : []);
   // Only we set the sign-in folder, which finds entries stranded before there was a record.
   const ours = Object.entries(config.mcp_servers ?? {}).filter(
@@ -144,7 +143,7 @@ export function withoutGrokMcp(toml: string, grokHome: string): string {
 
 /** Rewrites our servers in `$GROK_HOME/config.toml`; one the user defined wins. */
 export function syncGrokMcp(servers: SharedMcpServers, grokHome: string): void {
-  const file = join(grokHome, "config.toml");
+  const { config: file, record } = grokMcpFiles(grokHome);
   const before = existsSync(file) ? readFileSync(file, "utf8") : "";
   const own = withoutGrokMcp(before, grokHome);
   // Parsed, since `[mcp_servers."a"]` and `[mcp_servers.a]` are the same table.
@@ -177,8 +176,8 @@ export function syncGrokMcp(servers: SharedMcpServers, grokHome: string): void {
   const block = tables.length ? `${GROK_BEGIN}\n${tables.join("\n\n")}\n${GROK_END}\n` : "";
   const after = own && block && !own.endsWith("\n") ? `${own}\n${block}` : own + block;
   if (after !== before) writePrivate(file, after);
-  if (written.length) writePrivate(grokRecord(grokHome), JSON.stringify(written));
-  else rmSync(grokRecord(grokHome), { force: true });
+  if (written.length) writePrivate(record, JSON.stringify(written));
+  else rmSync(record, { force: true });
 }
 
 /** The remote URL an entry reaches, whether directly or through our proxy. */

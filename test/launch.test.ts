@@ -7,9 +7,9 @@ import { buildInteractiveArgs } from "../src/harness/argv.js";
 import { sharedMcpPath } from "../src/mcp/shared.js";
 import { childPrompt } from "../src/orchestration/spawn.js";
 import { childWindowLabel } from "../src/orchestration/terminal-backends/rex.js";
-import { buildSessionLaunchEnv } from "../src/session/routed-launcher.js";
-import { readSessionTask, rotatedArgs } from "../src/session/rotation.js";
-import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
+import { prepareSessionLaunch, readSessionLaunch, readSessionTask, rotatedArgs, sessionPromptArgs } from "../src/session/launch-request.js";
+import { resolveDistBundlePaths } from "../src/launch/harness-artifacts.js";
+import { ensureHarnessPluginArtifacts } from "../src/launch/harness-footprint.js";
 import { prepareSessionLaunchConfig } from "../src/launch/profile-setup.js";
 import type { AccountSpec, ModelTierSpec } from "../src/types.js";
 import { type Sandbox, sandbox, writeJson } from "./helpers.js";
@@ -181,10 +181,48 @@ describe("prepareSessionLaunchConfig", () => {
 });
 
 describe("starting a child", () => {
-  it("names the parent", () => {
-    const env = buildSessionLaunchEnv({ cli: "claude", accountId: "a", tier: "medium", cliArgs: [], parentLeaseId: "parent" });
-    assert.equal(env["HUNGRY_AGENTS_PARENT_LEASE_ID"], "parent");
-    assert.equal(env["HUNGRY_AGENTS_RESUME_LEASE"], undefined);
+  it("round-trips an explicit launch without inheriting the parent's settings", () => {
+    const { tmp } = sandbox();
+    const prompt = "resume";
+    const args = sessionPromptArgs("codex", prompt, { headless: false, extraArgs: ["--sandbox", "read-only"] });
+    const request = {
+      cli: "codex" as const, accountId: "codex:a", tier: "medium" as const,
+      ...args, parentLeaseId: "parent", resumeLeaseId: "resumed", attachAsChild: true,
+      maxRollovers: 0, sessionName: "Name with spaces", importContextFile: join(tmp, "own transcript.md"),
+    };
+    const launch = prepareSessionLaunch(resolveDistBundlePaths(), request, {
+      HUNGRY_AGENTS_PARENT_LEASE_ID: "other-parent",
+      HUNGRY_AGENTS_RESUME_LEASE: "other-lease",
+      HUNGRY_AGENTS_IMPORT_CONTEXT_FILE: "/parent/transcript.md",
+      HUNGRY_AGENTS_ATTACH_CHILD: "1",
+      HUNGRY_AGENTS_MAX_ROLLOVERS: "3",
+      HUNGRY_AGENTS_SIGN_IN_VARS: "TEST_API_KEY",
+      TEST_API_KEY: "parent credential",
+      PATH: "/bin",
+    });
+    try {
+      const loaded = readSessionLaunch(launch.argv.slice(1), launch.env);
+      assert.deepEqual(loaded.request, { ...request, leaseOutFile: launch.leaseOutFile });
+      assert.deepEqual(loaded.env, { PATH: "/bin" });
+      assert.deepEqual(rotatedArgs(loaded.task, "codex", "next"), ["next", "--sandbox", "read-only"]);
+    } finally {
+      launch.cleanup();
+    }
+    assert.equal(existsSync(launch.argv[2]!), false);
+  });
+
+  it("imports only a transcript requested for this launch", () => {
+    const req = { cli: "claude" as const, accountId: "a", tier: "medium" as const, cliArgs: [], parentLeaseId: "parent" };
+    const launch = prepareSessionLaunch(resolveDistBundlePaths(), req, {
+      HUNGRY_AGENTS_IMPORT_CONTEXT_FILE: "/parent/transcript.md",
+    });
+    try {
+      const { request, env } = readSessionLaunch(launch.argv.slice(1), launch.env);
+      assert.equal(request.importContextFile, undefined);
+      assert.equal(env["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"], undefined);
+    } finally {
+      launch.cleanup();
+    }
   });
 
   it("tells only grok children not to chain hungry-agents commands", () => {

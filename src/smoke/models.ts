@@ -2,9 +2,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { listModels, listsModels } from "../collectors/models.js";
 import { isModelPattern, KNOWN_MODELS, newestModel } from "../config/models.js";
-import { buildHeadlessArgs } from "../harness/argv.js";
 import { resolveDistBundlePaths } from "../launch/harness-artifacts.js";
-import { buildSessionLaunchEnv, buildSessionNodeArgv } from "../session/routed-launcher.js";
+import { prepareSessionLaunch, sessionPromptArgs } from "../session/launch-request.js";
 import { type AccountSpec, CAPABILITY_TIERS } from "../types.js";
 import { checksAbout, errorText, type SmokeCheck } from "./types.js";
 
@@ -50,7 +49,7 @@ export async function modelTurnChecks(account: AccountSpec): Promise<SmokeCheck[
   const harness = account.cli;
   const check = checksAbout(`${account.id}:model_turn`, { harness });
   const bundles = resolveDistBundlePaths();
-  const promptArgs = buildHeadlessArgs(harness, `Reply with only: ${MARKER}`);
+  const promptArgs = sessionPromptArgs(harness, `Reply with only: ${MARKER}`, { headless: true });
   const seen = new Set<string>();
   const tiers = CAPABILITY_TIERS.flatMap((tier) => {
     const spec = account.models[tier];
@@ -60,12 +59,16 @@ export async function modelTurnChecks(account: AccountSpec): Promise<SmokeCheck[
     if (seen.has(key)) return [];
     seen.add(key);
     // Test the configured Claude model even when an ordinary launch would downgrade it.
-    const args = harness === "claude" && model && !isModelPattern(model) ? [...promptArgs, "--model", model] : promptArgs;
-    return [{ tier, label: model ?? "(CLI default)", argv: buildSessionNodeArgv(bundles, harness, args) }];
+    const cliArgs = harness === "claude" && model && !isModelPattern(model)
+      ? [...promptArgs.cliArgs, "--model", model]
+      : promptArgs.cliArgs;
+    return [{ tier, label: model ?? "(CLI default)", cliArgs }];
   });
   return Promise.all(
-    tiers.map(async ({ tier, label, argv }) => {
-      const env = buildSessionLaunchEnv({ cli: harness, accountId: account.id, tier, cliArgs: [], maxRollovers: 0 });
+    tiers.map(async ({ tier, label, cliArgs }) => {
+      const { argv, env, cleanup } = prepareSessionLaunch(bundles, {
+        ...promptArgs, cli: harness, accountId: account.id, tier, cliArgs, maxRollovers: 0,
+      });
       try {
         const turn = promisify(execFile)(bundles.nodeExecPath, argv, { env, timeout: TURN_TIMEOUT_MS });
         turn.child.stdin?.end();
@@ -75,6 +78,8 @@ export async function modelTurnChecks(account: AccountSpec): Promise<SmokeCheck[
         const { stdout = "", stderr = "" } = err as { stdout?: string; stderr?: string };
         const said = `${stderr}\n${stdout}`.trim().slice(-300) || errorText(err);
         return check(tier, "fail", `${label}: ${said}`, { hint: setModel(account, tier) });
+      } finally {
+        cleanup();
       }
     }),
   );

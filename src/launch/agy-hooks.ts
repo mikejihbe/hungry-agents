@@ -22,25 +22,20 @@ function geminiFile(env: NodeJS.ProcessEnv, ...path: string[]): string {
   return join(env["HOME"]?.trim() || homedir(), ".gemini", ...path);
 }
 
-export function resolveAgyHooksJsonPath(env: NodeJS.ProcessEnv = process.env): string {
-  return geminiFile(env, "config", "hooks.json");
-}
-
-export function resolveAgyMcpConfigPath(env: NodeJS.ProcessEnv = process.env): string {
-  return geminiFile(env, "config", "mcp_config.json");
-}
-
 /** Adds our hook set and MCP server to agy's config, next to whatever the user has there. */
-export function ensureAgyProfileIntegration(env: NodeJS.ProcessEnv): { hooksFile: string; mcpFile: string } {
+export function ensureAgyProfileIntegration(
+  env: NodeJS.ProcessEnv,
+  { hooks, mcp }: { hooks: { path: string }; mcp: { path: string } },
+): void {
   const runner = currentRunner(userDataDir(env));
   const hook = (event: string) => hookCommand(runner, "agy", event);
-  const hooksFile = resolveAgyHooksJsonPath(env);
-  const mcpFile = resolveAgyMcpConfigPath(env);
+  const hooksFile = hooks.path;
+  const mcpFile = mcp.path;
   // Both are read before either is written, so a file we can't read leaves both as they were.
-  const hooks = readJson(hooksFile);
+  const currentHooks = readJson(hooksFile);
   const mcpConfig = readJson(mcpFile);
   const write = (file: string, value: object) => writePrivate(file, JSON.stringify(value, null, 2) + "\n");
-  const others = Object.entries(hooks).filter(([name]) => !OUR_AGY_HOOK_SETS.includes(name));
+  const others = Object.entries(currentHooks).filter(([name]) => !OUR_AGY_HOOK_SETS.includes(name));
   write(hooksFile, {
     ...Object.fromEntries(others),
     [HUNGRY_AGY_HOOK_SET_ID]: {
@@ -56,7 +51,6 @@ export function ensureAgyProfileIntegration(env: NodeJS.ProcessEnv): { hooksFile
 
   const mcpServers = { ...(mcpConfig["mcpServers"] as object | undefined), "hungry-agents": hungryMcpServer(runner) };
   write(mcpFile, { ...mcpConfig, mcpServers });
-  return { hooksFile, mcpFile };
 }
 
 /**

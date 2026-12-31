@@ -5,7 +5,7 @@ description: >-
   accounting, and mail delivery with parent wake-up (CeilingGate, RolloverContinuity, StateNoticeDelivery, LockMutualExclusion,
   PaidOverageAccounting, ResultDeliveredOnce, NoSleepOnUnread, ConcurrentReaders, MailBacklog), and file replacement as Windows does it, and how sessions exit, close and resume (verify-exit.mjs). Use when editing src/scheduler/rollover-*, src/scheduler/engine.ts,
   src/hooks/managed-pipeline.ts, src/hooks/adapters.ts, src/hooks/opencode-plugin.ts,
-  src/handoff/fallback.ts, src/session/rotation.ts, src/launch/session-entry.ts, src/orchestration/close.ts, src/state/processes.ts,
+  src/handoff/fallback.ts, src/session/rotation.ts, src/session/launch-request.ts, src/launch/session-entry.ts, src/orchestration/close.ts, src/state/processes.ts,
   src/files.ts, src/state/file-lock.ts, src/state/fs-store.ts, src/overage/*, src/hooks/mail-watch.ts, src/hooks/hook-entry.ts,
   src/hooks/normalize.ts, src/orchestration/hook-drain.ts or src/orchestration/db.ts, or when debugging
   lost or repeated child results, parents that never wake, dropped handoffs, premature session exits, sessions that never exit or run twice, lock races, lost quota/lease writes, or overage spend leaks.
@@ -23,7 +23,7 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 
 ## Coverage & sync commit
 
-- **Sync commit:** `b31ba37f51d1c33ed431bb3e8f2a1f43b44dab7b`
+- **Sync commit:** `5e8f9242fef9052f8586af51648a51ce6dba121d`
 
 | File | Covered functions / logic | Rule(s) |
 | --- | --- | --- |
@@ -38,7 +38,8 @@ Formally checks quota rollover, filesystem lock mutual exclusion, and paid-overf
 | `src/hooks/adapters.ts` | `renderHookOutcome` across `claude`, `agy`, `grok`, `opencode`, `codex` | `CeilingGate`, `StateNoticeDelivery` |
 | `src/hooks/opencode-plugin.ts` | `setup` (`execute.before`, `execute.after`, `context`, `experimental.idle`) | `StateNoticeDelivery` |
 | `src/handoff/fallback.ts` | `writeExplicitHandoff`, `ensureFallbackHandoffOnExit` | `RolloverContinuity` |
-| `src/session/rotation.ts` | `hasFreshHandoff`, `isHandedOff`, `isRotationDue`, `hasReported`, `hasWorkLeft`, `isMoving`, `leaveAccount`, `moveLease`, `reopenLease`, `readSessionTask` | `CeilingGate`, `RolloverContinuity`, `LockMutualExclusion`, `ResultDeliveredOnce`, `NoSleepOnUnread` |
+| `src/session/rotation.ts` | `hasFreshHandoff`, `isHandedOff`, `isRotationDue`, `hasReported`, `hasWorkLeft`, `isMoving`, `leaveAccount`, `moveLease`, `reopenLease` | `CeilingGate`, `RolloverContinuity`, `LockMutualExclusion`, `ResultDeliveredOnce`, `NoSleepOnUnread` |
+| `src/session/launch-request.ts` | `readSessionTask` | `RolloverContinuity` |
 | `src/launch/session-entry.ts` | `hasMoreToDo`, `runHarness` watch interval (`SETTLE_MS` / `IDLE_MS`), `runSession` rollover loop | `RolloverContinuity` |
 | `src/orchestration/close.ts` | `isRunning`, as `reopenLease` uses it | `LockMutualExclusion` |
 | `src/state/processes.ts` | `liveProcess`, `startOf`, as `reopenLease` uses them | `LockMutualExclusion` |
@@ -69,6 +70,7 @@ git diff bc5cfdf64ecfa845de69a70c40ad1084d81017b4 -- \
   src/orchestration/db.ts \
   src/handoff/fallback.ts \
   src/session/rotation.ts \
+  src/session/launch-request.ts \
   src/launch/session-entry.ts \
   src/orchestration/close.ts \
   src/state/processes.ts \

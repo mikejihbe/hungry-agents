@@ -11,7 +11,7 @@ import { claudeLaunchModel } from "../src/collectors/claude-model-access.js";
 import { probeSingleAccount } from "../src/collectors/index.js";
 import { listModels } from "../src/collectors/models.js";
 import { SHELL_KEY_VARS, SIGN_IN_VARS } from "../src/harness/account-home.js";
-import { ensureHarnessPluginArtifacts } from "../src/launch/harness-artifacts.js";
+import { ensureHarnessPluginArtifacts } from "../src/launch/harness-footprint.js";
 import { prepareSessionLaunchConfig } from "../src/launch/profile-setup.js";
 import { locateProviderSession } from "../src/session/cross-provider-resume.js";
 import { runDoctor } from "../src/smoke/doctor.js";

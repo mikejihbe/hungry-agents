@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expandTilde, type HungryPaths, toSafeFileSlug } from "../paths.js";
 import { codexHome, grokEnv, unsignedEnv } from "../harness/account-home.js";
-import { harnessArtifactPaths } from "../launch/harness-artifacts.js";
+import { HARNESS_FOOTPRINT } from "../launch/harness-footprint.js";
 import { isModelPattern, modelPatternRegExp } from "../config/models.js";
 import { commandFor, findBinary } from "../harness/find-binary.js";
 import {
@@ -49,7 +49,7 @@ function runExport(
   const env = unsignedEnv();
   if (account) {
     if (cli === "grok") {
-      Object.assign(env, grokEnv(account), { CLAUDE_CONFIG_DIR: harnessArtifactPaths(paths).grokCompatConfigDir });
+      Object.assign(env, grokEnv(account), { CLAUDE_CONFIG_DIR: dirname(HARNESS_FOOTPRINT.grok.installed(paths).settings.path) });
     } else {
       env["OPENCODE_CONFIG_DIR"] = account.profile_dir;
     }

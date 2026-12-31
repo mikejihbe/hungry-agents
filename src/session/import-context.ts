@@ -1,5 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 
+export const IMPORT_CONTEXT_FILE_ENV = "HUNGRY_AGENTS_IMPORT_CONTEXT_FILE";
+
+export function setImportContextFile(env: NodeJS.ProcessEnv, file: string | null | undefined): void {
+  const path = file?.trim();
+  if (path) env[IMPORT_CONTEXT_FILE_ENV] = path;
+  else delete env[IMPORT_CONTEXT_FILE_ENV];
+}
+
 /** Claude Code inlines at most 10,000 chars of hook context; leave room for the preamble. */
 const MAX_IMPORT_INJECT_CHARS = 7_000;
 
@@ -10,7 +18,7 @@ const MAX_IMPORT_INJECT_CHARS = 7_000;
 export function importContextHookNotice(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const path = env["HUNGRY_AGENTS_IMPORT_CONTEXT_FILE"]?.trim();
+  const path = env[IMPORT_CONTEXT_FILE_ENV]?.trim();
   if (!path || !existsSync(path)) return undefined;
   let body = readFileSync(path, "utf8").trim();
   if (!body) return undefined;

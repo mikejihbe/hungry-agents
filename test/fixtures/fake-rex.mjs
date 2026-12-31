@@ -87,13 +87,10 @@ if (cmd === "run") {
     if (RUN_FLAGS[flag] && inline === undefined) i++;
   }
   const command = args.slice(i + 1);
-  const envFile = command.find((a) => a.includes("rex-env"));
-  const env = envFile ? JSON.parse(readFileSync(envFile, "utf8")) : {};
-  if (env.HUNGRY_AGENTS_LEASE_OUT_FILE && !process.env.FAKE_REX_SILENT) {
-    writeFileSync(
-      env.HUNGRY_AGENTS_LEASE_OUT_FILE,
-      "00000000-0000-4000-8000-00000000rex1\n",
-    );
+  const flagAt = command.indexOf("--launch-request");
+  const { leaseOutFile } = flagAt === -1 ? {} : JSON.parse(readFileSync(command[flagAt + 1], "utf8"));
+  if (leaseOutFile && !process.env.FAKE_REX_SILENT) {
+    writeFileSync(leaseOutFile, "00000000-0000-4000-8000-00000000rex1\n");
   }
   process.stdout.write(
     `${JSON.stringify({

@@ -12,8 +12,9 @@ import {
 import { detectOpenCodeEndpoint, stripTrailingV1 } from "../../config/opencode-endpoint.js";
 import { saveConfig, updateConfig } from "../../config/schema.js";
 import { type HungryPaths, toSafeFileSlug } from "../../paths.js";
-import { claudeConfigDir, codexHome, accountEnv } from "../../harness/account-home.js";
+import { claudeConfigDir, codexHome, grokEnv, accountEnv } from "../../harness/account-home.js";
 import { type CursorIsolationPlan, ensureCursorIsolatedHome, planCursorIsolation } from "../../launch/cursor-isolation.js";
+import { HARNESS_FOOTPRINT } from "../../launch/harness-footprint.js";
 import { ensureGrokProfileHooks, ensureOpenCodeProviderConfig } from "../../launch/profile-setup.js";
 import { commandFor, findBinary } from "../../harness/find-binary.js";
 import {
@@ -121,15 +122,15 @@ function isolateProfile(
 ): CursorIsolationPlan | null {
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   if (account.cli === "grok") {
-    const grokHome = join(profileDir, "grok");
-    mkdirSync(grokHome, { recursive: true, mode: 0o700 });
-    ensureGrokProfileHooks(grokHome, paths.dataDir);
-    Object.assign(account.env, { GROK_HOME: grokHome, GROK_AUTH_PATH: join(grokHome, "auth.json") });
+    const env = grokEnv(account);
+    mkdirSync(env.GROK_HOME, { recursive: true, mode: 0o700 });
+    Object.assign(account.env, env);
+    ensureGrokProfileHooks(HARNESS_FOOTPRINT.grok.profile(account).hooks.path, paths.dataDir);
   }
   if (account.cli === "opencode") {
     const { low, medium } = account.models;
     const model = { model: OPENCODE_DEFAULT_MODEL, role: "primary", optimistic_turn_cost: 0 } as const;
-    ensureOpenCodeProviderConfig(profileDir, account, low ?? medium ?? model);
+    ensureOpenCodeProviderConfig(HARNESS_FOOTPRINT.opencode.profile(account).config.path, account, low ?? medium ?? model);
   }
   // An unnamed cursor account shares the machine-wide sign-in.
   if (account.cli !== "cursor" || name === undefined || name === "default") return null;

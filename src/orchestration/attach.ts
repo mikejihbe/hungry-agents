@@ -6,8 +6,6 @@ import { withAgentsStore } from "./db.js";
 import { lineage, resolveRootLeaseId } from "./root-lease.js";
 import { DEFAULT_TERMINAL_BACKEND_ID, hostBackend } from "./terminal-backends/registry.js";
 
-export const ATTACH_CHILD_ENV = "HUNGRY_AGENTS_ATTACH_CHILD";
-
 /** The latest lease that ran this harness session, now or before it moved. */
 export function leaseForSession(store: FsStateStore, sessionId: string): LeaseRecord | undefined {
   return store
