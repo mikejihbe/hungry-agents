@@ -194,6 +194,9 @@ export function startSupervisorIpcServer(paths: HungryPaths, rootLeaseId: string
   };
 }
 
+/** Node alone can take seconds to start on a loaded machine. */
+const SUPERVISOR_START_MS = 30_000;
+
 export async function ensureSupervisor(
   paths: HungryPaths,
   rootLeaseId: string,
@@ -204,16 +207,17 @@ export async function ensureSupervisor(
     detached: true,
     stdio: "ignore",
   }).unref();
-  for (const deadline = Date.now() + 5000; Date.now() < deadline; ) {
+  for (const deadline = Date.now() + SUPERVISOR_START_MS; Date.now() < deadline; ) {
     if (isSupervisorAlive(paths, rootLeaseId)) return;
     await delay(100);
   }
-  throw new Error(`Supervisor for root lease ${rootLeaseId} did not start within 5s`);
+  throw new Error(`Supervisor for root lease ${rootLeaseId} did not start within ${SUPERVISOR_START_MS / 1000}s`);
 }
 
 export function runSupervisorMain(paths: HungryPaths, rootLeaseId: string): void {
-  writeSupervisorPid(paths, rootLeaseId);
   const server = startSupervisorIpcServer(paths, rootLeaseId);
+  // Whoever sees the pid connects at once, so it is written only when we are listening.
+  writeSupervisorPid(paths, rootLeaseId);
   process.on("exit", () => {
     server.stop();
     clearSupervisorPid(paths, rootLeaseId);
