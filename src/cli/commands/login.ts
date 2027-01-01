@@ -2,12 +2,14 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { probeAndRecordAccounts } from "../../collectors/index.js";
+import { grokCursorToken } from "../../collectors/cursor.js";
 import {
   buildDefaultAccountSpec,
   OPENCODE_DEFAULT_MODEL,
   OPENCODE_DEFAULT_URL,
   parseFlexibleFraction,
   resolveAccountLookup,
+  setGrokBilling,
 } from "../../config/mutate.js";
 import { detectOpenCodeEndpoint, stripTrailingV1 } from "../../config/opencode-endpoint.js";
 import { saveConfig, updateConfig } from "../../config/schema.js";
@@ -233,7 +235,8 @@ async function signIn(
   if (isolation && !isCursorSignedIn(binary, isolation.env)) {
     throw new Error(
       `cursor-agent login finished but "${id}" still reports unauthenticated under its isolated credential store ` +
-        `(${isolation.authFile}); account was not added.`,
+        `(${isolation.authFile}); account was not added. If your cursor-agent is Grok Build, ` +
+        "run `hungry-agents login grok <name>` and sign in with Cursor.",
     );
   }
 }
@@ -264,6 +267,7 @@ async function login(invocation: Invocation<typeof LOGIN_OPTIONS>): Promise<void
   const isolation = isolateProfile(account, profileDir, paths, target.name);
   const signedIn = !values["register-only"] && account.cli !== "opencode";
   if (signedIn) await signIn(account, profileDir, isolation);
+  setGrokBilling(account, grokCursorToken(account) !== null, config.defaults);
 
   upsertAccount(config, account);
   // Signing in takes minutes, in which another login may have added its account.

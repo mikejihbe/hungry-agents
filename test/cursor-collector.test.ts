@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { collectCursorQuota } from "../src/collectors/cursor.js";
+import { setGrokBilling } from "../src/config/mutate.js";
+import { createEmptyConfig } from "../src/config/schema.js";
 import { sandbox, writeJson } from "./helpers.js";
 
 const signedIn = () => {
@@ -48,6 +50,38 @@ describe("Cursor", () => {
       "billing-cycle-auto": [0.759, 1797437793000],
       "billing-cycle-api": [1, 1797437793000],
     });
+  });
+
+  it("reads the usage of a grok account that signed in through Cursor", async () => {
+    const s = sandbox();
+    const account = s.account("grok:team");
+    writeJson(join(account.profile_dir, "grok", "auth.json"), { "cursor::session": { key: "cursor-jwt" } });
+    const answer = answering({ billingCycleEnd: "1797437793000", planUsage: {} });
+    const auth: (string | undefined)[] = [];
+    const res = await collectCursorQuota(account, Date.now(), (_url, init) => {
+      auth.push(init.headers["Authorization"]);
+      return answer();
+    });
+    assert.deepEqual([res.ok, auth], [true, ["Bearer cursor-jwt"]]);
+  });
+
+  it("gives a grok account the quota and tiers of whoever bills its sign-in", () => {
+    const account = sandbox().account("grok:team");
+    const { defaults } = createEmptyConfig();
+    const shape = () => [account.collector, account.windows.map((w) => w.id), account.models.medium?.model];
+    const xai = shape();
+    setGrokBilling(account, true, defaults);
+    assert.deepEqual(shape(), [
+      "cursor-dashboard",
+      ["billing-cycle", "billing-cycle-auto", "billing-cycle-api"],
+      "composer-*",
+    ]);
+    // Signing in to the same payer again keeps what the user changed.
+    account.models.medium!.model = "grok-4.6";
+    setGrokBilling(account, true, defaults);
+    assert.equal(account.models.medium?.model, "grok-4.6");
+    setGrokBilling(account, false, defaults);
+    assert.deepEqual(shape(), xai);
   });
 
   it("reads a pool the response leaves out as unused", async () => {

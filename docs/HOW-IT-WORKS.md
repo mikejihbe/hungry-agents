@@ -61,7 +61,7 @@ A Codex account gets its hooks in its own `hooks.json`. Your `config.toml`, our 
 ## Read usage per provider
 
 - **Claude, Antigravity, Grok:** read live. If a reading fails, record it with `hungry-agents set-quota <account> <window> <pct>`.
-- **Cursor:** read live, against the first-party pool and the billing cycle. If you map a tier to a Claude or Gemini model, bind it to the API pool: `hungry-agents account model cursor:team --tier high --model <id> --windows billing-cycle,billing-cycle-api`.
+- **Cursor**, including `grok` accounts that Cursor bills: read live, against the first-party pool and the billing cycle. If you map a tier to a Claude or Gemini model, bind it to the API pool: `hungry-agents account model cursor:team --tier high --model <id> --windows billing-cycle,billing-cycle-api`.
 - **Codex:** read live through `codex app-server`. Windows are whatever your plan reports.
 - **OpenCode:** checked for health only. It has no quota.
 

@@ -173,6 +173,17 @@ const HARNESS_DEFAULTS: Record<Exclude<HarnessId, "opencode">, HarnessDefaults> 
   },
 };
 
+/** A `grok` account billed by Cursor has Cursor's windows, and Cursor's reason to spare Grok. */
+const GROK_ON_CURSOR: HarnessDefaults = {
+  ...HARNESS_DEFAULTS.cursor,
+  models: [
+    ["max", 0.006, "grok-*", "xhigh"],
+    ["high", 0.003, "grok-*", "high"],
+    ["medium", 0.0015, "composer-*"],
+    ["low", 0.0006, "composer-*"],
+  ],
+};
+
 function buildDefaultModelsForCli(
   cli: HarnessId,
   customModelId?: string,
@@ -184,7 +195,14 @@ function buildDefaultModelsForCli(
       low: { model, role: "primary", optimistic_turn_cost: 0 },
     };
   }
-  const { models, modelWindows } = HARNESS_DEFAULTS[cli];
+  return tierSpecs(cli, HARNESS_DEFAULTS[cli], customModelId);
+}
+
+function tierSpecs(
+  cli: HarnessId,
+  { models, modelWindows }: HarnessDefaults,
+  customModelId?: string,
+): Partial<Record<CapabilityTier, ModelTierSpec>> {
   return Object.fromEntries(
     models.map(([tier, turnCost, model, effort]) => {
       const spec: ModelTierSpec = {
@@ -198,6 +216,16 @@ function buildDefaultModelsForCli(
       return [tier, spec];
     }),
   );
+}
+
+/** Moves a `grok` account's quota and tiers to whoever its latest sign-in bills; unchanged, they stay as the user set them. */
+export function setGrokBilling(account: AccountSpec, onCursor: boolean, defaults: DefaultsConfig): void {
+  if (account.cli !== "grok" || onCursor === (account.collector === "cursor-dashboard")) return;
+  const billed = onCursor ? GROK_ON_CURSOR : HARNESS_DEFAULTS.grok;
+  const hardLimit = account.windows[0]?.hard_limit ?? defaultHardLimit(account.included_only, defaults);
+  account.collector = billed.collector;
+  account.windows = billed.windows.map(([id, hours]) => buildDefaultWindowSpec(id, hours, hardLimit));
+  account.models = tierSpecs("grok", billed);
 }
 
 /** Defaults that login once copied into config.toml, each naming one version. */
