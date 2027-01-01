@@ -7,7 +7,7 @@ import { runAgentsTail } from "../orchestration/agents-cli.js";
 import { type AgentsStore, openAgentsStore, withAgentsStore } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import type { SpawnResult } from "../orchestration/spawn.js";
-import { readRexTail } from "../orchestration/terminal-backends/rex.js";
+import { resolveTerminalBackend } from "../orchestration/terminal-backends/registry.js";
 import { parseHandle } from "../orchestration/terminal-backends/types.js";
 import type { SpawnRow } from "../orchestration/types.js";
 import type { HungryPaths } from "../paths.js";
@@ -25,7 +25,7 @@ function smokeMarker(harness: HarnessId): string {
   return `SMOKED-${harness}`;
 }
 
-const isInteractiveBackend = (backend: string) => backend === "rex" || backend === "internal";
+const isInteractiveBackend = (backend: string) => resolveTerminalBackend(backend).hasTerminal === true;
 const matrixCheck = (harness: HarnessId, backend: string) =>
   checksAbout(`matrix:${harness}:${backend}`, { harness, backend });
 
@@ -119,7 +119,7 @@ function readChildOutput(
   rexHandleJson: string | null,
 ): { source: string; text: string } | null {
   if (rexHandleJson) {
-    const text = readRexTail(parseHandle(rexHandleJson), 0);
+    const text = resolveTerminalBackend("rex").readTail?.(paths, parseHandle(rexHandleJson), 0);
     return text ? { source: "rex:capture", text } : null;
   }
   try {

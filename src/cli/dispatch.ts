@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { modelAccessOverride } from "../collectors/claude-model-access.js";
 import { configRefresher, loadConfig } from "../config/schema.js";
 import { namedPrompt } from "../harness/session-name.js";
 import { type HungryPaths, resolveHungryPaths } from "../paths.js";
@@ -130,12 +131,13 @@ export async function runDispatch(
   const { prompt, sessionName } = readWork(config, store, opts);
 
   let emitScope = true;
+  const keepModel = modelAccessOverride(opts.extraArgs) ?? opts.modelOverride?.cli;
   const log = (line: string) => void process.stderr.write(`[hungry-agents] ${line}\n`);
   const refresh = configRefresher(config, paths, log);
   const { candidate, routing } = await waitForAccount({
     config,
     route: () => {
-      const routed = routeWorkForTier(refresh(), store, paths, { tier, cli: opts.cli, emitScope });
+      const routed = routeWorkForTier(refresh(), store, paths, { tier, cli: opts.cli, emitScope, keepModel });
       emitScope = false;
       return routed;
     },
@@ -159,6 +161,7 @@ export async function runDispatch(
     cli: candidate.cli,
     accountId: candidate.account_id,
     tier,
+    modelChoice: candidate,
     ...sessionArgs(candidate.cli, opts, prompt, store, leadingArgs),
     resumeLeaseId: opts.resumeLeaseId,
     parentLeaseId: opts.parentLeaseId,

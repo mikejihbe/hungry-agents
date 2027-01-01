@@ -17,6 +17,8 @@ export interface Runner {
   installed: string;
 }
 
+export const runnerPath = (dataDir: string): string => join(dataDir, "run.mjs");
+
 const INSTALLED_LINE = /^const installed = (".*");$/m;
 
 /**
@@ -24,7 +26,7 @@ const INSTALLED_LINE = /^const installed = (".*");$/m;
  * asks, or when that build no longer exists.
  */
 export function ensureRunner(dataDir: string, distDir: string, options: { install?: boolean } = {}): Runner {
-  const file = join(dataDir, "run.mjs");
+  const file = runnerPath(dataDir);
   let installed = distDir;
   if (!options.install) {
     try {

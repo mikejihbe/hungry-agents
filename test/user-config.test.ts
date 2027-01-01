@@ -112,7 +112,7 @@ describe("portability", () => {
 
   it("passes the user's settings through with the launch's own keys", () => {
     put(join(home, ".claude", "settings.json"), '{"env":{"A":"1"}}');
-    const file = writeClaudeSessionSettings(join(home, ".claude"), profile, { x: true });
+    const file = writeClaudeSessionSettings(join(home, ".claude"), join(profile, "hungry-agents-settings.json"), { x: true });
     assert.deepEqual(JSON.parse(read(file!)), { env: { A: "1" }, x: true });
   });
 });

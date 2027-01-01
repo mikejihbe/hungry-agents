@@ -4,6 +4,7 @@ import { preferredName } from "../harness/session-name.js";
 import { withAgentsStore } from "../orchestration/db.js";
 import { resolveRootLeaseId } from "../orchestration/root-lease.js";
 import type { HungryPaths } from "../paths.js";
+import { atBestTier } from "../scheduler/recovery.js";
 import { isQuotaSpent } from "../scheduler/rollover-policy.js";
 import { FsStateStore } from "../state/fs-store.js";
 import { livePid, type LiveProcess, liveProcess, machineId, startOf } from "../state/processes.js";
@@ -153,16 +154,16 @@ export function pickRequestedMove(
   held: Map<string, number>,
   nowMs: number = Date.now(),
 ): CandidateEvaluation | null {
-  const others = candidates.filter(
+  const others = atBestTier(candidates.filter(
     (c) =>
       c.eligible &&
       c.account_id !== current.account_id &&
       (held.get(c.account_id) ?? 0) <= nowMs,
-  );
+  ));
   return (
     others.find((c) => c.cli === current.cli) ??
     others[0] ??
-    candidates.find((c) => c.account_id === current.account_id) ??
+    candidates.find((c) => !c.model_refused && c.account_id === current.account_id) ??
     null
   );
 }
@@ -194,7 +195,7 @@ export function leaveAccount(store: FsStateStore, leaseId: string): LeaseRecord 
 export function moveLease(
   store: FsStateStore,
   leaseId: string,
-  to: Pick<CandidateEvaluation, "account_id" | "cli" | "model_spec">,
+  to: Pick<CandidateEvaluation, "account_id" | "cli" | "model_spec" | "model_tier">,
   graceCalls: number,
 ): LeaseRecord | null {
   return store.updateLease(leaseId, (l) => {
@@ -204,7 +205,7 @@ export function moveLease(
     l.account_id = to.account_id;
     l.cli = to.cli;
     l.model_id = to.model_spec.model ?? null;
-    delete l.model_tier;
+    l.model_tier = to.model_tier;
     l.state = "ACTIVE";
     l.grace_remaining = graceCalls;
     l.started_at_ms = now;

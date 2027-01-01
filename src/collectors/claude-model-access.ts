@@ -3,16 +3,15 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { withCurrentModel } from "../config/models.js";
 import { claudeConfigDir, accountEnv } from "../harness/account-home.js";
 import { hasFlag } from "../harness/argv.js";
-import { commandFor } from "../harness/find-binary.js";
+import { commandFor, findBinary } from "../harness/find-binary.js";
 import { parseJsonLines } from "../jsonl.js";
 import { resolveClaudeConfigDir } from "./claude-oauth-refresh.js";
 import type { HungryPaths } from "../paths.js";
 import { underSlowLock } from "../state/file-lock.js";
 import { atomicWriteJson } from "../state/fs-store.js";
-import { type AccountSpec, CAPABILITY_TIERS, type CapabilityTier, type ModelTierSpec } from "../types.js";
+import type { AccountSpec, HarnessId } from "../types.js";
 
 const PROBE_TIMEOUT_MS = 10_000;
 const CACHE_MS = 4 * 60 * 60_000;
@@ -67,11 +66,31 @@ function readProbeResult(result: Record<string, unknown>): Access {
   return "unknown";
 }
 
-async function cachedAccess(account: AccountSpec, model: string, binary: string, paths: HungryPaths): Promise<Access> {
-  const dir = join(paths.stateDir, "model-access");
+function accessFile(account: AccountSpec, model: string | undefined, paths: HungryPaths): string | undefined {
+  if (account.cli !== "claude" || hasFlag(account.extra_args, "--model", "-m")) return;
+  if (!model || !/^(?:claude-)?fable(?:-|\[|$)/i.test(model)) return;
   const key = createHash("sha256").update(JSON.stringify([account.id, resolveClaudeConfigDir(account), model])).digest("hex");
-  const file = join(dir, key + ".json");
-  mkdirSync(dir, { recursive: true });
+  return join(paths.stateDir, "model-access", key + ".json");
+}
+
+export function cachedModelRefusal(account: AccountSpec, model: string | undefined, paths: HungryPaths): boolean {
+  const file = accessFile(account, model, paths);
+  return file !== undefined && readAccess(file) === "credits_required";
+}
+
+export async function refreshModelRefusal(account: AccountSpec, model: string | undefined, paths: HungryPaths): Promise<boolean> {
+  if (!model) return false;
+  const file = accessFile(account, model, paths);
+  if (!file) return false;
+  const cached = readAccess(file);
+  if (cached) return cached === "credits_required";
+  const binary = findBinary("claude");
+  if (!binary) return false;
+  return cachedAccess(account, model, binary, file).then((access) => access === "credits_required", () => false);
+}
+
+async function cachedAccess(account: AccountSpec, model: string, binary: string, file: string): Promise<Access> {
+  mkdirSync(join(file, ".."), { recursive: true });
   // One launcher asks; the rest wait for its answer.
   const times = { staleMs: PROBE_TIMEOUT_MS + 2_000, waitMs: PROBE_TIMEOUT_MS + 3_000 };
   return readAccess(file) ?? underSlowLock(`${file}.lock`, times, async () => readAccess(file) ?? askAndRecord());
@@ -87,30 +106,7 @@ async function cachedAccess(account: AccountSpec, model: string, binary: string,
   }
 }
 
-interface LaunchModel {
-  tier: CapabilityTier;
-  modelSpec: ModelTierSpec;
-}
-
-/** Picks the next configured tier on a definite credit refusal. Null means no lower tier has a model we can use. */
-export async function claudeLaunchModel(
-  { account, tier, modelSpec, binary, userArgv }: LaunchModel & { account: AccountSpec; binary: string; userArgv: string[] },
-  paths: HungryPaths,
-): Promise<LaunchModel | null> {
-  const requested = { tier, modelSpec };
-  if (account.cli !== "claude" || hasFlag([...account.extra_args, ...userArgv], "--model", "-m")) return requested;
-  if (hasFlag(userArgv, "--help", "-h", "--version", "-v")) return requested;
-
-  const blocked = (model: string | undefined) =>
-    model && /^(?:claude-)?fable(?:-|\[|$)/i.test(model)
-      ? cachedAccess(account, model, binary, paths).then((access) => access === "credits_required", () => false)
-      : false;
-  if (!(await blocked(modelSpec.model))) return requested;
-  for (const lower of CAPABILITY_TIERS.slice(CAPABILITY_TIERS.indexOf(tier) + 1)) {
-    const spec = account.models[lower];
-    if (!spec) continue;
-    const resolved = withCurrentModel(account, spec, paths);
-    if (resolved.model && !(await blocked(resolved.model))) return { tier: lower, modelSpec: resolved };
-  }
-  return null;
+/** Explicit model flags and help/version invocations go straight to the harness. */
+export function modelAccessOverride(args: string[] = [], cli: true | HarnessId = true): true | HarnessId | undefined {
+  return hasFlag(args, "--model", "-m", "--help", "-h", "--version", "-v") ? cli : undefined;
 }

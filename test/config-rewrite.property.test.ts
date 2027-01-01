@@ -1,3 +1,4 @@
+import { HARNESS_FOOTPRINT } from "../src/launch/harness-footprint.js";
 /** Properties of the files we rewrite, and above all of the user's own, which we must not. */
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, type symlinkSync, writeFileSync } from "node:fs";
@@ -5,8 +6,8 @@ import { join, relative } from "node:path";
 import { test } from "node:test";
 import * as fc from "fast-check";
 import { parse, stringify } from "smol-toml";
-import { buildDefaultAccountSpec, buildDefaultWindowSpec } from "../src/config/mutate.js";
-import { createEmptyConfig, loadConfig, saveConfig } from "../src/config/schema.js";
+import { buildDefaultWindowSpec } from "../src/config/mutate.js";
+import { createAccount, createEmptyConfig, loadConfig, saveConfig } from "../src/config/schema.js";
 import { OUR_AGY_HOOK_SETS, ensureAgyProfileIntegration } from "../src/launch/agy-hooks.js";
 import { ensureOpenCodeProviderConfig, prepareSessionLaunchConfig } from "../src/launch/profile-setup.js";
 import { shareUserConfig } from "../src/launch/user-config.js";
@@ -76,9 +77,9 @@ test("a config survives being saved and loaded, and saving it again changes noth
       extraWindow: fc.option(fc.tuple(name, fc.integer({ min: 1, max: 800 }), fc.integer({ min: 1, max: 100 }))),
     })
     .map(({ cli, name, more, extraWindow }): AccountSpec => {
-      const spec = buildDefaultAccountSpec({ cli, name, defaults: createEmptyConfig().defaults, paths: s.paths });
+      const spec = createAccount({ cli, name, defaults: createEmptyConfig().defaults, paths: s.paths });
       if (extraWindow) spec.windows.push(buildDefaultWindowSpec(extraWindow[0], extraWindow[1], extraWindow[2] / 100));
-      return { ...spec, ...more };
+      return Object.assign(spec, more);
     });
   const defaults = fc.record(
     {
@@ -94,7 +95,7 @@ test("a config survives being saved and loaded, and saving it again changes noth
   const projects = fc.uniqueArray(name, { maxLength: 3 }).map((repos) => repos.map((repo) => ({ origin: `github.com/me/${repo}`, tags: ["work"] })));
   await fc.assert(
     fc.property(fc.uniqueArray(account, { selector: (a) => a.id, maxLength: 3 }), defaults, projects, (accounts, changed, projects) => {
-      const config = { ...createEmptyConfig(), accounts, projects };
+      const config = Object.assign(createEmptyConfig(), { accounts, projects });
       Object.assign(config.defaults, changed);
       saveConfig(config, s.paths);
       const saved = readFileSync(s.paths.configFile, "utf8");
@@ -103,7 +104,7 @@ test("a config survives being saved and loaded, and saving it again changes noth
       saveConfig(loaded, s.paths);
       assert.equal(readFileSync(s.paths.configFile, "utf8"), saved);
     }),
-    { examples: [[[{ ...buildDefaultAccountSpec({ cli: "claude", name: "a", defaults: createEmptyConfig().defaults, paths: s.paths }), extra_args: [" "] }], {}, []]] },
+    { examples: [[[Object.assign(createAccount({ cli: "claude", name: "a", defaults: createEmptyConfig().defaults, paths: s.paths }), { extra_args: [" "] })], {}, []]] },
   );
 });
 
@@ -300,7 +301,7 @@ test("an opencode.json with anything of the user's in it is left alone", async (
   await fc.assert(
     fc.property(config, (mine) => {
       const before = readFileSync(writeJson(file, mine), "utf8");
-      ensureOpenCodeProviderConfig(account.profile_dir!, account, account.models.medium!);
+      ensureOpenCodeProviderConfig(file, account, account.models.medium!);
       assert.equal(readFileSync(file, "utf8"), before);
     }),
     { examples: [[{ a: [], model: "a" }]] },
@@ -308,10 +309,11 @@ test("an opencode.json with anything of the user's in it is left alone", async (
 });
 
 test("a hooks.json we cannot parse is not replaced", () => {
-  const home = tempDir();
-  const file = join(home, ".gemini", "config", "hooks.json");
+  const { paths, tmp } = sandbox();
+  const env = { HOME: tmp };
+  const file = join(tmp, ".gemini", "config", "hooks.json");
   put(file, '{ "a": {}, }');
-  assert.throws(() => ensureAgyProfileIntegration({ HOME: home }), /is not valid JSON/);
+  assert.throws(() => ensureAgyProfileIntegration(env, HARNESS_FOOTPRINT.agy.user(paths, env)), /is not valid JSON/);
   assert.match(readFileSync(file, "utf8"), /"a"/);
 });
 
@@ -319,7 +321,7 @@ test("an opencode.json that only names the user's model is left alone", () => {
   const s = sandbox();
   const account = s.account("opencode:a");
   const file = writeJson(join(account.profile_dir!, "opencode.json"), { model: "a" });
-  ensureOpenCodeProviderConfig(account.profile_dir!, account, account.models.medium!);
+  ensureOpenCodeProviderConfig(file, account, account.models.medium!);
   assert.deepEqual(readJson(file), { model: "a" });
 });
 

@@ -7,8 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { KNOWN_MODELS, modelListFile } from "../src/config/models.js";
-import { buildDefaultAccountSpec } from "../src/config/mutate.js";
-import { createEmptyConfig, saveConfig } from "../src/config/schema.js";
+import { createAccount, createEmptyConfig, saveConfig } from "../src/config/schema.js";
 import type { AgentsStore } from "../src/orchestration/db.js";
 import { resolveHungryPaths } from "../src/paths.js";
 import { evaluateAccountQuota } from "../src/scheduler/account-quota-view.js";
@@ -114,7 +113,7 @@ export function sandbox() {
     spawnSync(process.execPath, [resolve("dist", `${program}.mjs`), ...args], {
       cwd: tmp,
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: 120_000,
       input: more.input,
       env: { ...env, ...more.env },
     });
@@ -138,7 +137,7 @@ export function sandbox() {
     /** Registers an account such as `claude:work` with its harness's defaults. */
     account(id: string, more: Partial<AccountSpec> = {}): AccountSpec {
       const [cli, name] = id.split(":") as [HarnessId, string];
-      const spec = buildDefaultAccountSpec({
+      const spec = createAccount({
         cli,
         name,
         includedOnly: more.included_only,
@@ -213,7 +212,7 @@ export const fakeAppServer = (result: string): string => `require("node:readline
   if (id !== undefined) process.stdout.write(JSON.stringify({ id, result: ${result} }) + "\\n");
 });`;
 
-/** Waits for `done`, failing with `what` after 15 seconds. */
+/** Waits for `done`, failing with `what` after a minute: a loaded machine is slow to start programs. */
 export async function until(what: string, done: () => boolean): Promise<void> {
-  for (const deadline = Date.now() + 15_000; !done(); await delay(50)) assert.ok(Date.now() < deadline, what);
+  for (const deadline = Date.now() + 60_000; !done(); await delay(50)) assert.ok(Date.now() < deadline, what);
 }

@@ -17,12 +17,15 @@ A file imports from its own row and the rows below it. Type-only imports count.
 | Stores | `state`, `config`, `pricing` | Files on disk |
 | Leaves | `types.ts`, `paths.ts`, `jsonl.ts`, `files.ts`, `harness`, `git`, `project` | What everything else can use |
 
-Three more rules:
+Four more rules:
 
 - Nothing in `src` imports an entry point, meaning a program that
   `scripts/build.mjs` bundles. Loading one runs it.
 - `src` never imports `test`.
 - No import cycles between files.
+- Only `terminal-backends` imports the Rex files, apart from one check in the
+  session preamble. The rest calls `TerminalBackend`, so that it works with no
+  backend.
 
 The five session folders import each other, so they are one layer. Launching a
 session writes its hooks and MCP config, and a hook or an MCP tool can launch

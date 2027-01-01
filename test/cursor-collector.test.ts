@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { collectCursorQuota } from "../src/collectors/cursor.js";
-import { setGrokBilling } from "../src/config/mutate.js";
-import { createEmptyConfig } from "../src/config/schema.js";
+import { billGrokAccount } from "../src/config/grok-billing.js";
+import { createAccount, createEmptyConfig, loadConfig, saveConfig } from "../src/config/schema.js";
 import { sandbox, writeJson } from "./helpers.js";
 
 const signedIn = () => {
@@ -65,23 +65,30 @@ describe("Cursor", () => {
     assert.deepEqual([res.ok, auth], [true, ["Bearer cursor-jwt"]]);
   });
 
-  it("gives a grok account the quota and tiers of whoever bills its sign-in", () => {
-    const account = sandbox().account("grok:team");
-    const { defaults } = createEmptyConfig();
-    const shape = () => [account.collector, account.windows.map((w) => w.id), account.models.medium?.model];
-    const xai = shape();
-    setGrokBilling(account, true, defaults);
-    assert.deepEqual(shape(), [
+  it("gives a grok account the quota and tiers of whoever bills its sign-in, through a save", () => {
+    const { paths } = sandbox();
+    const config = createEmptyConfig();
+    const { defaults } = config;
+    const draft = createAccount({ cli: "grok", name: "team", hardLimit: 0.5, defaults, paths });
+    const shape = ({ collector, windows, models }: typeof draft) => [
+      collector,
+      windows.map((w) => [w.id, w.hard_limit]),
+      models.medium?.model,
+    ];
+    const onCursor = billGrokAccount(draft, true, defaults, paths);
+    const expected = [
       "cursor-dashboard",
-      ["billing-cycle", "billing-cycle-auto", "billing-cycle-api"],
+      [["billing-cycle", 0.5], ["billing-cycle-auto", 0.5], ["billing-cycle-api", 0.5]],
       "composer-*",
-    ]);
+    ];
+    assert.deepEqual(shape(onCursor), expected);
+    saveConfig({ ...config, accounts: [onCursor] }, paths);
+    const saved = loadConfig(paths).accounts[0]!;
+    assert.deepEqual(shape(saved), expected);
     // Signing in to the same payer again keeps what the user changed.
-    account.models.medium!.model = "grok-4.6";
-    setGrokBilling(account, true, defaults);
-    assert.equal(account.models.medium?.model, "grok-4.6");
-    setGrokBilling(account, false, defaults);
-    assert.deepEqual(shape(), xai);
+    saved.models.medium!.model = "grok-4.6";
+    assert.equal(billGrokAccount(saved, true, defaults, paths), saved);
+    assert.deepEqual(shape(billGrokAccount(saved, false, defaults, paths)), shape(draft));
   });
 
   it("reads a pool the response leaves out as unused", async () => {

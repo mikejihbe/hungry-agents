@@ -4,12 +4,7 @@ import { FsStateStore } from "../state/fs-store.js";
 import type { LeaseRecord } from "../types.js";
 import { withAgentsStore } from "./db.js";
 import { lineage, resolveRootLeaseId } from "./root-lease.js";
-import { childWindowLabel, collectRexAnchorWindows } from "./spawn.js";
-import {
-  isInsideRexTerminal,
-  listRexSessionBlocks,
-} from "./terminal-backends/rex-cli.js";
-import { placeRexWindow } from "./terminal-backends/rex.js";
+import { DEFAULT_TERMINAL_BACKEND_ID, hostBackend } from "./terminal-backends/registry.js";
 
 /** The latest lease that ran this harness session, now or before it moved. */
 export function leaseForSession(store: FsStateStore, sessionId: string): LeaseRecord | undefined {
@@ -41,9 +36,9 @@ export function resolveResumeParent(
 }
 
 /**
- * Registers a session started by hand as a child, and in Rex retitles its
- * window and moves it beneath the parent. The window is the user's own, so
- * closing the child later leaves it open.
+ * Registers a session started by hand as a child, and shows its window as one
+ * where its terminal backend can. The window is the user's own, so closing the
+ * child later leaves it open.
  */
 export function attachChildSession(
   store: FsStateStore,
@@ -54,31 +49,20 @@ export function attachChildSession(
   const parentId = lease.parent_lease_id;
   if (!parentId) return;
   const root = resolveRootLeaseId(store, parentId) ?? parentId;
-  const block = env["REX_BLOCK"]?.trim();
-  const windowId =
-    block && isInsideRexTerminal(env)
-      ? listRexSessionBlocks(env).find((b) => b.block_id === block)?.window_id
-      : undefined;
+  const host = hostBackend(env);
   withAgentsStore(paths, (agents) => {
     // A reopened child keeps its number, and its old window is gone.
     const seq = agents.getSpawnByChild(lease.lease_id)?.spawn_seq ?? agents.nextSpawnSeq(root);
-    if (windowId) {
-      placeRexWindow(env, {
-        windowId,
-        label: childWindowLabel(store, parentId, seq, lease),
-        afterCandidates: collectRexAnchorWindows(agents, root, parentId),
-      });
-    }
+    const place = { store, rootLeaseId: root, parentLeaseId: parentId, chosen: lease, seq };
+    const handle = host?.adopt?.(agents, place, env);
     agents.upsertSpawn({
       spawn_id: randomUUID(),
       root_lease_id: root,
       parent_lease_id: parentId,
       child_lease_id: lease.lease_id,
       spawn_seq: seq,
-      terminal_backend: windowId ? "rex" : "hooks_only",
-      backend_handle_json: windowId
-        ? JSON.stringify({ block_id: block, window_id: windowId, borrowed: true })
-        : null,
+      terminal_backend: host && handle ? host.id : DEFAULT_TERMINAL_BACKEND_ID,
+      backend_handle_json: handle ? JSON.stringify(handle) : null,
     });
   });
 }

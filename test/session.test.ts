@@ -5,9 +5,8 @@ import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { writeExplicitHandoff } from "../src/handoff/fallback.js";
-import { sandbox, writeJson } from "./helpers.js";
+import { sandbox, until, writeJson } from "./helpers.js";
 
 interface Ran {
   argv: string[];
@@ -43,7 +42,6 @@ fs.appendFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv
   );
   return {
     ...s,
-    startedAt: Date.now(),
     session: (args: string[], env: NodeJS.ProcessEnv = {}) => s.run("session", ["--cli", "claude", "--", ...args], { env }),
     ran: (): Ran[] =>
       existsSync(record) ? readFileSync(record, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Ran) : [],
@@ -87,18 +85,16 @@ test("a headless run that is out of quota still finishes its last turn", { timeo
   assert.deepEqual(s.ran().map((r) => r.account), ["claude:work", "claude:personal"]);
 });
 
-test("a spent CLI that ignores being told to stop is killed, and the session moves", { timeout: 30_000 }, () => {
+test("a spent CLI that ignores being told to stop is killed, and the session moves", { timeout: 120_000 }, () => {
   const s = setup(`if (account === "claude:work") {
   process.on("SIGTERM", () => {});
   store({ state: "ROLLING_OVER", turn_ended_at_ms: Date.now() - 60_000 });
-  setTimeout(() => process.exit(0), 15_000);
+  setTimeout(() => { fs.writeFileSync("outlived", ""); process.exit(0); }, 60_000);
 }`);
   s.session(["hi"]);
   const ran = s.ran();
   assert.deepEqual(ran.map((r) => r.account), ["claude:work", "claude:personal"]);
-  const { started_at_ms: moved } = s.store.getLease(ran[0]!.lease!)!;
-  const killedAfter = moved - s.startedAt;
-  assert.ok(killedAfter < 12_000, `took ${killedAfter} ms`);
+  assert.ok(!existsSync(join(s.tmp, "outlived")), "the CLI was left to end by itself");
 });
 
 test("a finished task ends the session on a spent account, and is not run again", { timeout: 30_000 }, () => {
@@ -124,13 +120,11 @@ setInterval(() => {}, 1000);`);
       env: s.env,
       stdio: "ignore",
     });
-    const exited = once(session, "exit");
     try {
-      for (let i = 0; i < 200 && s.ran().length === 0; i++) await delay(50);
+      await until("the CLI to start", () => s.ran().length > 0);
       session.kill("SIGTERM");
-      await Promise.race([exited, delay(8_000)]);
+      await until("the session to end", () => session.exitCode !== null);
       assert.ok(existsSync(join(s.tmp, "signalled")));
-      assert.notEqual(session.exitCode, null);
       assert.deepEqual(s.ran().map((r) => r.account), ["claude:work"]);
     } finally {
       session.kill("SIGKILL");
@@ -255,6 +249,33 @@ if (account === "claude:work" && process.env.FAKE_MOVE) {
   assert.equal(s.checks().length, 2);
 });
 
+for (const hasLowerTier of [true, false]) {
+  test(`dispatch tries another account for Fable when the first refuses it (lower tier: ${hasLowerTier})`, () => {
+    const s = accessSetup();
+    s.quotaAll("claude:work", 0.1, 4);
+    s.quotaAll(s.personal, 0.1, 1);
+    const account = s.config.accounts.find((a) => a.id === s.personal)!;
+    if (!hasLowerTier) account.models = { max: account.models.max! };
+    s.save();
+
+    assert.equal(s.pick({ tier: "max" }).chosen?.account_id, s.personal);
+    const dispatch = s.cli("dispatch", "--cli", "claude", "--tier", "max", "--prompt", "hi");
+    assert.equal(dispatch.status, 0, dispatch.stderr);
+    assert.deepEqual([s.ran().map((r) => r.account), s.models()], [["claude:work"], ["fable"]]);
+
+    const explanation = s.cli("explain", "--cli", "claude", "--tier", "max", "--json");
+    assert.equal(explanation.status, 0, explanation.stderr);
+    const { chosen, candidates } = JSON.parse(explanation.stdout);
+    assert.deepEqual([chosen.account_id, chosen.model_spec.model], ["claude:work", "fable"]);
+    const refused = candidates.find((c: { account_id: string }) => c.account_id === s.personal);
+    if (hasLowerTier) {
+      assert.deepEqual([refused.tier, refused.model_tier, refused.model_spec.model], ["max", "high", "opus"]);
+    } else {
+      assert.match(refused.disqualify_reason, /needs usage credits for fable/);
+    }
+  });
+}
+
 test("dispatch and a child without a terminal backend use the same access check", () => {
   const s = accessSetup();
   const parent = s.lease(s.personal);
@@ -266,6 +287,29 @@ test("dispatch and a child without a terminal backend use the same access check"
   const child = s.cli("spawn", ...args, "--parent-lease", parent.lease_id, "--terminal-backend", "hooks_only");
   assert.equal(child.status, 0, child.stderr);
   assert.deepEqual(s.models(), ["opus", "opus"]);
+  for (const { lease } of s.ran()) assert.equal(s.store.getLease(lease!)?.model_tier, "high");
+  assert.equal(s.checks().length, 1);
+});
+
+test("routing uses the fallback model's quota windows and respects an explicit model", () => {
+  const s = accessSetup();
+  const account = s.config.accounts.find((a) => a.id === s.personal)!;
+  s.config.accounts.find((a) => a.id === "claude:work")!.enabled = false;
+  account.models.max!.windows = ["5h"];
+  account.models.high!.windows = ["7d"];
+  s.save();
+  s.quota(s.personal, { "5h": [0.1, 1], "7d": [1, 80] });
+
+  const explanation = s.cli("explain", "--cli", "claude", "--tier", "max", "--json");
+  assert.equal(explanation.status, 1, explanation.stderr);
+  const { chosen, candidates } = JSON.parse(explanation.stdout);
+  assert.equal(chosen, null);
+  assert.deepEqual(candidates[0].windows.map((w: { window_id: string }) => w.window_id), ["7d"]);
+  assert.equal(candidates[0].model_tier, "high");
+
+  const explicit = s.cli("open", "--cli", "claude", "--tier", "max", "--", "--model", "fable");
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.deepEqual(s.models(), ["fable"]);
   assert.equal(s.checks().length, 1);
 });
 

@@ -1,5 +1,3 @@
-import { join } from "node:path";
-import { type HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
 import {
   type AccountSpec,
   type CapabilityTier,
@@ -15,7 +13,7 @@ import {
  * Normalizes `(cli, rawName)` into `<cli>:<name>` (e.g. `("claude", "work")` -> `"claude:work"`,
  * `("agy", undefined)` -> `"agy:default"`, `("claude", "claude:work")` -> `"claude:work"`).
  */
-function normalizeAccountId(cli: HarnessId, rawName?: string): string {
+export function normalizeAccountId(cli: HarnessId, rawName?: string): string {
   const trimmed = (rawName ?? "").trim();
   if (!trimmed) {
     return `${cli}:default`;
@@ -102,7 +100,7 @@ export function buildDefaultWindowSpec(
   };
 }
 
-export const OPENCODE_DEFAULT_URL = "http://127.0.0.1:11435";
+const OPENCODE_DEFAULT_URL = "http://127.0.0.1:11435";
 export const OPENCODE_DEFAULT_MODEL = "omlx/Qwen3.5-122B-A10B-4bit";
 
 /** `*` in a model is a version: the newest one the account's CLI lists. See `models.ts`. */
@@ -184,30 +182,22 @@ const GROK_ON_CURSOR: HarnessDefaults = {
   ],
 };
 
-function buildDefaultModelsForCli(
-  cli: HarnessId,
-  customModelId?: string,
-): Partial<Record<CapabilityTier, ModelTierSpec>> {
+function buildDefaultModelsForCli(cli: HarnessId): AccountSpec["models"] {
   if (cli === "opencode") {
-    const model = customModelId ?? OPENCODE_DEFAULT_MODEL;
+    const model = OPENCODE_DEFAULT_MODEL;
     return {
       medium: { model, role: "overflow", optimistic_turn_cost: 0 },
       low: { model, role: "primary", optimistic_turn_cost: 0 },
     };
   }
-  return tierSpecs(cli, HARNESS_DEFAULTS[cli], customModelId);
+  return tierSpecs(HARNESS_DEFAULTS[cli]);
 }
 
-function tierSpecs(
-  cli: HarnessId,
-  { models, modelWindows }: HarnessDefaults,
-  customModelId?: string,
-): Partial<Record<CapabilityTier, ModelTierSpec>> {
+function tierSpecs({ models, modelWindows }: HarnessDefaults): AccountSpec["models"] {
   return Object.fromEntries(
     models.map(([tier, turnCost, model, effort]) => {
       const spec: ModelTierSpec = {
-        // Only cursor takes a model at login: elsewhere tiers need different ones.
-        model: (cli === "cursor" && customModelId) || model,
+        model,
         ...(effort ? { effort } : {}),
         role: tier === "low" ? "overflow" : "primary",
         optimistic_turn_cost: turnCost,
@@ -218,83 +208,26 @@ function tierSpecs(
   );
 }
 
-/** Moves a `grok` account's quota and tiers to whoever its latest sign-in bills; unchanged, they stay as the user set them. */
-export function setGrokBilling(account: AccountSpec, onCursor: boolean, defaults: DefaultsConfig): void {
-  if (account.cli !== "grok" || onCursor === (account.collector === "cursor-dashboard")) return;
-  const billed = onCursor ? GROK_ON_CURSOR : HARNESS_DEFAULTS.grok;
-  const hardLimit = account.windows[0]?.hard_limit ?? defaultHardLimit(account.included_only, defaults);
-  account.collector = billed.collector;
-  account.windows = billed.windows.map(([id, hours]) => buildDefaultWindowSpec(id, hours, hardLimit));
-  account.models = tierSpecs("grok", billed);
-}
-
-/** Defaults that login once copied into config.toml, each naming one version. */
-const OLD_DEFAULT_MODELS: [HarnessId, CapabilityTier, model: string, effort?: ModelTierSpec["effort"]][] = [
-  ["claude", "max", "claude-fable", "high"],
-  ["grok", "max", "grok-4.7", "high"],
-  ["grok", "high", "grok-4.7", "medium"],
-  ["grok", "medium", "composer-2.5", "medium"],
-  ["grok", "low", "composer-2.5", "low"],
-  ["agy", "max", "gemini-4-neon-high"],
-  ["agy", "high", "gemini-4-carbon-high"],
-  ["agy", "medium", "gemini-4-carbon-medium"],
-  ["agy", "low", "gemini-4-hydrogen-low"],
-  ["cursor", "max", "grok-4.7-xhigh"],
-  ["cursor", "high", "grok-4.7-high"],
-  ["cursor", "medium", "composer-2.5"],
-  ["cursor", "low", "composer-2.5"],
-];
-
-/** Moves tiers still on an old default to today's. Any other choice stays. */
-export function replaceOldDefaultModels(accounts: AccountSpec[]): void {
-  for (const { cli, models } of accounts) {
-    const defaults = buildDefaultModelsForCli(cli);
-    for (const [oldCli, tier, model, effort] of OLD_DEFAULT_MODELS) {
-      const spec = models[tier];
-      if (oldCli !== cli || spec?.model !== model || spec.effort !== effort) continue;
-      const { model: newModel, effort: newEffort, optimistic_turn_cost } = defaults[tier]!;
-      Object.assign(spec, { model: newModel, effort: newEffort, optimistic_turn_cost });
-    }
-  }
-}
-
 /** Accounts that may not overflow stop at the rollover limit; the rest may run slightly past it. */
 export function defaultHardLimit(includedOnly: boolean, { rollover_watermark: rollover }: DefaultsConfig): number {
   return includedOnly ? rollover : Math.min(0.92, rollover + 0.02);
 }
 
-export function buildDefaultAccountSpec(params: {
-  cli: HarnessId;
-  name?: string | undefined;
-  includedOnly?: boolean | undefined;
-  hardLimit?: number | undefined;
-  baseUrl?: string;
-  model?: string | undefined;
-  maxConcurrency?: number;
-  defaults: DefaultsConfig;
-  paths?: HungryPaths;
-}): AccountSpec {
-  const { cli, baseUrl, defaults } = params;
-  const id = normalizeAccountId(cli, params.name);
-  const includedOnly = cli !== "opencode" && (params.includedOnly ?? false);
-  const hardLimit = params.hardLimit ?? defaultHardLimit(includedOnly, defaults);
-  const harness: Pick<HarnessDefaults, "collector" | "windows"> =
-    cli === "opencode" ? { collector: "local-http", windows: [] } : HARNESS_DEFAULTS[cli];
-  const url = baseUrl ?? (cli === "opencode" ? OPENCODE_DEFAULT_URL : undefined);
+export function harnessAccountDefaults(cli: HarnessId, hardLimit: number, collector?: unknown) {
+  const onCursor = cli === "grok" && collector === "cursor-dashboard";
+  const ownRow = cli === "opencode" ? { collector: "local-http" as const, windows: [] } : HARNESS_DEFAULTS[cli];
+  const harness = onCursor ? GROK_ON_CURSOR : ownRow;
   return {
-    id,
-    cli,
-    enabled: true,
-    tags: [],
-    included_only: includedOnly,
-    max_overage_usd: null,
-    max_concurrency: params.maxConcurrency ?? (cli === "opencode" ? 2 : undefined),
     collector: harness.collector,
-    collector_options: url ? { base_url: url } : {},
-    profile_dir: join((params.paths ?? resolveHungryPaths()).profilesDir, toSafeFileSlug(id)),
-    env: {},
-    extra_args: [],
-    windows: harness.windows.map(([windowId, hours]) => buildDefaultWindowSpec(windowId, hours, hardLimit)),
-    models: buildDefaultModelsForCli(cli, params.model),
+    windows: harness.windows.map(([id, hours]) => buildDefaultWindowSpec(id, hours, hardLimit)),
+    models: onCursor ? tierSpecs(GROK_ON_CURSOR) : buildDefaultModelsForCli(cli),
+    base_url: cli === "opencode" ? OPENCODE_DEFAULT_URL : undefined,
+    max_concurrency: cli === "opencode" ? 2 : undefined,
   };
+}
+
+/** The windows to save for a hard limit the user chose. */
+export function chosenLimit(cli: HarnessId, hardLimit: number | undefined, collector?: string) {
+  if (hardLimit === undefined) return undefined;
+  return harnessAccountDefaults(cli, hardLimit, collector).windows.map(({ id }) => ({ id, hard_limit: hardLimit }));
 }

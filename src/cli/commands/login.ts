@@ -4,18 +4,19 @@ import { join } from "node:path";
 import { probeAndRecordAccounts } from "../../collectors/index.js";
 import { grokCursorToken } from "../../collectors/cursor.js";
 import {
-  buildDefaultAccountSpec,
   OPENCODE_DEFAULT_MODEL,
-  OPENCODE_DEFAULT_URL,
+  normalizeAccountId,
   parseFlexibleFraction,
   resolveAccountLookup,
-  setGrokBilling,
 } from "../../config/mutate.js";
+import { hasConfigChoice } from "../../config/choices.js";
 import { detectOpenCodeEndpoint, stripTrailingV1 } from "../../config/opencode-endpoint.js";
-import { saveConfig, updateConfig } from "../../config/schema.js";
+import { createAccount, saveConfig, updateConfig } from "../../config/schema.js";
+import { billGrokAccount } from "../../config/grok-billing.js";
 import { type HungryPaths, toSafeFileSlug } from "../../paths.js";
-import { claudeConfigDir, codexHome, accountEnv } from "../../harness/account-home.js";
+import { claudeConfigDir, codexHome, grokEnv, accountEnv } from "../../harness/account-home.js";
 import { type CursorIsolationPlan, ensureCursorIsolatedHome, planCursorIsolation } from "../../launch/cursor-isolation.js";
+import { HARNESS_FOOTPRINT } from "../../launch/harness-footprint.js";
 import { ensureGrokProfileHooks, ensureOpenCodeProviderConfig } from "../../launch/profile-setup.js";
 import { commandFor, findBinary } from "../../harness/find-binary.js";
 import {
@@ -75,16 +76,16 @@ function draftAccount(
   values: LoginValues,
   { cli, name }: { cli: HarnessId; name?: string | undefined },
 ): AccountSpec {
-  const fresh = buildDefaultAccountSpec({
+  const id = normalizeAccountId(cli, name);
+  const account = config.accounts.find((a) => a.id === id) ?? createAccount({
     cli,
     name,
-    includedOnly: values["no-overage"] || Number(values["max-overage"]?.replace("$", "")) === 0,
+    includedOnly: values["no-overage"] || Number(values["max-overage"]?.replace("$", "")) === 0 || undefined,
     hardLimit: values["hard-limit"] ? parseFlexibleFraction(values["hard-limit"], "--hard-limit") : undefined,
     model: values.model,
     defaults: config.defaults,
     paths,
   });
-  const account = structuredClone(config.accounts.find((a) => a.id === fresh.id) ?? fresh);
   applyLimits(account, values);
   return account;
 }
@@ -96,7 +97,7 @@ function draftAccount(
 function adoptOpenCodeEndpoint(account: AccountSpec, values: LoginValues): void {
   const options = account.collector_options;
   const detected = values.url ? null : detectOpenCodeEndpoint();
-  const unset = !options.base_url || options.base_url === OPENCODE_DEFAULT_URL;
+  const unset = !hasConfigChoice(options, "base_url");
   const adopt = detected && (unset || detected.baseUrl === stripTrailingV1(options.base_url!)) ? detected : null;
   if (adopt) {
     progress(
@@ -110,7 +111,7 @@ function adoptOpenCodeEndpoint(account: AccountSpec, values: LoginValues): void 
   const model = values.model ?? adopt?.model;
   for (const tier of CAPABILITY_TIERS) {
     const spec = account.models[tier];
-    if (model && spec && (!spec.model || spec.model === OPENCODE_DEFAULT_MODEL)) spec.model = model;
+    if (model !== undefined && spec && (values.model !== undefined || !hasConfigChoice(spec, "model"))) spec.model = model;
   }
 }
 
@@ -123,15 +124,15 @@ function isolateProfile(
 ): CursorIsolationPlan | null {
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   if (account.cli === "grok") {
-    const grokHome = join(profileDir, "grok");
-    mkdirSync(grokHome, { recursive: true, mode: 0o700 });
-    ensureGrokProfileHooks(grokHome, paths.dataDir);
-    Object.assign(account.env, { GROK_HOME: grokHome, GROK_AUTH_PATH: join(grokHome, "auth.json") });
+    const env = grokEnv(account);
+    mkdirSync(env.GROK_HOME, { recursive: true, mode: 0o700 });
+    Object.assign(account.env, env);
+    ensureGrokProfileHooks(HARNESS_FOOTPRINT.grok.profile(account).hooks.path, paths.dataDir);
   }
   if (account.cli === "opencode") {
     const { low, medium } = account.models;
     const model = { model: OPENCODE_DEFAULT_MODEL, role: "primary", optimistic_turn_cost: 0 } as const;
-    ensureOpenCodeProviderConfig(profileDir, account, low ?? medium ?? model);
+    ensureOpenCodeProviderConfig(HARNESS_FOOTPRINT.opencode.profile(account).config.path, account, low ?? medium ?? model);
   }
   // An unnamed cursor account shares the machine-wide sign-in.
   if (account.cli !== "cursor" || name === undefined || name === "default") return null;
@@ -260,14 +261,14 @@ async function login(invocation: Invocation<typeof LOGIN_OPTIONS>): Promise<void
   if (!values["no-install"]) installOnFirstUse(paths);
   const { config, store } = invocation;
   const target = namedAccount(config.accounts, typed, positionals[1]);
-  const account = draftAccount(invocation, values, target);
-  if (account.cli === "opencode") adoptOpenCodeEndpoint(account, values);
+  const draft = draftAccount(invocation, values, target);
+  if (draft.cli === "opencode") adoptOpenCodeEndpoint(draft, values);
 
-  const profileDir = account.profile_dir;
-  const isolation = isolateProfile(account, profileDir, paths, target.name);
-  const signedIn = !values["register-only"] && account.cli !== "opencode";
-  if (signedIn) await signIn(account, profileDir, isolation);
-  setGrokBilling(account, grokCursorToken(account) !== null, config.defaults);
+  const profileDir = draft.profile_dir;
+  const isolation = isolateProfile(draft, profileDir, paths, target.name);
+  const signedIn = !values["register-only"] && draft.cli !== "opencode";
+  if (signedIn) await signIn(draft, profileDir, isolation);
+  const account = billGrokAccount(draft, grokCursorToken(draft) !== null, config.defaults, paths);
 
   upsertAccount(config, account);
   // Signing in takes minutes, in which another login may have added its account.
