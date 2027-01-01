@@ -85,7 +85,7 @@ describe("an account's model", () => {
   });
 });
 
-it("prices each Grok version by its own bundled entry", () => {
+it("prices each of Grok's models by its own bundled entry", () => {
   const { paths } = sandbox();
   invalidatePricingCatalogCache();
   const prices = KNOWN_MODELS.grok!.map((id) => [id, ...priceForModel(id, paths)]);
@@ -94,6 +94,7 @@ it("prices each Grok version by its own bundled entry", () => {
     ["grok-4.7-build-fast", 4, 12, 5, 1],
     ["grok-4.6", 2, 6, 2.5, 0.5],
     ["grok-4.5", 2, 6, 2.5, 0.3],
+    ["composer-2.5", 2, 10, 2.5, 0.2],
   ]);
 });
 

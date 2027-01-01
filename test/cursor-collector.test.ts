@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { collectCursorQuota } from "../src/collectors/cursor.js";
+import { billGrokAccount } from "../src/config/grok-billing.js";
+import { createAccount, createEmptyConfig, loadConfig, saveConfig } from "../src/config/schema.js";
 import { sandbox, writeJson } from "./helpers.js";
 
 const signedIn = () => {
@@ -48,6 +50,45 @@ describe("Cursor", () => {
       "billing-cycle-auto": [0.759, 1797437793000],
       "billing-cycle-api": [1, 1797437793000],
     });
+  });
+
+  it("reads the usage of a grok account that signed in through Cursor", async () => {
+    const s = sandbox();
+    const account = s.account("grok:team");
+    writeJson(join(account.profile_dir, "grok", "auth.json"), { "cursor::session": { key: "cursor-jwt" } });
+    const answer = answering({ billingCycleEnd: "1797437793000", planUsage: {} });
+    const auth: (string | undefined)[] = [];
+    const res = await collectCursorQuota(account, Date.now(), (_url, init) => {
+      auth.push(init.headers["Authorization"]);
+      return answer();
+    });
+    assert.deepEqual([res.ok, auth], [true, ["Bearer cursor-jwt"]]);
+  });
+
+  it("gives a grok account the quota and tiers of whoever bills its sign-in, through a save", () => {
+    const { paths } = sandbox();
+    const config = createEmptyConfig();
+    const { defaults } = config;
+    const draft = createAccount({ cli: "grok", name: "team", hardLimit: 0.5, defaults, paths });
+    const shape = ({ collector, windows, models }: typeof draft) => [
+      collector,
+      windows.map((w) => [w.id, w.hard_limit]),
+      models.medium?.model,
+    ];
+    const onCursor = billGrokAccount(draft, true, defaults, paths);
+    const expected = [
+      "cursor-dashboard",
+      [["billing-cycle", 0.5], ["billing-cycle-auto", 0.5], ["billing-cycle-api", 0.5]],
+      "composer-*",
+    ];
+    assert.deepEqual(shape(onCursor), expected);
+    saveConfig({ ...config, accounts: [onCursor] }, paths);
+    const saved = loadConfig(paths).accounts[0]!;
+    assert.deepEqual(shape(saved), expected);
+    // Signing in to the same payer again keeps what the user changed.
+    saved.models.medium!.model = "grok-4.6";
+    assert.equal(billGrokAccount(saved, true, defaults, paths), saved);
+    assert.deepEqual(shape(billGrokAccount(saved, false, defaults, paths)), shape(draft));
   });
 
   it("reads a pool the response leaves out as unused", async () => {

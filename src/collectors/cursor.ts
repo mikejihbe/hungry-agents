@@ -7,6 +7,7 @@ import { ProbeFailure, runProbe } from "./probe.js";
 import { type HeaderBag, parseRetryAfterMs } from "../state/rate-limit.js";
 import type { CollectorRunResult } from "./types.js";
 import { commandFor } from "../harness/find-binary.js";
+import { grokEnv } from "../harness/account-home.js";
 
 /**
  * Cursor plan usage, read with the access token Cursor's CLI or IDE already
@@ -49,6 +50,18 @@ function authFileToken(path: string): string | null {
   }
 }
 
+/** The Cursor token a `grok` account holds when it was signed in through Cursor rather than xAI. */
+export function grokCursorToken(account: AccountSpec): string | null {
+  try {
+    const store = JSON.parse(readFileSync(grokEnv(account).GROK_AUTH_PATH, "utf8")) as {
+      "cursor::session"?: { key?: string };
+    };
+    return store["cursor::session"]?.key ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function commandOutput(command: string, args: string[]): string | null {
   try {
     const out = execFileSync(...commandFor(command, args), {
@@ -80,6 +93,7 @@ function ideStateDbToken(): string | null {
 }
 
 function resolveCursorAccessToken(account: AccountSpec): string | null {
+  if (account.cli === "grok") return grokCursorToken(account);
   // An explicit auth_file is authoritative: never fall through to the
   // machine's keychain or IDE database behind the user's back.
   const explicit = account.collector_options.auth_file;

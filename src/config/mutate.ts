@@ -171,6 +171,17 @@ const HARNESS_DEFAULTS: Record<Exclude<HarnessId, "opencode">, HarnessDefaults> 
   },
 };
 
+/** A `grok` account billed by Cursor has Cursor's windows, and Cursor's reason to spare Grok. */
+const GROK_ON_CURSOR: HarnessDefaults = {
+  ...HARNESS_DEFAULTS.cursor,
+  models: [
+    ["max", 0.006, "grok-*", "xhigh"],
+    ["high", 0.003, "grok-*", "high"],
+    ["medium", 0.0015, "composer-*"],
+    ["low", 0.0006, "composer-*"],
+  ],
+};
+
 function buildDefaultModelsForCli(cli: HarnessId): AccountSpec["models"] {
   if (cli === "opencode") {
     const model = OPENCODE_DEFAULT_MODEL;
@@ -179,7 +190,10 @@ function buildDefaultModelsForCli(cli: HarnessId): AccountSpec["models"] {
       low: { model, role: "primary", optimistic_turn_cost: 0 },
     };
   }
-  const { models, modelWindows } = HARNESS_DEFAULTS[cli];
+  return tierSpecs(HARNESS_DEFAULTS[cli]);
+}
+
+function tierSpecs({ models, modelWindows }: HarnessDefaults): AccountSpec["models"] {
   return Object.fromEntries(
     models.map(([tier, turnCost, model, effort]) => {
       const spec: ModelTierSpec = {
@@ -199,13 +213,21 @@ export function defaultHardLimit(includedOnly: boolean, { rollover_watermark: ro
   return includedOnly ? rollover : Math.min(0.92, rollover + 0.02);
 }
 
-export function harnessAccountDefaults(cli: HarnessId, hardLimit: number) {
-  const harness = cli === "opencode" ? { collector: "local-http" as const, windows: [] } : HARNESS_DEFAULTS[cli];
+export function harnessAccountDefaults(cli: HarnessId, hardLimit: number, collector?: unknown) {
+  const onCursor = cli === "grok" && collector === "cursor-dashboard";
+  const ownRow = cli === "opencode" ? { collector: "local-http" as const, windows: [] } : HARNESS_DEFAULTS[cli];
+  const harness = onCursor ? GROK_ON_CURSOR : ownRow;
   return {
     collector: harness.collector,
     windows: harness.windows.map(([id, hours]) => buildDefaultWindowSpec(id, hours, hardLimit)),
-    models: buildDefaultModelsForCli(cli),
+    models: onCursor ? tierSpecs(GROK_ON_CURSOR) : buildDefaultModelsForCli(cli),
     base_url: cli === "opencode" ? OPENCODE_DEFAULT_URL : undefined,
     max_concurrency: cli === "opencode" ? 2 : undefined,
   };
+}
+
+/** The windows to save for a hard limit the user chose. */
+export function chosenLimit(cli: HarnessId, hardLimit: number | undefined, collector?: string) {
+  if (hardLimit === undefined) return undefined;
+  return harnessAccountDefaults(cli, hardLimit, collector).windows.map(({ id }) => ({ id, hard_limit: hardLimit }));
 }

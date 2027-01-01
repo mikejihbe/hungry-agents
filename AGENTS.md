@@ -21,7 +21,9 @@ Every feature must work on each of these:
 | OpenCode | `opencode` |
 | Codex CLI | `codex` |
 
-Cursor (`cursor-agent`) is being superseded by Grok and is not a required target.
+A `cursor` account runs Cursor's own `cursor-agent` and is not a required
+target. Where Grok Build has taken over that name, a Cursor subscription is a
+`grok` account, and its sign-in says that Cursor bills it.
 
 The harnesses differ in hooks, permissions and how they take input, so one
 harness passing says nothing about the others. A change is done when it works on

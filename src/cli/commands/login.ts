@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { probeAndRecordAccounts } from "../../collectors/index.js";
+import { grokCursorToken } from "../../collectors/cursor.js";
 import {
   OPENCODE_DEFAULT_MODEL,
   normalizeAccountId,
@@ -11,6 +12,7 @@ import {
 import { hasConfigChoice } from "../../config/choices.js";
 import { detectOpenCodeEndpoint, stripTrailingV1 } from "../../config/opencode-endpoint.js";
 import { createAccount, saveConfig, updateConfig } from "../../config/schema.js";
+import { billGrokAccount } from "../../config/grok-billing.js";
 import { type HungryPaths, toSafeFileSlug } from "../../paths.js";
 import { claudeConfigDir, codexHome, grokEnv, accountEnv } from "../../harness/account-home.js";
 import { type CursorIsolationPlan, ensureCursorIsolatedHome, planCursorIsolation } from "../../launch/cursor-isolation.js";
@@ -234,7 +236,8 @@ async function signIn(
   if (isolation && !isCursorSignedIn(binary, isolation.env)) {
     throw new Error(
       `cursor-agent login finished but "${id}" still reports unauthenticated under its isolated credential store ` +
-        `(${isolation.authFile}); account was not added.`,
+        `(${isolation.authFile}); account was not added. If your cursor-agent is Grok Build, ` +
+        "run `hungry-agents login grok <name>` and sign in with Cursor.",
     );
   }
 }
@@ -258,13 +261,14 @@ async function login(invocation: Invocation<typeof LOGIN_OPTIONS>): Promise<void
   if (!values["no-install"]) installOnFirstUse(paths);
   const { config, store } = invocation;
   const target = namedAccount(config.accounts, typed, positionals[1]);
-  const account = draftAccount(invocation, values, target);
-  if (account.cli === "opencode") adoptOpenCodeEndpoint(account, values);
+  const draft = draftAccount(invocation, values, target);
+  if (draft.cli === "opencode") adoptOpenCodeEndpoint(draft, values);
 
-  const profileDir = account.profile_dir;
-  const isolation = isolateProfile(account, profileDir, paths, target.name);
-  const signedIn = !values["register-only"] && account.cli !== "opencode";
-  if (signedIn) await signIn(account, profileDir, isolation);
+  const profileDir = draft.profile_dir;
+  const isolation = isolateProfile(draft, profileDir, paths, target.name);
+  const signedIn = !values["register-only"] && draft.cli !== "opencode";
+  if (signedIn) await signIn(draft, profileDir, isolation);
+  const account = billGrokAccount(draft, grokCursorToken(draft) !== null, config.defaults, paths);
 
   upsertAccount(config, account);
   // Signing in takes minutes, in which another login may have added its account.

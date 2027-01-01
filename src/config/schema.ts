@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { expandTilde, type HungryPaths, resolveHungryPaths, toSafeFileSlug } from "../paths.js";
 import { configChoices, withConfigChoices } from "./choices.js";
-import { defaultHardLimit, harnessAccountDefaults, normalizeAccountId } from "./mutate.js";
+import { chosenLimit, defaultHardLimit, harnessAccountDefaults, normalizeAccountId } from "./mutate.js";
 import { normalizeOriginUrl } from "../project/origin.js";
 import { normalizeTagArray, UNTAGGED_PROJECT_POLICIES } from "../project/scope.js";
 import {
@@ -339,7 +339,7 @@ function parseAccount(t: Table, paths: HungryPaths, defaults: DefaultsConfig): A
   const cli = t.choice("cli", HARNESS_IDS);
   const includedOnly = t.flag("included_only", false);
   const preset: Partial<ReturnType<typeof harnessAccountDefaults>> = t.get("use_harness_defaults") === true
-    ? harnessAccountDefaults(cli, defaultHardLimit(includedOnly, defaults))
+    ? harnessAccountDefaults(cli, defaultHardLimit(includedOnly, defaults), t.get("collector"))
     : {};
   const windows = parseWindows(t, id, includedOnly, preset.windows);
   const env = t.table("env");
@@ -392,6 +392,11 @@ export function createEmptyConfig(): HungryConfig {
   return validateConfigObject({}, resolveHungryPaths());
 }
 
+/** An account as it would load from these saved fields. */
+export function accountFromFields(fields: Record<string, unknown>, paths: HungryPaths, defaults: DefaultsConfig): AccountSpec {
+  return parseAccount(new Table(fields, "account"), paths, defaults);
+}
+
 export function createAccount(params: {
   cli: HarnessId;
   name?: string | undefined;
@@ -407,12 +412,11 @@ export function createAccount(params: {
     cli,
     use_harness_defaults: true,
     included_only: cli === "opencode" ? undefined : params.includedOnly,
-    windows: hardLimit === undefined ? undefined
-      : harnessAccountDefaults(cli, hardLimit).windows.map(({ id }) => ({ id, hard_limit: hardLimit })),
+    windows: chosenLimit(cli, hardLimit),
     models: model === undefined || (cli !== "cursor" && cli !== "opencode") ? undefined
       : Object.fromEntries(Object.keys(harnessAccountDefaults(cli, 0).models).map((tier) => [tier, { model }])),
   };
-  return parseAccount(new Table(raw, "account"), paths, defaults);
+  return accountFromFields(raw, paths, defaults);
 }
 
 export function loadConfigFromTomlString(

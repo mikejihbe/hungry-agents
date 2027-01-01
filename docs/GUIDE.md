@@ -14,6 +14,8 @@ hungry-agents login opencode studio --url http://mac-studio.local:11435 --model 
 
 To sign in again later, pass the full name: `hungry-agents login claude:work`.
 
+`cursor` runs Cursor's own `cursor-agent`. If Grok Build has taken over that command, add your Cursor subscription with `hungry-agents login grok <name>` and sign in with Cursor. The account then reads Cursor's quota and runs Composer on the lower tiers.
+
 ## Tag accounts and repositories
 
 ![Which accounts a repository can use](../assets/scheduling-tags.svg)
