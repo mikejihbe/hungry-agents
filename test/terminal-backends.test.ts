@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { tailLogPath, withAgentsStore } from "../src/orchestration/db.js";
+import { ensureSupervisor } from "../src/orchestration/supervisor.js";
 import { buildSessionTree } from "../src/orchestration/session-list.js";
 import { runSpawn } from "../src/orchestration/spawn.js";
 import { nameHostWindow, resolveSpawnTerminalBackend, resolveTerminalBackend } from "../src/orchestration/terminal-backends/registry.js";
 import { parseHandle } from "../src/orchestration/terminal-backends/types.js";
+import type { DistBundlePaths } from "../src/launch/harness-artifacts.js";
 import { isProcessAlive } from "../src/state/processes.js";
 import { fakeProgram, sandbox, tempDir, until, withEnv } from "./helpers.js";
 
@@ -38,8 +40,10 @@ for (const { backend, interactive, mode, loggedUnder, closed } of [
         // The fake Rex reports a lease that no session runs.
         if (backend !== "rex") await until("the child to end", () => s.store.getLease(child.child_lease_id!)?.state === "EXITED");
       } finally {
-        if (backend === "internal") {
-          const supervisor = Number(readFileSync(join(s.paths.orchestrationDir, parent, "supervisor.pid"), "utf8"));
+        const pidFile = join(s.paths.orchestrationDir, parent, "supervisor.pid");
+        // Missing when the spawn failed, whose error this must not replace.
+        if (backend === "internal" && existsSync(pidFile)) {
+          const supervisor = Number(readFileSync(pidFile, "utf8"));
           process.kill(supervisor, "SIGTERM");
           await until("the supervisor to end", () => !isProcessAlive(supervisor));
         }
@@ -80,4 +84,19 @@ test("inside Rex, a session names only a window that is unnamed or that we named
     const renames = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]).filter((args) => args.includes("rename"));
     assert.deepEqual(renames.map((args) => args.at(-1)), renamedTo ? [renamedTo] : [], label);
   }
+});
+
+test("a supervisor that never starts is reported", async (t) => {
+  const s = sandbox();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  let settled = false;
+  const nothing = { nodeExecPath: process.execPath, cliMjs: join(s.tmp, "none.mjs") } as DistBundlePaths;
+  const failed = assert
+    .rejects(ensureSupervisor(s.paths, "root", nothing), /did not start within 30s/)
+    .finally(() => (settled = true));
+  while (!settled) {
+    t.mock.timers.tick(1_000);
+    await new Promise(setImmediate);
+  }
+  await failed;
 });

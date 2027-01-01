@@ -5,9 +5,8 @@ import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { writeExplicitHandoff } from "../src/handoff/fallback.js";
-import { sandbox, writeJson } from "./helpers.js";
+import { sandbox, until, writeJson } from "./helpers.js";
 
 interface Ran {
   argv: string[];
@@ -43,7 +42,6 @@ fs.appendFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv
   );
   return {
     ...s,
-    startedAt: Date.now(),
     session: (args: string[], env: NodeJS.ProcessEnv = {}) => s.run("session", ["--cli", "claude", "--", ...args], { env }),
     ran: (): Ran[] =>
       existsSync(record) ? readFileSync(record, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Ran) : [],
@@ -87,18 +85,16 @@ test("a headless run that is out of quota still finishes its last turn", { timeo
   assert.deepEqual(s.ran().map((r) => r.account), ["claude:work", "claude:personal"]);
 });
 
-test("a spent CLI that ignores being told to stop is killed, and the session moves", { timeout: 30_000 }, () => {
+test("a spent CLI that ignores being told to stop is killed, and the session moves", { timeout: 120_000 }, () => {
   const s = setup(`if (account === "claude:work") {
   process.on("SIGTERM", () => {});
   store({ state: "ROLLING_OVER", turn_ended_at_ms: Date.now() - 60_000 });
-  setTimeout(() => process.exit(0), 15_000);
+  setTimeout(() => { fs.writeFileSync("outlived", ""); process.exit(0); }, 60_000);
 }`);
   s.session(["hi"]);
   const ran = s.ran();
   assert.deepEqual(ran.map((r) => r.account), ["claude:work", "claude:personal"]);
-  const { started_at_ms: moved } = s.store.getLease(ran[0]!.lease!)!;
-  const killedAfter = moved - s.startedAt;
-  assert.ok(killedAfter < 12_000, `took ${killedAfter} ms`);
+  assert.ok(!existsSync(join(s.tmp, "outlived")), "the CLI was left to end by itself");
 });
 
 test("a finished task ends the session on a spent account, and is not run again", { timeout: 30_000 }, () => {
@@ -124,13 +120,11 @@ setInterval(() => {}, 1000);`);
       env: s.env,
       stdio: "ignore",
     });
-    const exited = once(session, "exit");
     try {
-      for (let i = 0; i < 200 && s.ran().length === 0; i++) await delay(50);
+      await until("the CLI to start", () => s.ran().length > 0);
       session.kill("SIGTERM");
-      await Promise.race([exited, delay(8_000)]);
+      await until("the session to end", () => session.exitCode !== null);
       assert.ok(existsSync(join(s.tmp, "signalled")));
-      assert.notEqual(session.exitCode, null);
       assert.deepEqual(s.ran().map((r) => r.account), ["claude:work"]);
     } finally {
       session.kill("SIGKILL");

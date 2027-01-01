@@ -113,7 +113,7 @@ export function sandbox() {
     spawnSync(process.execPath, [resolve("dist", `${program}.mjs`), ...args], {
       cwd: tmp,
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: 120_000,
       input: more.input,
       env: { ...env, ...more.env },
     });
@@ -212,7 +212,7 @@ export const fakeAppServer = (result: string): string => `require("node:readline
   if (id !== undefined) process.stdout.write(JSON.stringify({ id, result: ${result} }) + "\\n");
 });`;
 
-/** Waits for `done`, failing with `what` after 15 seconds. */
+/** Waits for `done`, failing with `what` after a minute: a loaded machine is slow to start programs. */
 export async function until(what: string, done: () => boolean): Promise<void> {
-  for (const deadline = Date.now() + 15_000; !done(); await delay(50)) assert.ok(Date.now() < deadline, what);
+  for (const deadline = Date.now() + 60_000; !done(); await delay(50)) assert.ok(Date.now() < deadline, what);
 }

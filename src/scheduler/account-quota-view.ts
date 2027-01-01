@@ -64,13 +64,18 @@ interface QuotaPass {
   probeThrottled: boolean;
 }
 
+/** Only a reading that was once good has a reset time to carry. */
+const counts = (quote: StoredWindowQuote | null, estimating: boolean): boolean =>
+  quote !== null && (estimating || quote.status === "ok" || quote.resets_at_ms !== null);
+
 /**
- * The reading a window's use is counted from. While probes are throttled, that
- * is the last one (or zero), since estimating beats failing closed.
+ * The reading a window's use is counted from: a failed probe keeps the last good
+ * one. While probes are throttled and there is none, count from zero, since
+ * estimating beats failing closed.
  */
 function chooseBaseline(quote: StoredWindowQuote | null, probeThrottled: boolean) {
   const estimating = probeThrottled && (!quote || quote.status === "rate_limited");
-  const baseline = quote?.status === "ok" || estimating ? quote : null;
+  const baseline = counts(quote, estimating) ? quote : null;
   const measured = baseline && (!estimating || baseline.utilization > 0 || baseline.resets_at_ms !== null);
   return { estimating, baseline, probedAtMs: measured ? baseline.probed_at_ms : null };
 }
@@ -87,7 +92,7 @@ function measureWindow(spec: WindowSpec, { account, ctx, nowMs, probeThrottled }
   // Count recorded turns the reading does not include, from this period only.
   const periodStartMs =
     spec.kind === "calendar" ? timing.windowStartMs : Math.max(0, nowMs - spec.duration_hours * 3_600_000);
-  let countFromMs = estimating ? periodStartMs : 0;
+  let countFromMs = periodStartMs;
   if (probedAtMs !== null) {
     countFromMs = timing.rolledOverSinceProbe ? Math.max(probedAtMs, timing.windowStartMs, periodStartMs) : probedAtMs;
   }

@@ -171,6 +171,26 @@ describe("Non-destructive HTTP 429 probes, cooldown suppression, & fail-open est
     assert.deepEqual([window.probed_utilization, window.optimistic_delta, window.eligible], [0, 0, true]);
   });
 
+  it("counts only this period's turns, on the last good reading, when a probe fails", () => {
+    const rows: [reading: number | null, used: [probed: number, turns: number]][] = [
+      [null, [0, 0.02]],
+      [0.6, [0.6, 0]],
+    ];
+    for (const [reading, used] of rows) {
+      const s = sandbox();
+      const account = s.account("grok:a");
+      const { lease_id } = s.lease(account.id);
+      for (const [at, delta] of [[T0 - 400 * HOUR, 1], [T0 - 2 * HOUR, 0.02]] as const) {
+        s.store.recordOptimisticTurnOnLease({ lease_id, window_ids: ["7d"], delta_utilization: delta, est_tokens: 0, now_ms: at });
+      }
+      if (reading !== null) s.quota(account.id, { "7d": [reading, 100] }, { now: T0 - HOUR });
+      s.quota(account.id, { "7d": [0, null] }, { now: T0, status: "unreachable" });
+      const [window] = s.view(account, T0, ["7d"]).windows;
+      assert.deepEqual([window!.probed_utilization, window!.optimistic_delta], used, `after a reading of ${reading}`);
+      assert.equal(window!.eligible, false);
+    }
+  });
+
   it("says why a window may not be used, or that it may", () => {
     type Reading = Parameters<ReturnType<typeof sandbox>["quota"]>;
     const rows: [id: string, Parameters<ReturnType<typeof sandbox>["account"]>[1], Reading[1][string] | null, Reading[2], RegExp | null][] = [
