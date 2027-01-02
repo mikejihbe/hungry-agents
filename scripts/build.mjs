@@ -27,6 +27,7 @@ const programs = {
   "mcp-probe": "src/smoke/mcp-probe.ts",
   "mcp-proxy": "src/mcp/proxy-entry.ts",
   "rex-launch": "src/orchestration/terminal-backends/rex-launch.ts",
+  "rex-context-pane": "src/orchestration/terminal-backends/rex-context-pane.ts",
 };
 const tests = readdirSync("test", { recursive: true }).filter((file) => file.endsWith(".test.ts"));
 

@@ -29,12 +29,14 @@ Hungry Agents today uses `rex run --json` plus `rex window rename` and `rex wind
 
 1. Spawn the child with existing `rex run` (agent block).
 2. On the child's `window_id`, run `rex split --split=above --ratio=10 --focus=false --keep-open -b <child-block> -- <summary-viewer>`.
-3. Render summary content via a **small terminal program** (no new Rex block type required):
-   - Write a temp markdown or plain-text file under `stateDir/rex-context/<spawn_id>.txt`.
-   - Run `less -R -F` or a tiny Node script that prints ANSI-wrapped lines and sleeps (similar to `motd`).
+3. Render summary with **`renderContextPaneAnsi`** (`src/orchestration/terminal-backends/rex-context-pane.ts`), which wraps each ref in an **OSC 8** hyperlink. Rex opens `https://`, `file://`, and other schemes on the Mac when the user activates the link (same mechanism as `rex open`).
 
-**Pros:** Works with shipped Rex; summary is local and self-contained in the pane.  
-**Cons:** Not clickable URLs unless using OSC 8 hyperlinks or relying on Rex `open`; less pretty than a real viewer.
+   Demo: `bash scripts/rex-child-tab-poc.sh` (topical leftnav + ~12% context strip).
+
+**Pros:** Works with shipped Rex; links to Linear, GitHub, and repo files are clickable without a custom block type.  
+**Cons:** Still a terminal strip, not rich markdown layout.
+
+The viewer clears scrollback, prints **at most three lines** (ticket, one-line summary, refs) with no blank spacer rows, and sends the cursor home so a ~12% pane stays pinned on the ticket line.
 
 ### B. Summary in the window title only (shipped in topical tab PR)
 
@@ -66,7 +68,7 @@ Longer term, a Superlogical viewer block (markdown or embedded browser) would av
 1. **Done / in PR:** Topical window titles from prompt text.
 2. **Spike:** After `spawnChildInRex`, optionally call `rex split` when `HUNGRY_AGENTS_REX_CONTEXT_PANE=1` and a context file is present.
 3. **Product:** MCP/CLI `context` payload populated by the parent agent from Linear MCP (`SearchEntities` / `RetrieveEntities`) before `spawn_child`.
-4. **Polish:** OSC 8 links in the summary script; resize persistence if the user adjusts the split.
+4. **Polish:** Resize persistence if the user adjusts the split; optional `cursor://` / `vscode://` link forms for IDE file open.
 
 ## Risks
 
