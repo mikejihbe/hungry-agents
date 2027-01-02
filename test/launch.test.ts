@@ -236,8 +236,8 @@ describe("starting a child", () => {
     const root = lease().lease_id;
     const child = lease("claude:work", { parent_lease_id: root }).lease_id;
     const who = { cli: "claude", account_id: "claude:test" };
-    assert.equal(childWindowLabel(store, root, 1, who), "↳ #1 claude (claude:test)");
-    assert.equal(childWindowLabel(store, root, 2, who, "eng-1"), "↳ #2 eng-1");
-    assert.equal(childWindowLabel(store, child, 3, who, "eng-2"), "\u2800\u2800↳ #3 eng-2");
+    assert.equal(childWindowLabel(store, root, who, null), "↳ claude");
+    assert.equal(childWindowLabel(store, root, who, "Fix login flow"), "↳ Fix login flow");
+    assert.equal(childWindowLabel(store, child, who, "Nested task"), "\u2800\u2800↳ Nested task");
   });
 });

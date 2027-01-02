@@ -158,6 +158,7 @@ export async function runSpawn(opts: SpawnOptions, paths: HungryPaths): Promise<
     chosen,
     interactive,
     label: opts.label?.trim(),
+    taskPrompt: task.trim() || undefined,
     focus: opts.focus,
     node: bundles.nodeExecPath,
     argv,

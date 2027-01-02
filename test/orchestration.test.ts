@@ -108,7 +108,7 @@ test("a resumed session rejoins its parent and takes a tree title", () => {
     REX_SERVER: "fake",
     FAKE_REX_BLOCKS_JSON: JSON.stringify([{ block_id: "block:mine", window_id: "window:mine" }]),
   });
-  assert.match(readFileSync(log, "utf8"), /"rename".*window:mine.*↳ #1 claude/);
+  assert.match(readFileSync(log, "utf8"), /"rename".*window:mine.*↳ claude/);
   const spawned = withAgentsStore(paths, (agents) => agents.getSpawnByChild(child.lease_id));
   assert.equal(spawned?.parent_lease_id, parent);
   assert.match(spawned?.backend_handle_json ?? "", /"borrowed":true/);

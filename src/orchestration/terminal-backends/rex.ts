@@ -17,6 +17,7 @@ import {
   writeRexEnvFile,
   type RexWindow,
 } from "./rex-cli.js";
+import { rexWindowTopic } from "./rex-tab-title.js";
 import { notAvailable, parseHandle, type TerminalBackend, type TerminalSpawnHandle } from "./types.js";
 
 /** The last `lines` of what the child's block shows, all of it for 0. */
@@ -38,18 +39,18 @@ export const rexBackend: TerminalBackend = {
     if (!this.available(paths)) throw notAvailable(this);
     return true;
   },
-  start({ paths, store, parentLeaseId, rootLeaseId, chosen, label, ...plan }) {
+  start({ paths, store, parentLeaseId, rootLeaseId, chosen, label, taskPrompt, ...plan }) {
     const [seq, anchors] = withAgentsStore(paths, (agents) => [
       agents.nextSpawnSeq(rootLeaseId),
       collectRexAnchorWindows(agents, rootLeaseId, parentLeaseId),
     ]);
+    const topic = rexWindowTopic(taskPrompt, label);
     const handle = spawnChildInRex(paths, {
       argv: [plan.node, ...plan.argv],
       env: plan.env,
       cwd: process.cwd(),
       label: label || `ha-${chosen.cli}-${seq}-${rootLeaseId.slice(0, 6)}`,
-      // A caller's label names the child; the tree prefix stays either way.
-      windowLabel: childWindowLabel(store, parentLeaseId, seq, chosen, label),
+      windowLabel: childWindowLabel(store, parentLeaseId, chosen, topic),
       candidateAfterWindowIds: anchors,
       focus: plan.focus,
       keepOpen: !plan.interactive,
@@ -76,14 +77,14 @@ export const rexBackend: TerminalBackend = {
   },
   readTail: (_paths, handle, lines) => readRexTail(handle, lines),
   hostId: (env) => env["REX_BLOCK"]?.trim() || undefined,
-  adopt(agents, { store, rootLeaseId, parentLeaseId, chosen, seq }, env) {
+  adopt(agents, { store, rootLeaseId, parentLeaseId, chosen }, env) {
     const block = this.hostId!(env);
     if (!block || !isInsideRexTerminal(env)) return undefined;
     const windowId = listRexSessionBlocks(env).find((b) => b.block_id === block)?.window_id;
     if (!windowId) return undefined;
     placeRexWindow(env, {
       windowId,
-      label: childWindowLabel(store, parentLeaseId, seq, chosen),
+      label: childWindowLabel(store, parentLeaseId, chosen, null),
       afterCandidates: collectRexAnchorWindows(agents, rootLeaseId, parentLeaseId),
     });
     return { block_id: block, window_id: windowId, borrowed: true };
@@ -105,13 +106,13 @@ const closeBlock = (block: string) => execRex([...rexServerTarget(process.env), 
 export function childWindowLabel(
   store: FsStateStore,
   parentLeaseId: string,
-  seq: number,
   child: { cli: string; account_id: string },
-  name?: string,
+  topic: string | null | undefined,
 ): string {
   // Rex strips leading spaces, even non-breaking ones; a blank braille cell stays.
   const indent = "\u2800\u2800".repeat(Math.max(0, lineage(store, parentLeaseId).length - 1));
-  return `${indent}↳ #${seq} ${name?.trim() || `${child.cli} (${child.account_id})`}`;
+  const title = topic?.trim() || child.cli;
+  return `${indent}↳ ${title}`;
 }
 
 /**
@@ -292,7 +293,7 @@ function nameRexWindow(env: NodeJS.ProcessEnv, name: string, previous: string | 
   const block = env["REX_BLOCK"]?.trim();
   const window = block ? ownWindow(env, block) : undefined;
   if (!window) return;
-  const tree = window.label.match(/^[\s\u2800]*↳ #\d+ /)?.[0];
+  const tree = window.label.match(/^[\s\u2800]*↳(?: #\d+)? /)?.[0];
   if (!tree && !UNNAMED_REX_WINDOW.test(window.label) && window.label !== previous) return;
   placeRexWindow(env, { windowId: window.window_id, label: `${tree ?? ""}${name}`, afterCandidates: [] });
 }
