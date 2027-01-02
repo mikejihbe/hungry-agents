@@ -39,8 +39,10 @@ export interface SpawnPlan {
   detached: boolean;
   chosen: Pick<LeaseRecord, "cli" | "account_id">;
   interactive: boolean;
-  /** What the caller calls the child. */
+  /** What the caller calls the child (harness session name / Rex block label). */
   label: string | undefined;
+  /** Spawn prompt or spec body; Rex uses this for the leftnav window title. */
+  taskPrompt: string | undefined;
   /** Whether to show a new window; the backend decides when unset. */
   focus: boolean | undefined;
   node: string;

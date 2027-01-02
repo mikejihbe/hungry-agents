@@ -75,6 +75,8 @@ hungry-agents agents send --to <child-lease> --kind nudge --body "status?"
 
 Children are started with `rex run --json --keep-open --shell=none`. Nudges use `rex send --submit`; tail fallback uses `rex capture`.
 
+Rex **window** titles (leftnav) are a brief summary of the spawn `--prompt`, with tree indentation for nesting—not spawn sequence numbers or opaque `--label` values (those stay harness session names). See `rexTabTopic` in `src/orchestration/terminal-backends/rex-tab-title.ts`. An optional ~10% context strip above the agent is researched in `docs/REX-CHILD-CONTEXT-PANE.md`.
+
 When **`spawn` / MCP `spawn_child`** does not pass `--terminal-backend`, hungry-agents picks **`rex`** automatically if this process is inside a Rex terminal (`REX_BLOCK` + `REX_SERVER` set by Rex) and `rex ls` succeeds. Override with `--terminal-backend hooks_only` or `HUNGRY_AGENTS_TERMINAL_BACKEND`. Rex spawns always run detached (new block).
 
 ## Spawn flag

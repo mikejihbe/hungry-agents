@@ -69,7 +69,7 @@ test("spawnChildInRex focuses by default, names the window and places it after i
     env: { ...env, ...useFakeRex, REX_BLOCK: "block:parent", FAKE_REX_LOG: log },
     cwd: tmp,
     label: "ha-test",
-    windowLabel: "↳ #1 claude (claude:work)",
+    windowLabel: "↳ Summarize the diff",
   });
   assert.equal(handle.block_id, "block:fake-rex-child");
   assert.equal(handle.window_id, "window:fake-rex-child");
@@ -78,7 +78,7 @@ test("spawnChildInRex focuses by default, names the window and places it after i
   const call = (...words: string[]) => calls.find((c) => words.every((w) => c.includes(w))) ?? assert.fail(`no rex ${words.join(" ")}`);
   assert.ok(call("run").includes("--focus=true"));
   assert.ok(!call("run").includes("--keep-open"));
-  assert.ok(call("window", "rename").includes("↳ #1 claude (claude:work)"));
+  assert.ok(call("window", "rename").includes("↳ Summarize the diff"));
   assert.ok(call("window", "move", "--after").includes("window:parent"));
 });
 
@@ -121,7 +121,7 @@ test("a child in Rex is recorded with its window, and its pane stays open when i
   const handle = JSON.parse(row.backend_handle_json!);
   assert.deepEqual(
     [handle.mode, handle.window_id, handle.label, handle.window_label, handle.child_lease_id],
-    ["rex-block", "window:fake-rex-child", "eng-1", "↳ #1 eng-1", result.child_lease_id],
+    ["rex-block", "window:fake-rex-child", "eng-1", "↳ hi", result.child_lease_id],
   );
   assert.equal(row.tail_log_path, null);
   assert.match(readFileSync(log, "utf8"), /"--keep-open"/);
@@ -163,6 +163,7 @@ test("a session's name goes on its window, unless someone else named it or it is
   const log = join(tempDir(), "rex-calls.jsonl");
   for (const [label, blocks, expected] of [
     ["Window 4be59274", ["block:me"], "Fix login"],
+    ["\u2800\u2800↳ Old topic", ["block:me"], "\u2800\u2800↳ Fix login"],
     ["\u2800\u2800↳ #2 claude (claude:work)", ["block:me"], "\u2800\u2800↳ #2 Fix login"],
     ["Old name", ["block:me"], "Fix login"],
     ["My own tab", ["block:me"], null],

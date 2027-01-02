@@ -60,7 +60,7 @@ test("a running session is listed with its Rex window", () => {
   });
   const window = (label: string) => ({ window_id: "window:1", label, layers: [{ blocks: [{ block_id: "block:me" }] }] });
   for (const [label, where] of [
-    ["\u2800\u2800↳ #2 eng-1", 'work › window 1 "↳ #2 eng-1"'],
+    ["\u2800\u2800↳ Fix flaky test", 'work › window 1 "↳ Fix flaky test"'],
     ["Window 4be59274", "work › window 1"],
   ] as const) {
     const env = { ...process.env, HUNGRY_AGENTS_REX_BIN: fakeRex, FAKE_REX_WINDOWS_JSON: JSON.stringify([window(label)]) };
@@ -75,6 +75,7 @@ test("inside Rex, a session names only a window that is unnamed or that we named
   for (const [label, renamedTo] of [
     ["Window 4be59274", "fix login"],
     ["before", "fix login"],
+    ["\u2800\u2800↳ Review auth change", "\u2800\u2800↳ fix login"],
     ["\u2800\u2800↳ #2 eng-1", "\u2800\u2800↳ #2 fix login"],
     ["my own name", undefined],
   ] as const) {

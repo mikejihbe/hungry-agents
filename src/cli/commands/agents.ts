@@ -48,7 +48,7 @@ export const AGENT_COMMANDS: Record<string, Command> = {
       interactive: flag("Force a TUI"),
       headless: flag("Force a one-shot run"),
       "no-focus": flag("Open the Rex window without focusing it"),
-      label: option("<text>", "Rex window label"),
+      label: option("<text>", "Harness session name (Rex sidebar uses a brief summary of --prompt)"),
       ...JSON_FLAG,
     },
     notes: [
