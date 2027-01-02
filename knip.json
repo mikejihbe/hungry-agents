@@ -9,6 +9,8 @@
     "src/mcp/proxy-entry.ts",
     "src/smoke/mcp-probe.ts",
     "src/orchestration/terminal-backends/rex-launch.ts",
+    "src/orchestration/terminal-backends/rex-context-pane.ts",
+    "scripts/rex-context-pane-viewer.mjs",
     "test/**/*.test.ts",
     "test/fixtures/*.mjs"
   ],
